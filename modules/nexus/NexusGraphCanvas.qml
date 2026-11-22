@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import qs
 import qs.modules.common
 import qs.modules.common.widgets
 
@@ -16,15 +17,26 @@ Item {
     })
     property bool isLocal: false
     property bool compact: false
+    property bool allow3D: false
+    property string renderMode: "2d" // "2d" | "3d"
+    property bool electricCurrentEnabled: true
     property string currentPath: ""
-    property var clusterPalette: ["#7dcfff", "#bb9af7", "#9ece6a", "#e0af68", "#f7768e", "#73daca", "#ff9e64", "#2ac3de"]
+    property var clusterPalette: []
 
     signal nodeActivated(var nodeData)
 
-    // Viewport transform state
+    // Viewport transform state (deep zoom up to 32x)
     property real zoom: 1.0
     property real panX: 0.0
     property real panY: 0.0
+
+    // 3D orbital camera angles & inertia (used when renderMode === "3d")
+    property real rotYaw: 0.42
+    property real rotPitch: 0.28
+    property real _velYaw: 0.0
+    property real _velPitch: 0.0
+    property bool autoRotate3D: false
+    property int lastElectricArcCount: 0
 
     // Interactive state
     property int hoveredIndex: -1
@@ -33,20 +45,50 @@ Item {
         ? String(root.graphData.nodes[root.hoveredIndex]?.id ?? "")
         : ""
     property bool canvasHovered: graphMouse.containsMouse
-    property var nodePositions: [] // [{ x: 0..1, y: 0..1 }]
-    property var resolvedEdges: [] // [{ s: int, t: int }]
-    property var resolvedNodeColors: [] // [{ base: color, deg2: color, leaf: color, hex: string }]
+    property var nodePositions: [] // [{ x: 0..1, y: 0..1, z: 0..1 }]
+    property var resolvedEdges: [] // [{ s: int, t: int, clusterId: int }]
+    property var resolvedNodeColors: [] // [{ base: color, deg2: color, leaf: color, hex: string, clusterId: int, isOrphan: bool }]
     property var adjacencyMap: ({}) // index -> { neighborIdx: true } (populated lazily)
     property int revealStaggerMs: 0
     property var _screenXBuf: null
     property var _screenYBuf: null
+    property var _screenScaleBuf: null
+    property var _screenDepthBuf: null
+    property var _zOrderBuf: null
     property var _normXBuf: null
     property var _normYBuf: null
+    property var _normZBuf: null
+    property var _norm3DXBuf: null
+    property var _norm3DYBuf: null
+    property var _norm3DZBuf: null
+    property var _clusterEdgeBuckets: [] // [{ clusterId: int, edges: Int32Array }]
     property var _baseRadBuf: null
     property var _nodeDegBuf: null
+    property var _clusterIdBuf: null
+    property var _isOrphanBuf: null
     property var _edgeSrcBuf: null
     property var _edgeDstBuf: null
+    property var _edgeClusterBuf: null
     property var _staticColorBuckets: []
+    property var _edgeStratumColors3D: []
+    property var _fgHubIndices: []
+    property var _clusterHubEdges: [] // per cluster bucket index -> Int32Array of hub-incident edge indices
+    property var _trigCos64: null
+    property var _trigSin64: null
+    property var _edgeScratchPts: [] // 3 strata * 13 color slots = 39 reusable coordinate arrays
+    property var _fgOrderScratch: []
+    property bool _projCacheValid: false
+    property real _cachedProjYaw: -999
+    property real _cachedProjPitch: -999
+    property real _cachedProjZoom: -999
+    property real _cachedProjPanX: -999
+    property real _cachedProjPanY: -999
+    property real _cachedProjW: -1
+    property real _cachedProjH: -1
+    property int _cachedProjNLen: -1
+    property var _cachedProjDataRef: null
+    property bool _interacting3D: false
+    property double _lastHoverProbeMs: 0
     property string _colorsThemeSig: ""
     property bool _needsStaggeredReveal: true
     property real boundsMinX: 0.05
@@ -58,16 +100,22 @@ Item {
     property real maxRadiusFromCenter: 0.0
     property bool _paintPending: true
     property int paintCount: 0
+    property int electricPaintCount: 0
+    property real _electricPhase: 0.0
     property string lastPaintedAccentHex: ""
     property string lastPaintedNodeHex: ""
     property string lastPaintedThemeSignature: ""
 
+    readonly property bool is3D: root.allow3D && root.renderMode === "3d"
     readonly property color accentColor: root.workspace ? Qt.color(root.workspace._settledPrimary) : (Appearance.colors?.colPrimary ?? "#82c2cf")
+    readonly property color secondaryColor: Appearance.colors?.colSecondary ?? root.accentColor
+    readonly property color tertiaryColor: Appearance.colors?.colTertiary ?? root.accentColor
     readonly property color textColor: root.workspace ? Qt.color(root.workspace._settledOnLayer1) : (Appearance.colors?.colOnLayer1 ?? "#d9e1e3")
     readonly property color subtextColor: root.workspace ? Qt.color(root.workspace._settledSubtext) : (Appearance.colors?.colSubtext ?? "#8f9d9f")
     readonly property color mutedTextColor: root.workspace ? Qt.color(root.workspace._settledSubtext) : (Appearance.colors?.colSubtext ?? "#8f9d9f")
     readonly property color borderSubtle: root.workspace ? Qt.color(root.workspace._settledBorder) : (Appearance.colors?.colLayer0Border ?? "#2a3439")
     readonly property color bgSurface: root.workspace ? Qt.color(root.workspace._settledLayer1) : (Appearance.colors?.colLayer1 ?? "#10181b")
+    readonly property bool isDarkSurface: root.bgSurface.hslLightness < 0.5
     readonly property string themeSignature: root.workspace ? root.workspace.themeSignature : [
         root.accentColor,
         root.textColor,
@@ -94,42 +142,57 @@ Item {
         );
     }
 
-    function _isDefaultStaticGraphHex(hexStr: string): bool {
-        const h = String(hexStr || "").trim().toLowerCase();
-        return h === ""
-            || h === "#8dc9d6"
-            || h === "#87c2d0"
-            || h === "#81be99"
-            || h === "#7ac1e2"
-            || h === "#6cc0e4"
-            || h === "#5fa1c6"
-            || h === "#4a93ba"
-            || h === "#3c81a3"
-            || h === "#344145"
-            || h === "#3d484b"
-            || h === "#353d3f"
-            || h === "#7bb5c1"
-            || h === "#73a7b3"
-            || h === "#6c9da8"
-            || h === "#638d97"
-            || h === "#577980"
-            || h === "#516f75"
-            || h === "#43595e"
-            || h === "#82c2cf";
+    // Generate distinct per-cluster colors strictly within Alis's Auto-Theming tonal gradient palette
+    // (e.g., green tonal spot -> distinct light/deep/sage/jade green shades; never foreign yellow/red hues)
+    function _autoThemedClusterColor(clusterId: int): color {
+        const acc = root.accentColor;
+        const cid = Math.max(0, Number(clusterId) || 0);
+        const baseH = (acc.hslHue >= 0 ? acc.hslHue : 0.55);
+        const baseS = Math.max(0.32, Math.min(0.84, acc.hslSaturation > 0.08 ? acc.hslSaturation : 0.56));
+        const baseL = root.isDarkSurface
+            ? Math.max(0.50, Math.min(0.72, acc.hslLightness > 0.25 ? acc.hslLightness : 0.62))
+            : Math.max(0.32, Math.min(0.52, acc.hslLightness < 0.75 ? acc.hslLightness : 0.42));
+
+        // 12 well-separated tonal gradient stops strictly anchored on Alis's primary hue (±8° max drift)
+        // [lightnessDelta, saturationDelta, hueDeltaFrac]
+        const tonalRamp = [
+            [ 0.00,  0.04,  0.000], // 0: Primary tonal anchor
+            [ 0.16,  0.06,  0.010], // 1: Bright luminous tint
+            [-0.15,  0.08, -0.010], // 2: Deep rich shade
+            [ 0.08, -0.14,  0.016], // 3: Soft muted tint
+            [-0.08, -0.10, -0.016], // 4: Calm deep shade
+            [ 0.22, -0.04, -0.008], // 5: Crisp high-lightness mist
+            [-0.21,  0.04,  0.014], // 6: Deep velvet shade
+            [ 0.12,  0.12, -0.020], // 7: Vivid bright tone
+            [-0.04,  0.14,  0.020], // 8: Vivid mid-deep tone
+            [ 0.18, -0.20,  0.006], // 9: Pale airy tint
+            [-0.18, -0.16, -0.014], // 10: Deep muted shade
+            [ 0.04, -0.22, -0.006]  // 11: Soft neutral-tinted mid
+        ];
+        const cycle = Math.floor(cid / tonalRamp.length);
+        const stop = tonalRamp[cid % tonalRamp.length];
+        const lMin = root.isDarkSurface ? 0.34 : 0.20;
+        const lMax = root.isDarkSurface ? 0.86 : 0.66;
+        const cycleL = (cycle % 2 === 1) ? 0.045 : ((cycle > 0) ? -0.045 : 0.0);
+        const hue = (baseH + stop[2] + 1.0) % 1.0;
+        const sat = Math.max(0.22, Math.min(0.90, baseS + stop[1]));
+        const lig = Math.max(lMin, Math.min(lMax, baseL + stop[0] + cycleL));
+        const raw = Qt.hsla(hue, sat, lig, 1.0);
+        return root._mixColor(raw, acc, 0.90);
     }
 
-    function _extractPrefixCode(n: var): string {
-        const candidates = [n?.group, n?.folder, n?.relPath];
-        for (let i = 0; i < candidates.length; ++i) {
-            const s = String(candidates[i] ?? "").trim();
-            if (s.length >= 2 && s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57 && s.charCodeAt(1) >= 48 && s.charCodeAt(1) <= 57) {
-                return s.substring(0, 2);
-            }
-        }
-        return "";
+    // Shared zoom-responsive radius multiplier (synchronized across paint, hit-test, and electric arcs)
+    function _zoomRadiusScale(z: real): real {
+        const zz = Math.max(0.35, Number(z) || 1.0);
+        if (zz <= 1.0)
+            return Math.max(0.65, Math.pow(zz, 0.55));
+        return Math.min(10.0, Math.pow(zz, 0.78));
     }
 
-    function _resolveNodeBaseColor(n: var): color {
+    // Unified single color for all orphan notes (calm, theme-matched, clearly distinct from clusters)
+    readonly property color orphanNodeColor: root._mixColor(root.mutedTextColor, root.accentColor, 0.80)
+
+    function _resolveNodeBaseColor(n: var, idx: int): color {
         const acc = root.accentColor;
         const muted = root.mutedTextColor;
         if (root.isLocal) {
@@ -137,42 +200,20 @@ Item {
             if (hop === 0)
                 return acc;
             if (hop === 1)
-                return root._mixColor(acc, muted, 0.72);
-            return root._mixColor(acc, muted, 0.45);
+                return root._mixColor(acc, root.tertiaryColor, 0.65);
+            return root._mixColor(acc, muted, 0.52);
         }
-        const prefix = root._extractPrefixCode(n);
-        if (prefix.length === 2) {
-            if (root.workspace && typeof root.workspace.autoThemedFolderColor === "function") {
-                const wsHex = String(root.workspace.autoThemedFolderColor(prefix, n?.colorHex ?? ""));
-                if (wsHex.length > 0 && !root._isDefaultStaticGraphHex(wsHex))
-                    return Qt.color(wsHex);
-                if (wsHex.length > 0 && (prefix === "00" || prefix === "99" || prefix[1] === "0"))
-                    return Qt.color(wsHex);
-            }
-            const weights = {
-                "00": 1.00,
-                "10": 0.85,
-                "20": 0.72,
-                "30": 0.62,
-                "40": 0.55,
-                "50": 0.48,
-                "60": 0.40,
-                "70": 0.28,
-                "80": 0.20,
-                "90": 0.14,
-                "99": 0.08
-            };
-            const bucket = prefix === "99" ? "99" : (prefix[0] + "0");
-            if (weights[bucket] !== undefined)
-                return root._mixColor(acc, muted, weights[bucket]);
-        }
-        if (Boolean(n?.isJournal))
-            return acc;
-        const rawHex = String(n?.colorHex ?? "").trim();
-        if (!root._isDefaultStaticGraphHex(rawHex)) {
-            return Qt.tint(Qt.color(rawHex), Qt.rgba(acc.r, acc.g, acc.b, 0.42));
-        }
-        return root._mixColor(acc, muted, 0.72);
+        const isOrph = root._isOrphanBuf && idx >= 0 && idx < root._isOrphanBuf.length
+            ? (root._isOrphanBuf[idx] === 1)
+            : (Boolean(n?.isOrphan) || Number(n?.degree ?? 0) === 0);
+        if (isOrph)
+            return root.orphanNodeColor;
+        const cid = root._clusterIdBuf && idx >= 0 && idx < root._clusterIdBuf.length
+            ? root._clusterIdBuf[idx]
+            : Number(n?.clusterId ?? -1);
+        if (cid >= 0)
+            return root._autoThemedClusterColor(cid);
+        return acc;
     }
 
     function _neighborsFor(idx: int): var {
@@ -201,65 +242,70 @@ Item {
         if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) {
             root.resolvedNodeColors = [];
             root._staticColorBuckets = [];
+            root._edgeStratumColors3D = [];
+            root._fgHubIndices = [];
             root._colorsThemeSig = "";
             return;
         }
         const nodes = g.nodes;
         const muted = root.mutedTextColor;
+        const bg = root.bgSurface;
+        const acc = root.accentColor;
         const out = new Array(nodes.length);
-        const prefixCache = {};
-        const useWsPrefix = root.workspace && typeof root.workspace.autoThemedFolderColor === "function" && !root.isLocal;
         const bucketMap = !root.isLocal ? Object.create(null) : null;
+        const fgHubs = [];
         for (let i = 0; i < nodes.length; ++i) {
             const n = nodes[i];
-            let tc;
-            if (useWsPrefix) {
-                const prefix = root._extractPrefixCode(n);
-                const cHex = String(n?.colorHex ?? "");
-                if (prefix.length === 2 && cHex.length === 0) {
-                    if (prefixCache[prefix] === undefined)
-                        prefixCache[prefix] = root._resolveNodeBaseColor(n);
-                    tc = prefixCache[prefix];
-                } else {
-                    tc = root._resolveNodeBaseColor(n);
-                }
-            } else {
-                tc = root._resolveNodeBaseColor(n);
-            }
-            const deg2 = Qt.rgba(tc.r, tc.g, tc.b, 0.90);
-            const leaf = Qt.rgba(
-                tc.r * 0.86 + muted.r * 0.14,
-                tc.g * 0.86 + muted.g * 0.14,
-                tc.b * 0.86 + muted.b * 0.14,
-                0.74
-            );
+            const isOrph = root._isOrphanBuf && i < root._isOrphanBuf.length ? (root._isOrphanBuf[i] === 1) : (Number(n?.degree ?? 0) === 0);
+            const cid = root._clusterIdBuf && i < root._clusterIdBuf.length ? root._clusterIdBuf[i] : Number(n?.clusterId ?? -1);
+            const tc = root._resolveNodeBaseColor(n, i);
+            const deg2 = Qt.rgba(tc.r, tc.g, tc.b, isOrph ? 0.62 : 0.94);
+            const leaf = isOrph
+                ? Qt.rgba(tc.r, tc.g, tc.b, 0.58)
+                : Qt.rgba(
+                    tc.r * 0.90 + muted.r * 0.10,
+                    tc.g * 0.90 + muted.g * 0.10,
+                    tc.b * 0.90 + muted.b * 0.10,
+                    0.82
+                );
             const hex = tc.toString();
             out[i] = {
                 "base": tc,
                 "deg2": deg2,
                 "leaf": leaf,
-                "hex": hex
+                "hex": hex,
+                "clusterId": cid,
+                "isOrphan": isOrph
             };
-            if (bucketMap) {
-                const deg = Number(n.degree ?? 0);
-                if (deg < 14) {
-                    const useDeg2 = deg >= 2;
-                    const bKey = (useDeg2 ? "d:" : "l:") + hex;
-                    if (!bucketMap[bKey])
-                        bucketMap[bKey] = { "color": useDeg2 ? deg2 : leaf, "arr": [] };
-                    bucketMap[bKey].arr.push(i);
-                }
+            const deg = root._nodeDegBuf && i < root._nodeDegBuf.length ? root._nodeDegBuf[i] : Number(n.degree ?? 0);
+            const isTag = Boolean(n?.isTagNode);
+            if (!root.isLocal && (isTag || deg >= 10))
+                fgHubs.push(i);
+            if (bucketMap && !isTag && deg < 10) {
+                const useDeg2 = !isOrph && deg >= 2;
+                const bKey = (useDeg2 ? "d:" : (isOrph ? "o:" : "l:")) + hex;
+                if (!bucketMap[bKey])
+                    bucketMap[bKey] = { "color": useDeg2 ? deg2 : leaf, "base": tc, "arr": [] };
+                bucketMap[bKey].arr.push(i);
             }
         }
         root.resolvedNodeColors = out;
+        root._fgHubIndices = fgHubs;
         root._colorsThemeSig = root.themeSignature;
         if (bucketMap) {
             const keys = Object.keys(bucketMap);
             const packed = new Array(keys.length);
             for (let k = 0; k < keys.length; ++k) {
                 const entry = bucketMap[keys[k]];
+                const baseCol = entry.base;
+                const m0 = root._mixColor(baseCol, bg, 0.44);
+                const m1 = root._mixColor(baseCol, bg, 0.72);
+                const m2 = root._mixColor(baseCol, bg, 0.96);
                 packed[k] = {
                     "color": entry.color,
+                    "s0Col": Qt.rgba(m0.r, m0.g, m0.b, 0.48),
+                    "s1Col": Qt.rgba(m1.r, m1.g, m1.b, 0.76),
+                    "s2Col": Qt.rgba(m2.r, m2.g, m2.b, 0.96),
                     "indices": new Int32Array(entry.arr)
                 };
             }
@@ -267,27 +313,119 @@ Item {
         } else {
             root._staticColorBuckets = [];
         }
+        // Pre-bake 13 cluster edge color ramps across 3 depth strata for zero-alloc 3D edge batching
+        const edgeColors = new Array(13);
+        const fogs = [0.42, 0.72, 0.96];
+        const alphas = [0.14, 0.24, 0.38];
+        const dimAlphas = [0.04, 0.06, 0.09];
+        for (let c = 0; c < 13; ++c) {
+            const raw = c < 12 ? root._autoThemedClusterColor(c) : acc;
+            const normArr = new Array(3);
+            const dimArr = new Array(3);
+            for (let st = 0; st < 3; ++st) {
+                const mixed = root._mixColor(raw, bg, fogs[st]);
+                normArr[st] = Qt.rgba(mixed.r, mixed.g, mixed.b, alphas[st]);
+                dimArr[st] = Qt.rgba(mixed.r, mixed.g, mixed.b, dimAlphas[st]);
+            }
+            edgeColors[c] = { "normal": normArr, "dim": dimArr };
+        }
+        root._edgeStratumColors3D = edgeColors;
     }
 
     function clusterColor(groupIdx: int): color {
-        const pal = (Array.isArray(root.clusterPalette) && root.clusterPalette.length > 0)
-            ? root.clusterPalette
-            : ["#7dcfff", "#bb9af7", "#9ece6a", "#e0af68", "#f7768e", "#73daca", "#ff9e64", "#2ac3de"];
-        const idx = Math.abs(Number(groupIdx || 0)) % pal.length;
-        return pal[idx];
+        return root._autoThemedClusterColor(groupIdx);
     }
 
     function resetView(): void {
         root.zoom = 1.0;
         root.panX = 0.0;
         root.panY = 0.0;
+        root.rotYaw = 0.42;
+        root.rotPitch = 0.28;
+        root._velYaw = 0.0;
+        root._velPitch = 0.0;
         root._syncPositionsFromData();
         root.requestPaint();
     }
 
+    Timer {
+        id: _interact3DSettleTimer
+        interval: 130
+        repeat: false
+        onTriggered: {
+            if (root._interacting3D) {
+                root._interacting3D = false;
+                if (root.canRepaintTheme)
+                    root.requestPaint();
+            }
+        }
+    }
+
+    function mark3DInteracting(): void {
+        if (!root.is3D)
+            return;
+        root._interacting3D = true;
+        _interact3DSettleTimer.restart();
+    }
+
+    Timer {
+        id: _coalescePaintTimer
+        interval: 16
+        repeat: false
+        onTriggered: {
+            if (root.canRepaintTheme)
+                root.requestPaint();
+        }
+    }
+
+    function scheduleMotionPaint(): void {
+        root._paintPending = true;
+        if (!root.canRepaintTheme)
+            return;
+        if (!_coalescePaintTimer.running)
+            _coalescePaintTimer.start();
+    }
+
+    Timer {
+        id: orbitMotionTimer
+        interval: 18
+        repeat: true
+        running: root.is3D && root.visible && root.canRepaintTheme && (
+            (root.autoRotate3D && !graphMouse.pressed)
+            || Math.abs(root._velYaw) > 0.00035
+            || Math.abs(root._velPitch) > 0.00035
+        )
+        onTriggered: {
+            const hasInertia = Math.abs(root._velYaw) > 0.00035 || Math.abs(root._velPitch) > 0.00035;
+            if (root.autoRotate3D && !graphMouse.pressed) {
+                root.rotYaw += 0.0032;
+            }
+            if (hasInertia) {
+                root.rotYaw += root._velYaw;
+                root.rotPitch = Math.max(-1.42, Math.min(1.42, root.rotPitch + root._velPitch));
+                root._velYaw *= 0.84;
+                root._velPitch *= 0.84;
+                if (Math.abs(root._velYaw) <= 0.00035) root._velYaw = 0.0;
+                if (Math.abs(root._velPitch) <= 0.00035) root._velPitch = 0.0;
+                root.mark3DInteracting();
+            }
+            root.requestPaint();
+        }
+    }
+
+    function setRenderMode(mode: string): void {
+        const clean = (mode === "3d" && root.allow3D) ? "3d" : "2d";
+        if (root.renderMode !== clean) {
+            root._projCacheValid = false;
+            root.renderMode = clean;
+            root.requestPaint();
+        }
+    }
+
     function zoomBy(factor: real, centerX: real, centerY: real): void {
         const oldZoom = root.zoom;
-        const newZoom = Math.max(0.45, Math.min(6.0, oldZoom * factor));
+        const maxZoom = root.compact ? 14.0 : 32.0;
+        const newZoom = Math.max(0.35, Math.min(maxZoom, oldZoom * factor));
         if (Math.abs(newZoom - oldZoom) < 0.001)
             return;
         const cx = (centerX !== undefined && centerX > 0) ? centerX : (root.width * 0.5);
@@ -299,11 +437,11 @@ Item {
     }
 
     function zoomIn(): void {
-        root.zoomBy(1.25, root.width * 0.5, root.height * 0.5);
+        root.zoomBy(1.32, root.width * 0.5, root.height * 0.5);
     }
 
     function zoomOut(): void {
-        root.zoomBy(0.8, root.width * 0.5, root.height * 0.5);
+        root.zoomBy(0.76, root.width * 0.5, root.height * 0.5);
     }
 
     Timer {
@@ -329,37 +467,44 @@ Item {
         }
         staggerPaintTimer.stop();
         graphCanvas.requestPaint();
+        if (root.electricCurrentActive && !(root.is3D && root._interacting3D))
+            electricCanvas.requestPaint();
     }
 
     function _baseRadiusFactor(n: var): real {
         if (root.isLocal) {
             if (n.hop === 0)
-                return root.compact ? 3.0 : 4.2;
+                return root.compact ? 3.8 : 5.0;
             if (n.hop === 1)
-                return root.compact ? 1.9 : 2.7;
-            return root.compact ? 1.35 : 1.85;
+                return root.compact ? 2.5 : 3.3;
+            return root.compact ? 1.8 : 2.4;
         }
+        const isTag = Boolean(n?.isTagNode);
         const deg = Number(n.degree ?? 0);
         if (root.compact) {
+            if (isTag)
+                return Math.min(1.85, 1.15 + Math.log(deg + 1) * 0.14);
             if (deg >= 14)
-                return Math.min(2.2, 1.40 + Math.log(deg + 1) * 0.16);
+                return Math.min(1.65, 1.05 + Math.log(deg + 1) * 0.12);
             if (deg >= 5)
-                return 1.18;
+                return 0.95;
             if (deg >= 2)
-                return 0.94;
-            if (deg === 1)
                 return 0.78;
-            return 0.65;
+            if (deg === 1)
+                return 0.66;
+            return 0.56;
         }
+        if (isTag)
+            return Math.min(2.55, 1.55 + Math.log(deg + 1) * 0.18);
         if (deg >= 14)
-            return Math.min(3.2, 1.80 + Math.log(deg + 1) * 0.22);
+            return Math.min(2.25, 1.35 + Math.log(deg + 1) * 0.16);
         if (deg >= 5)
-            return 1.55;
+            return 1.22;
         if (deg >= 2)
-            return 1.20;
-        if (deg === 1)
             return 0.98;
-        return 0.82;
+        if (deg === 1)
+            return 0.82;
+        return 0.68;
     }
 
     function _syncPositionsFromData(): void {
@@ -369,13 +514,25 @@ Item {
             root.resolvedEdges = [];
             root.resolvedNodeColors = [];
             root._staticColorBuckets = [];
+            root._edgeStratumColors3D = [];
+            root._fgHubIndices = [];
+            root._clusterHubEdges = [];
+            root._projCacheValid = false;
             root._colorsThemeSig = "";
             root._normXBuf = null;
             root._normYBuf = null;
+            root._normZBuf = null;
+            root._norm3DXBuf = null;
+            root._norm3DYBuf = null;
+            root._norm3DZBuf = null;
+            root._clusterEdgeBuckets = [];
             root._baseRadBuf = null;
             root._nodeDegBuf = null;
+            root._clusterIdBuf = null;
+            root._isOrphanBuf = null;
             root._edgeSrcBuf = null;
             root._edgeDstBuf = null;
+            root._edgeClusterBuf = null;
             root.adjacencyMap = ({});
             root.hoveredIndex = -1;
             root.draggedIndex = -1;
@@ -394,15 +551,22 @@ Item {
         const pos = new Array(nLen);
         const nxBuf = new Float32Array(nLen);
         const nyBuf = new Float32Array(nLen);
+        const nzBuf = new Float32Array(nLen);
         const baseRadBuf = new Float32Array(nLen);
         const degBuf = new Int32Array(nLen);
+        const clusterIdBuf = new Int32Array(nLen);
+        const isOrphanBuf = new Uint8Array(nLen);
         const resEdges = [];
         const idToIdx = Object.create(null);
         let minX = 1.0, maxX = 0.0, minY = 1.0, maxY = 0.0, maxRad = 0.0;
+        let hasBackendClusters = false;
         for (let i = 0; i < nLen; ++i) {
             const n = nodes[i];
             const nx = Number(n.x ?? 0.5);
             const ny = Number(n.y ?? 0.5);
+            const nz = (n.z !== undefined && Number.isFinite(Number(n.z)))
+                ? Number(n.z)
+                : (0.5 + 0.34 * Math.sin(i * 2.399963) * Math.cos((nx - 0.5) * 3.14));
             if (nx < minX) minX = nx;
             if (nx > maxX) maxX = nx;
             if (ny < minY) minY = ny;
@@ -411,32 +575,212 @@ Item {
             if (rad > maxRad) maxRad = rad;
             nxBuf[i] = nx;
             nyBuf[i] = ny;
+            nzBuf[i] = nz;
             degBuf[i] = Number(n.degree ?? 0);
+            if (n.clusterId !== undefined) {
+                hasBackendClusters = true;
+                clusterIdBuf[i] = Number(n.clusterId);
+                isOrphanBuf[i] = (n.isOrphan === true || Number(n.clusterId) < 0) ? 1 : 0;
+            } else {
+                clusterIdBuf[i] = -1;
+                isOrphanBuf[i] = 1;
+            }
             baseRadBuf[i] = root._baseRadiusFactor(n);
-            pos[i] = {
-                "x": nx,
-                "y": ny
-            };
+            pos[i] = { "x": nx, "y": ny, "z": nz };
             if (n.id !== undefined)
                 idToIdx[n.id] = i;
+        }
+        const adj = !hasBackendClusters ? new Array(nLen) : null;
+        if (adj) {
+            for (let i = 0; i < nLen; ++i) adj[i] = [];
         }
         for (let e = 0; e < edges.length; ++e) {
             const edge = edges[e];
             const sIdx = (edge.sourceIndex !== undefined) ? Number(edge.sourceIndex) : idToIdx[edge.source];
             const tIdx = (edge.targetIndex !== undefined) ? Number(edge.targetIndex) : idToIdx[edge.target];
-            if (sIdx !== undefined && tIdx !== undefined && sIdx >= 0 && tIdx >= 0 && sIdx < nLen && tIdx < nLen) {
-                resEdges.push({
-                    "s": sIdx,
-                    "t": tIdx
-                });
+            if (sIdx !== undefined && tIdx !== undefined && sIdx >= 0 && tIdx >= 0 && sIdx < nLen && tIdx < nLen && sIdx !== tIdx) {
+                resEdges.push({ "s": sIdx, "t": tIdx });
+                if (adj) {
+                    adj[sIdx].push(tIdx);
+                    adj[tIdx].push(sIdx);
+                }
+            }
+        }
+        // Fallback BFS connected components when test fixtures omit clusterId
+        if (!hasBackendClusters && adj) {
+            const seen = new Uint8Array(nLen);
+            let nextCluster = 0;
+            for (let start = 0; start < nLen; ++start) {
+                if (seen[start]) continue;
+                const comp = [];
+                const q = [start];
+                seen[start] = 1;
+                while (q.length > 0) {
+                    const curr = q.shift();
+                    comp.push(curr);
+                    const nbs = adj[curr];
+                    for (let k = 0; k < nbs.length; ++k) {
+                        const nb = nbs[k];
+                        if (!seen[nb]) {
+                            seen[nb] = 1;
+                            q.push(nb);
+                        }
+                    }
+                }
+                if (comp.length >= 2) {
+                    for (let k = 0; k < comp.length; ++k) {
+                        clusterIdBuf[comp[k]] = nextCluster;
+                        isOrphanBuf[comp[k]] = 0;
+                        if (degBuf[comp[k]] === 0) degBuf[comp[k]] = adj[comp[k]].length;
+                    }
+                    nextCluster += 1;
+                } else {
+                    clusterIdBuf[start] = -1;
+                    isOrphanBuf[start] = 1;
+                }
             }
         }
         const eSrcBuf = new Int32Array(resEdges.length);
         const eDstBuf = new Int32Array(resEdges.length);
+        const eClustBuf = new Int32Array(resEdges.length);
+        const clusterEdgeMap = Object.create(null);
         for (let e = 0; e < resEdges.length; ++e) {
             eSrcBuf[e] = resEdges[e].s;
             eDstBuf[e] = resEdges[e].t;
+            const ec = clusterIdBuf[resEdges[e].s] >= 0 ? clusterIdBuf[resEdges[e].s] : clusterIdBuf[resEdges[e].t];
+            eClustBuf[e] = ec;
+            if (ec >= 0) {
+                if (!clusterEdgeMap[ec]) clusterEdgeMap[ec] = [];
+                clusterEdgeMap[ec].push(e);
+            }
         }
+        const clusterEdgeKeys = Object.keys(clusterEdgeMap).sort((a, b) => Number(a) - Number(b));
+        const clusterBuckets = new Array(clusterEdgeKeys.length);
+        for (let k = 0; k < clusterEdgeKeys.length; ++k) {
+            const cidKey = clusterEdgeKeys[k];
+            clusterBuckets[k] = {
+                "clusterId": Number(cidKey),
+                "edges": new Int32Array(clusterEdgeMap[cidKey])
+            };
+        }
+
+        // Build true volumetric 3D spherical constellation coordinates (Obsidian 3D-Graph inspired):
+        // connected clusters distributed across a 3D golden-spiral shell with 3D spherical sub-constellations
+        // and spring relaxation, while orphans frame the outer celestial shell.
+        const nx3 = new Float32Array(nLen);
+        const ny3 = new Float32Array(nLen);
+        const nz3 = new Float32Array(nLen);
+        const goldenAngle = 2.399963229728653;
+        const clusterNodesMap = Object.create(null);
+        const orphanIndices = [];
+        for (let i = 0; i < nLen; ++i) {
+            const cid = clusterIdBuf[i];
+            if (isOrphanBuf[i] === 1 || cid < 0) {
+                orphanIndices.push(i);
+            } else {
+                if (!clusterNodesMap[cid]) clusterNodesMap[cid] = [];
+                clusterNodesMap[cid].push(i);
+            }
+        }
+        const clusterList = Object.keys(clusterNodesMap)
+            .map(k => ({ cid: Number(k), members: clusterNodesMap[k] }))
+            .sort((a, b) => b.members.length - a.members.length || a.cid - b.cid);
+        const cCount = clusterList.length;
+        for (let c = 0; c < cCount; ++c) {
+            const mem = clusterList[c].members;
+            const mLen = mem.length;
+            // Cluster center on volumetric 3D Fibonacci shell (largest cluster near core)
+            let cx = 0.0, cy = 0.0, cz = 0.0;
+            if (cCount > 1) {
+                const shellR = (c === 0) ? 0.14 : (0.34 + 0.34 * Math.sqrt((c) / Math.max(1, cCount - 1)));
+                const phi = Math.acos(1.0 - 2.0 * ((c + 0.5) / cCount));
+                const theta = c * goldenAngle;
+                cx = shellR * Math.sin(phi) * Math.cos(theta);
+                cy = shellR * Math.cos(phi);
+                cz = shellR * Math.sin(phi) * Math.sin(theta);
+            }
+            const subR = Math.min(0.32, Math.max(0.08, 0.075 + 0.022 * Math.sqrt(mLen)));
+            // Pick virtual tag hub or highest-degree node as exact 3D cluster center
+            let hubIdx = mem[0];
+            let hubScore = -1;
+            for (let j = 0; j < mLen; ++j) {
+                const u = mem[j];
+                const sc = (Boolean(nodes[u]?.isTagNode) ? 10000 : 0) + degBuf[u];
+                if (sc > hubScore) {
+                    hubScore = sc;
+                    hubIdx = u;
+                }
+            }
+            nx3[hubIdx] = cx;
+            ny3[hubIdx] = cy;
+            nz3[hubIdx] = cz;
+            let rank = 0;
+            const satTotal = Math.max(1, mLen - 1);
+            for (let j = 0; j < mLen; ++j) {
+                const u = mem[j];
+                if (u === hubIdx) continue;
+                const frac = (rank + 0.5) / satTotal;
+                const phi = Math.acos(1.0 - 2.0 * frac);
+                const theta = rank * goldenAngle + c * 0.73;
+                const degFactor = degBuf[u] >= 4 ? (0.42 + 0.25 * Math.sqrt(frac)) : (0.62 + 0.38 * Math.sqrt(frac));
+                const r = subR * degFactor;
+                nx3[u] = cx + r * Math.sin(phi) * Math.cos(theta);
+                ny3[u] = cy + r * Math.cos(phi);
+                nz3[u] = cz + r * Math.sin(phi) * Math.sin(theta);
+                rank += 1;
+            }
+        }
+        // Orphans gently placed on an outer spherical halo (never blocking cluster cores)
+        const oLen = orphanIndices.length;
+        for (let k = 0; k < oLen; ++k) {
+            const u = orphanIndices[k];
+            const frac = (k + 0.5) / Math.max(1, oLen);
+            const phi = Math.acos(1.0 - 2.0 * frac);
+            const theta = k * goldenAngle + 1.1;
+            const r = 0.84 + 0.10 * ((k % 3) * 0.5);
+            nx3[u] = r * Math.sin(phi) * Math.cos(theta);
+            ny3[u] = r * Math.cos(phi);
+            nz3[u] = r * Math.sin(phi) * Math.sin(theta);
+        }
+        // 6 fast 3D spring-cohesion + gentle anti-collapse relaxation passes along edges
+        if (resEdges.length > 0 && nLen > 2) {
+            const sumX = new Float32Array(nLen);
+            const sumY = new Float32Array(nLen);
+            const sumZ = new Float32Array(nLen);
+            const cnt = new Int32Array(nLen);
+            for (let step = 0; step < 6; ++step) {
+                sumX.fill(0); sumY.fill(0); sumZ.fill(0); cnt.fill(0);
+                for (let e = 0; e < resEdges.length; ++e) {
+                    const s = eSrcBuf[e], t = eDstBuf[e];
+                    sumX[s] += nx3[t]; sumY[s] += ny3[t]; sumZ[s] += nz3[t]; cnt[s] += 1;
+                    sumX[t] += nx3[s]; sumY[t] += ny3[s]; sumZ[t] += nz3[s]; cnt[t] += 1;
+                }
+                for (let i = 0; i < nLen; ++i) {
+                    if (cnt[i] > 0 && !Boolean(nodes[i]?.isTagNode)) {
+                        const inv = 1.0 / cnt[i];
+                        const tx = sumX[i] * inv;
+                        const ty = sumY[i] * inv;
+                        const tz = sumZ[i] * inv;
+                        nx3[i] = nx3[i] * 0.84 + tx * 0.16;
+                        ny3[i] = ny3[i] * 0.84 + ty * 0.16;
+                        nz3[i] = nz3[i] * 0.84 + tz * 0.16;
+                    }
+                }
+            }
+        }
+        // Normalize 3D coordinates cleanly to [0.06, 0.94] centered at (0.5, 0.5, 0.5)
+        let maxAbs3 = 0.05;
+        for (let i = 0; i < nLen; ++i) {
+            const r3 = Math.sqrt(nx3[i] * nx3[i] + ny3[i] * ny3[i] + nz3[i] * nz3[i]);
+            if (r3 > maxAbs3) maxAbs3 = r3;
+        }
+        const invScale3 = 0.44 / maxAbs3;
+        for (let i = 0; i < nLen; ++i) {
+            nx3[i] = 0.5 + nx3[i] * invScale3;
+            ny3[i] = 0.5 + ny3[i] * invScale3;
+            nz3[i] = 0.5 + nz3[i] * invScale3;
+        }
+
         const isFewLocal = root.isLocal || nLen <= 8;
         const minBoundFloor = isFewLocal ? 0.22 : 0.40;
         const maxBoundCeil = isFewLocal ? 0.78 : 0.60;
@@ -449,10 +793,20 @@ Item {
         root.maxRadiusFromCenter = maxRad;
         root._normXBuf = nxBuf;
         root._normYBuf = nyBuf;
+        root._normZBuf = nzBuf;
+        root._norm3DXBuf = nx3;
+        root._norm3DYBuf = ny3;
+        root._norm3DZBuf = nz3;
+        root._clusterEdgeBuckets = clusterBuckets;
+        root._clusterHubEdges = [];
+        root._projCacheValid = false;
         root._baseRadBuf = baseRadBuf;
         root._nodeDegBuf = degBuf;
+        root._clusterIdBuf = clusterIdBuf;
+        root._isOrphanBuf = isOrphanBuf;
         root._edgeSrcBuf = eSrcBuf;
         root._edgeDstBuf = eDstBuf;
+        root._edgeClusterBuf = eClustBuf;
         root.nodePositions = pos;
         root.resolvedEdges = resEdges;
         root.adjacencyMap = ({});
@@ -481,12 +835,8 @@ Item {
             const actualNormSpan = Math.max(0.18, root.rawSpanX, root.rawSpanY, root.maxRadiusFromCenter * 2.0);
             uniformFit = Math.min(uniformFit, maxAllowedPxSpan / actualNormSpan);
         }
-        const spanX = isFewLocal
-            ? uniformFit
-            : (uniformFit * 0.74 + fitW * 0.26);
-        const spanY = isFewLocal
-            ? uniformFit
-            : (uniformFit * 0.74 + fitH * 0.26);
+        const spanX = isFewLocal ? uniformFit : (uniformFit * 0.74 + fitW * 0.26);
+        const spanY = isFewLocal ? uniformFit : (uniformFit * 0.74 + fitH * 0.26);
         const dataCenterX = isFewLocal ? 0.5 : (root.boundsMinX + root.boundsMaxX) * 0.5;
         const dataCenterY = isFewLocal ? 0.5 : (root.boundsMinY + root.boundsMaxY) * 0.5;
         const originX = graphCanvas.width * 0.5 - dataCenterX * spanX;
@@ -502,8 +852,30 @@ Item {
             "spanY": spanY,
             "originX": originX,
             "originY": originY,
-            "sizeScale": sizeScale
+            "sizeScale": sizeScale,
+            "cx": graphCanvas.width * 0.5,
+            "cy": graphCanvas.height * 0.5,
+            "radius3D": Math.min(availW, availH) * 0.48
         };
+    }
+
+    function _project3D(nx: real, ny: real, nz: real, m: var): var {
+        const x0 = (nx - 0.5) * 2.0;
+        const y0 = (ny - 0.5) * 2.0;
+        const z0 = (nz - 0.5) * 2.0;
+        const cyaw = Math.cos(root.rotYaw);
+        const syaw = Math.sin(root.rotYaw);
+        const cpitch = Math.cos(root.rotPitch);
+        const spitch = Math.sin(root.rotPitch);
+        const rx = x0 * cyaw - z0 * syaw;
+        const rz1 = x0 * syaw + z0 * cyaw;
+        const ry = y0 * cpitch - rz1 * spitch;
+        const rz = y0 * spitch + rz1 * cpitch;
+        const focal = 3.15;
+        const persp = focal / Math.max(0.55, focal - rz);
+        const sx = (m.cx + rx * m.radius3D * persp) * root.zoom + root.panX;
+        const sy = (m.cy + ry * m.radius3D * persp) * root.zoom + root.panY;
+        return { "x": sx, "y": sy, "scale": persp, "depth": rz };
     }
 
     function _screenPosForNode(idx: int, metricsOverride = null): var {
@@ -511,11 +883,20 @@ Item {
             return { "x": 0, "y": 0 };
         const p = root.nodePositions[idx];
         const m = metricsOverride || root._viewportMetrics();
+        if (root.is3D) {
+            const x3 = (root._norm3DXBuf && idx < root._norm3DXBuf.length) ? root._norm3DXBuf[idx] : p.x;
+            const y3 = (root._norm3DYBuf && idx < root._norm3DYBuf.length) ? root._norm3DYBuf[idx] : p.y;
+            const z3 = (root._norm3DZBuf && idx < root._norm3DZBuf.length) ? root._norm3DZBuf[idx] : (p.z ?? 0.5);
+            const pr = root._project3D(x3, y3, z3, m);
+            return { "x": pr.x, "y": pr.y, "scale": pr.scale, "depth": pr.depth };
+        }
         const baseX = m.originX + p.x * m.spanX;
         const baseY = m.originY + p.y * m.spanY;
         return {
             "x": baseX * root.zoom + root.panX,
-            "y": baseY * root.zoom + root.panY
+            "y": baseY * root.zoom + root.panY,
+            "scale": 1.0,
+            "depth": 0.0
         };
     }
 
@@ -525,7 +906,8 @@ Item {
         const baseY = (sy - root.panY) / Math.max(0.1, root.zoom);
         return {
             "x": Math.max(0.02, Math.min(0.98, (baseX - m.originX) / Math.max(1.0, m.spanX))),
-            "y": Math.max(0.02, Math.min(0.98, (baseY - m.originY) / Math.max(1.0, m.spanY)))
+            "y": Math.max(0.02, Math.min(0.98, (baseY - m.originY) / Math.max(1.0, m.spanY))),
+            "z": 0.5
         };
     }
 
@@ -534,38 +916,29 @@ Item {
             ? a1
             : ((typeof a4 === "number") ? a4 : root._viewportMetrics().sizeScale);
         if (root.isLocal) {
-            if (n.hop === 0)
-                return (root.compact ? 3.0 : 4.2) * s;
-            if (n.hop === 1)
-                return (root.compact ? 1.9 : 2.7) * s;
-            return (root.compact ? 1.35 : 1.85) * s;
+            if (n.hop === 0) return (root.compact ? 3.8 : 5.0) * s;
+            if (n.hop === 1) return (root.compact ? 2.5 : 3.3) * s;
+            return (root.compact ? 1.8 : 2.4) * s;
         }
+        const isTag = Boolean(n?.isTagNode);
         const deg = Number(n.degree ?? 0);
         const isCur = root.currentPath.length > 0 && n.relPath === root.currentPath;
         if (root.compact) {
-            if (isCur)
-                return 2.15 * s;
-            if (deg >= 14)
-                return Math.min(2.2, 1.40 + Math.log(deg + 1) * 0.16) * s;
-            if (deg >= 5)
-                return 1.18 * s;
-            if (deg >= 2)
-                return 0.94 * s;
-            if (deg === 1)
-                return 0.78 * s;
-            return 0.65 * s;
+            if (isCur) return 1.65 * s;
+            if (isTag) return Math.min(1.85, 1.15 + Math.log(deg + 1) * 0.14) * s;
+            if (deg >= 14) return Math.min(1.65, 1.05 + Math.log(deg + 1) * 0.12) * s;
+            if (deg >= 5) return 0.95 * s;
+            if (deg >= 2) return 0.78 * s;
+            if (deg === 1) return 0.66 * s;
+            return 0.56 * s;
         }
-        if (isCur)
-            return 3.2 * s;
-        if (deg >= 14)
-            return Math.min(3.2, 1.80 + Math.log(deg + 1) * 0.22) * s;
-        if (deg >= 5)
-            return 1.55 * s;
-        if (deg >= 2)
-            return 1.20 * s;
-        if (deg === 1)
-            return 0.98 * s;
-        return 0.82 * s;
+        if (isCur) return 2.30 * s;
+        if (isTag) return Math.min(2.55, 1.55 + Math.log(deg + 1) * 0.18) * s;
+        if (deg >= 14) return Math.min(2.25, 1.35 + Math.log(deg + 1) * 0.16) * s;
+        if (deg >= 5) return 1.22 * s;
+        if (deg >= 2) return 0.98 * s;
+        if (deg === 1) return 0.82 * s;
+        return 0.68 * s;
     }
 
     function findNodeAtScreen(sx: real, sy: real): int {
@@ -575,47 +948,80 @@ Item {
         const nodes = g.nodes;
         const nLen = nodes.length;
         const m = root._viewportMetrics();
-        const zoomFactor = Math.min(1.38, Math.max(0.75, Math.pow(root.zoom, 0.32)));
+        const zoomFactor = root._zoomRadiusScale(root.zoom);
         const hitSlack = root.compact ? 5.5 : 8.5;
         const scaleMul = m.sizeScale * zoomFactor;
-        const maxHitR = 4.4 * scaleMul + hitSlack;
+        const maxHitR = 5.5 * scaleMul + hitSlack;
         const mulX = m.spanX * root.zoom;
         const addX = m.originX * root.zoom + root.panX;
         const mulY = m.spanY * root.zoom;
         const addY = m.originY * root.zoom + root.panY;
         const nxBuf = root._normXBuf;
         const nyBuf = root._normYBuf;
+        const nx3Buf = root._norm3DXBuf;
+        const ny3Buf = root._norm3DYBuf;
+        const nz3Buf = root._norm3DZBuf;
         const baseRadBuf = root._baseRadBuf;
         const hasTyped = Boolean(nxBuf && nyBuf && baseRadBuf && nxBuf.length >= nLen && baseRadBuf.length >= nLen);
+        const has3DBuf = Boolean(nx3Buf && ny3Buf && nz3Buf && nx3Buf.length >= nLen);
         const curPath = root.currentPath;
         const hasCurPath = !root.isLocal && curPath.length > 0;
-        const curBaseR = root.compact ? 2.15 : 3.2;
+        const curBaseR = root.compact ? 1.65 : 2.30;
+        const mode3D = root.is3D;
+        const sxBuf = root._screenXBuf;
+        const syBuf = root._screenYBuf;
+        const scBuf = root._screenScaleBuf;
+        const zdBuf = root._screenDepthBuf;
+        const use3DCache = mode3D && root._projCacheValid
+            && sxBuf && syBuf && scBuf && zdBuf && sxBuf.length >= nLen
+            && root._cachedProjDataRef === root.graphData
+            && root._cachedProjNLen === nLen
+            && root._cachedProjW === graphCanvas.width
+            && root._cachedProjH === graphCanvas.height
+            && root._cachedProjYaw === root.rotYaw
+            && root._cachedProjPitch === root.rotPitch
+            && root._cachedProjZoom === root.zoom
+            && root._cachedProjPanX === root.panX
+            && root._cachedProjPanY === root.panY;
 
         let bestIdx = -1;
-        let bestDist2 = 999999;
+        let bestScore = 9999999;
         for (let i = nLen - 1; i >= 0; --i) {
-            const px = hasTyped
-                ? (nxBuf[i] * mulX + addX)
-                : ((m.originX + root.nodePositions[i].x * m.spanX) * root.zoom + root.panX);
-            const dx = px - sx;
-            if (dx > maxHitR || dx < -maxHitR)
-                continue;
-            const py = hasTyped
-                ? (nyBuf[i] * mulY + addY)
-                : ((m.originY + root.nodePositions[i].y * m.spanY) * root.zoom + root.panY);
-            const dy = py - sy;
-            if (dy > maxHitR || dy < -maxHitR)
-                continue;
-            let baseR;
-            if (hasTyped) {
-                baseR = (hasCurPath && nodes[i].relPath === curPath) ? curBaseR : baseRadBuf[i];
+            let px, py, depthScale = 1.0, depthVal = 0.0;
+            if (mode3D) {
+                if (use3DCache) {
+                    px = sxBuf[i];
+                    py = syBuf[i];
+                    depthScale = scBuf[i];
+                    depthVal = zdBuf[i];
+                } else {
+                    const pr = root._project3D(
+                        has3DBuf ? nx3Buf[i] : root.nodePositions[i].x,
+                        has3DBuf ? ny3Buf[i] : root.nodePositions[i].y,
+                        has3DBuf ? nz3Buf[i] : (root.nodePositions[i].z ?? 0.5),
+                        m
+                    );
+                    px = pr.x; py = pr.y; depthScale = pr.scale; depthVal = pr.depth;
+                }
             } else {
-                baseR = root._nodeRadius(nodes[i], 1.0);
+                px = hasTyped ? (nxBuf[i] * mulX + addX) : ((m.originX + root.nodePositions[i].x * m.spanX) * root.zoom + root.panX);
+                py = hasTyped ? (nyBuf[i] * mulY + addY) : ((m.originY + root.nodePositions[i].y * m.spanY) * root.zoom + root.panY);
             }
-            const r = baseR * scaleMul + hitSlack;
+            const dx = px - sx;
+            if (dx > maxHitR * depthScale || dx < -maxHitR * depthScale)
+                continue;
+            const dy = py - sy;
+            if (dy > maxHitR * depthScale || dy < -maxHitR * depthScale)
+                continue;
+            const baseR = hasTyped
+                ? ((hasCurPath && nodes[i].relPath === curPath) ? curBaseR : baseRadBuf[i])
+                : root._nodeRadius(nodes[i], 1.0);
+            const r = baseR * scaleMul * depthScale + hitSlack;
             const d2 = dx * dx + dy * dy;
-            if (d2 <= r * r && d2 < bestDist2) {
-                bestDist2 = d2;
+            // In 3D mode, prefer closer-to-camera nodes when overlapping
+            const score = mode3D ? (d2 - depthVal * 28.0) : d2;
+            if (d2 <= r * r && score < bestScore) {
+                bestScore = score;
                 bestIdx = i;
             }
         }
@@ -626,6 +1032,16 @@ Item {
     readonly property bool hostSettled: root.workspace ? Boolean(root.workspace.transitionSettled) : true
     readonly property bool hostSurfaceActive: Boolean(root.workspace ? root.workspace.surfaceActive : true)
     readonly property bool canRepaintTheme: root.visible && root.hostOpen && root.hostSurfaceActive && root.hostSettled
+    readonly property bool electricCurrentActive: root.electricCurrentEnabled
+        && root.canRepaintTheme
+        && root.resolvedEdges.length > 0
+        && root.width > 10 && root.height > 10
+        && !(Config.options?.performance?.reduceAnimations ?? false)
+        && !(Config.options?.appearance?.reduceAnimations ?? false)
+        && !(GlobalStates?.wallpaperSelectorOpen ?? false)
+        && !(GlobalStates?.screenLocked ?? false)
+        && !(GlobalStates?.regionSelectorOpen ?? false)
+        && !(GlobalStates?.annotationEditorOpen ?? false)
 
     function _triggerThemeRepaint(): void {
         if (!root.canRepaintTheme) {
@@ -665,13 +1081,29 @@ Item {
         }
     }
 
+    // Calm 24fps EQ-DSP electric pulse driver (ONLY runs on separate lightweight electricCanvas,
+    // strictly paused when hidden/closed/unsettled/reduced-motion/wallpaper-preview)
+    Timer {
+        id: electricAnimTimer
+        interval: (Config.options?.performance?.lowPower ?? false) ? 75 : 42
+        repeat: true
+        running: root.electricCurrentActive
+        onTriggered: {
+            if (!root.electricCurrentActive) {
+                stop();
+                return;
+            }
+            root._electricPhase = (root._electricPhase + 0.042) % 1000.0;
+            electricCanvas.requestPaint();
+        }
+    }
+
     onGraphDataChanged: {
         root._syncPositionsFromData();
         root.requestPaint();
     }
-    onCurrentPathChanged: {
-        root.requestPaint();
-    }
+    onCurrentPathChanged: root.requestPaint()
+    onRenderModeChanged: root.requestPaint()
     onThemeSignatureChanged: {
         const _sig = root.themeSignature;
         root._triggerThemeRepaint();
@@ -682,9 +1114,7 @@ Item {
             staggerPaintTimer.stop();
         }
     }
-    onCanRepaintThemeChanged: {
-        root._flushPendingPaintOnResume();
-    }
+    onCanRepaintThemeChanged: root._flushPendingPaintOnResume()
     onHostSettledChanged: {
         if (!hostSettled) {
             root._needsStaggeredReveal = true;
@@ -709,7 +1139,6 @@ Item {
         onAvailableChanged: if (available) root.requestPaint()
 
         onPaint: {
-            // A frame queued before the host paused can still arrive afterward.
             if (!root.canRepaintTheme) {
                 root._paintPending = true;
                 return;
@@ -747,74 +1176,252 @@ Item {
             const activeIdx = root.draggedIndex >= 0 ? root.draggedIndex : root.hoveredIndex;
             const activeNeighbors = activeIdx >= 0 ? root._neighborsFor(activeIdx) : null;
             const m = root._viewportMetrics();
+            const mode3D = root.is3D;
 
-            // Precompute screen coordinates into reusable typed arrays (zero per-frame JS objects)
+            // Precompute screen coordinates into reusable typed arrays
             if (!root._screenXBuf || root._screenXBuf.length < nLen) {
                 root._screenXBuf = new Float32Array(Math.max(16, nLen));
                 root._screenYBuf = new Float32Array(Math.max(16, nLen));
+                root._screenScaleBuf = new Float32Array(Math.max(16, nLen));
+                root._screenDepthBuf = new Float32Array(Math.max(16, nLen));
+                root._zOrderBuf = new Int32Array(Math.max(16, nLen));
             }
             const sxBuf = root._screenXBuf;
             const syBuf = root._screenYBuf;
+            const scBuf = root._screenScaleBuf;
+            const zdBuf = root._screenDepthBuf;
+            const zOrder = root._zOrderBuf;
             const nxBuf = root._normXBuf;
             const nyBuf = root._normYBuf;
-            const mulX = m.spanX * root.zoom;
-            const addX = m.originX * root.zoom + root.panX;
-            const mulY = m.spanY * root.zoom;
-            const addY = m.originY * root.zoom + root.panY;
-            for (let i = 0; i < nLen; ++i) {
-                sxBuf[i] = nxBuf[i] * mulX + addX;
-                syBuf[i] = nyBuf[i] * mulY + addY;
+            const nx3Buf = root._norm3DXBuf || nxBuf;
+            const ny3Buf = root._norm3DYBuf || nyBuf;
+            const nz3Buf = root._norm3DZBuf || root._normZBuf;
+            const focal3D = 3.15;
+            if (mode3D) {
+                const cyaw = Math.cos(root.rotYaw);
+                const syaw = Math.sin(root.rotYaw);
+                const cpitch = Math.cos(root.rotPitch);
+                const spitch = Math.sin(root.rotPitch);
+                for (let i = 0; i < nLen; ++i) {
+                    const x0 = (nx3Buf[i] - 0.5) * 2.0;
+                    const y0 = (ny3Buf[i] - 0.5) * 2.0;
+                    const z0 = (nz3Buf[i] - 0.5) * 2.0;
+                    const rx = x0 * cyaw - z0 * syaw;
+                    const rz1 = x0 * syaw + z0 * cyaw;
+                    const ry = y0 * cpitch - rz1 * spitch;
+                    const rz = y0 * spitch + rz1 * cpitch;
+                    const persp = focal3D / Math.max(0.55, focal3D - rz);
+                    sxBuf[i] = (m.cx + rx * m.radius3D * persp) * root.zoom + root.panX;
+                    syBuf[i] = (m.cy + ry * m.radius3D * persp) * root.zoom + root.panY;
+                    scBuf[i] = persp;
+                    zdBuf[i] = rz;
+                    zOrder[i] = i;
+                }
+                root._projCacheValid = true;
+                root._cachedProjYaw = root.rotYaw;
+                root._cachedProjPitch = root.rotPitch;
+                root._cachedProjZoom = root.zoom;
+                root._cachedProjPanX = root.panX;
+                root._cachedProjPanY = root.panY;
+                root._cachedProjW = width;
+                root._cachedProjH = height;
+                root._cachedProjNLen = nLen;
+                root._cachedProjDataRef = root.graphData;
+
+                // Subtle 3D spatial depth backdrop + cached equatorial horizon guide
+                const gcx = m.cx * root.zoom + root.panX;
+                const gcy = m.cy * root.zoom + root.panY;
+                const gr = m.radius3D * 0.96 * root.zoom;
+                if (gr > 18 && gr < Math.max(width, height) * 4) {
+                    if (!root._interacting3D) {
+                        const bgGlow = ctx.createRadialGradient(gcx, gcy, gr * 0.06, gcx, gcy, gr * 1.18);
+                        bgGlow.addColorStop(0.0, Qt.rgba(acc.r, acc.g, acc.b, 0.055));
+                        bgGlow.addColorStop(0.72, Qt.rgba(acc.r, acc.g, acc.b, 0.018));
+                        bgGlow.addColorStop(1.0, Qt.rgba(acc.r, acc.g, acc.b, 0.0));
+                        ctx.fillStyle = bgGlow;
+                        ctx.beginPath();
+                        ctx.arc(gcx, gcy, gr * 1.18, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+
+                    if (root.zoom < 2.2) {
+                        if (!root._trigCos64 || !root._trigSin64) {
+                            const c64 = new Float32Array(65);
+                            const s64 = new Float32Array(65);
+                            for (let s = 0; s <= 64; ++s) {
+                                const a = (s / 64) * Math.PI * 2;
+                                c64[s] = Math.cos(a) * 0.94;
+                                s64[s] = Math.sin(a) * 0.94;
+                            }
+                            root._trigCos64 = c64;
+                            root._trigSin64 = s64;
+                        }
+                        const tCos = root._trigCos64;
+                        const tSin = root._trigSin64;
+                        const ringFade = Math.max(0.0, Math.min(1.0, (2.2 - root.zoom) / 1.2));
+                        for (let half = 0; half < 2; ++half) {
+                            ctx.strokeStyle = half === 0
+                                ? Qt.rgba(acc.r, acc.g, acc.b, 0.045 * ringFade)
+                                : Qt.rgba(acc.r, acc.g, acc.b, 0.11 * ringFade);
+                            ctx.lineWidth = half === 0 ? 0.65 : 0.9;
+                            ctx.beginPath();
+                            let penDown = false;
+                            for (let s = 0; s <= 64; ++s) {
+                                const px0 = tCos[s];
+                                const pz0 = tSin[s];
+                                const rrx = px0 * cyaw - pz0 * syaw;
+                                const rrz1 = px0 * syaw + pz0 * cyaw;
+                                const rry = -rrz1 * spitch;
+                                const rrz = rrz1 * cpitch;
+                                const isFront = rrz >= 0;
+                                if ((half === 0 && isFront) || (half === 1 && !isFront)) {
+                                    penDown = false;
+                                    continue;
+                                }
+                                const rp = focal3D / Math.max(0.55, focal3D - rrz);
+                                const rsx = (m.cx + rrx * m.radius3D * rp) * root.zoom + root.panX;
+                                const rsy = (m.cy + rry * m.radius3D * rp) * root.zoom + root.panY;
+                                if (!penDown) {
+                                    ctx.moveTo(rsx, rsy);
+                                    penDown = true;
+                                } else {
+                                    ctx.lineTo(rsx, rsy);
+                                }
+                            }
+                            ctx.stroke();
+                        }
+                    }
+                }
+            } else {
+                root._projCacheValid = false;
+                const mulX = m.spanX * root.zoom;
+                const addX = m.originX * root.zoom + root.panX;
+                const mulY = m.spanY * root.zoom;
+                const addY = m.originY * root.zoom + root.panY;
+                for (let i = 0; i < nLen; ++i) {
+                    sxBuf[i] = nxBuf[i] * mulX + addX;
+                    syBuf[i] = nyBuf[i] * mulY + addY;
+                    scBuf[i] = 1.0;
+                    zdBuf[i] = 0.0;
+                    zOrder[i] = i;
+                }
             }
 
             const eSrc = root._edgeSrcBuf;
             const eDst = root._edgeDstBuf;
 
-            // 1. Draw non-highlighted edges first (batched & culled)
-            if (root.isLocal) {
-                ctx.lineWidth = root.compact ? 0.65 : 0.85;
-                ctx.strokeStyle = activeIdx >= 0
-                    ? Qt.rgba(acc.r, acc.g, acc.b, 0.08)
-                    : Qt.rgba(acc.r * 0.82 + muted.r * 0.18, acc.g * 0.82 + muted.g * 0.18, acc.b * 0.82 + muted.b * 0.18, root.compact ? 0.22 : 0.28);
-            } else {
-                ctx.lineWidth = root.compact ? 0.32 : 0.46;
-                ctx.strokeStyle = activeIdx >= 0
-                    ? Qt.rgba(acc.r, acc.g, acc.b, 0.03)
-                    : Qt.rgba(acc.r * 0.78 + muted.r * 0.22, acc.g * 0.78 + muted.g * 0.22, acc.b * 0.78 + muted.b * 0.22, root.compact ? 0.085 : 0.115);
-            }
-            ctx.beginPath();
-            let edgeSegs = 0;
-            for (let e = 0; e < eLen; ++e) {
-                const sIdx = eSrc[e];
-                const tIdx = eDst[e];
-                if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
-                    continue;
-                const x0 = sxBuf[sIdx];
-                const y0 = syBuf[sIdx];
-                const x1 = sxBuf[tIdx];
-                const y1 = syBuf[tIdx];
-                if ((x0 < -16 && x1 < -16) || (x0 > width + 16 && x1 > width + 16)
-                        || (y0 < -16 && y1 < -16) || (y0 > height + 16 && y1 > height + 16))
-                    continue;
-                const edx = x1 - x0;
-                const edy = y1 - y0;
-                if (edx * edx + edy * edy < 0.6)
-                    continue;
-                ctx.moveTo(x0, y0);
-                ctx.lineTo(x1, y1);
-                edgeSegs += 1;
-                if (edgeSegs === 256) {
-                    ctx.stroke();
-                    ctx.beginPath();
-                    edgeSegs = 0;
+            // 1. Draw base edges (1-pass zero-alloc 3 depth strata in 3D; fast batched in 2D)
+            if (mode3D) {
+                const eClust = root._edgeClusterBuf;
+                const edgeCols = root._edgeStratumColors3D;
+                let scratch = root._edgeScratchPts;
+                if (!scratch || scratch.length !== 39) {
+                    scratch = new Array(39);
+                    for (let s = 0; s < 39; ++s) scratch[s] = [];
+                    root._edgeScratchPts = scratch;
+                } else {
+                    for (let s = 0; s < 39; ++s) scratch[s].length = 0;
                 }
+                const minLen2 = root._interacting3D ? 1.8 : 0.6;
+                for (let e = 0; e < eLen; ++e) {
+                    const sIdx = eSrc[e];
+                    const tIdx = eDst[e];
+                    if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
+                        continue;
+                    const x0 = sxBuf[sIdx];
+                    const y0 = syBuf[sIdx];
+                    const x1 = sxBuf[tIdx];
+                    const y1 = syBuf[tIdx];
+                    if ((x0 < -24 && x1 < -24) || (x0 > width + 24 && x1 > width + 24)
+                            || (y0 < -24 && y1 < -24) || (y0 > height + 24 && y1 > height + 24))
+                        continue;
+                    const edx = x1 - x0;
+                    const edy = y1 - y0;
+                    if (edx * edx + edy * edy < minLen2)
+                        continue;
+                    const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
+                    const st = avgZ < -0.22 ? 0 : (avgZ < 0.28 ? 1 : 2);
+                    const cid = (eClust && e < eClust.length) ? eClust[e] : -1;
+                    const cSlot = cid >= 0 ? (cid % 12) : 12;
+                    scratch[st * 13 + cSlot].push(x0, y0, x1, y1);
+                }
+                const lineWidths = [0.45, 0.68, 0.98];
+                for (let st = 0; st < 3; ++st) {
+                    ctx.lineWidth = lineWidths[st];
+                    const baseOff = st * 13;
+                    for (let cSlot = 0; cSlot < 13; ++cSlot) {
+                        const pts = scratch[baseOff + cSlot];
+                        const pLen = pts.length;
+                        if (pLen === 0)
+                            continue;
+                        if (edgeCols && cSlot < edgeCols.length)
+                            ctx.strokeStyle = activeIdx >= 0 ? edgeCols[cSlot].dim[st] : edgeCols[cSlot].normal[st];
+                        else
+                            ctx.strokeStyle = acc;
+                        ctx.beginPath();
+                        let segs = 0;
+                        for (let p = 0; p < pLen; p += 4) {
+                            ctx.moveTo(pts[p], pts[p + 1]);
+                            ctx.lineTo(pts[p + 2], pts[p + 3]);
+                            segs += 1;
+                            if (segs === 256) {
+                                ctx.stroke();
+                                ctx.beginPath();
+                                segs = 0;
+                            }
+                        }
+                        if (segs > 0)
+                            ctx.stroke();
+                    }
+                }
+            } else {
+                if (root.isLocal) {
+                    ctx.lineWidth = root.compact ? 0.70 : 0.95;
+                    ctx.strokeStyle = activeIdx >= 0
+                        ? Qt.rgba(acc.r, acc.g, acc.b, 0.10)
+                        : Qt.rgba(acc.r * 0.85 + muted.r * 0.15, acc.g * 0.85 + muted.g * 0.15, acc.b * 0.85 + muted.b * 0.15, root.compact ? 0.26 : 0.34);
+                } else {
+                    ctx.lineWidth = root.compact ? 0.36 : 0.54;
+                    ctx.strokeStyle = activeIdx >= 0
+                        ? Qt.rgba(acc.r, acc.g, acc.b, 0.04)
+                        : Qt.rgba(acc.r * 0.78 + muted.r * 0.22, acc.g * 0.78 + muted.g * 0.22, acc.b * 0.78 + muted.b * 0.22, root.compact ? 0.11 : 0.15);
+                }
+                ctx.beginPath();
+                let edgeSegs = 0;
+                for (let e = 0; e < eLen; ++e) {
+                    const sIdx = eSrc[e];
+                    const tIdx = eDst[e];
+                    if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
+                        continue;
+                    const x0 = sxBuf[sIdx];
+                    const y0 = syBuf[sIdx];
+                    const x1 = sxBuf[tIdx];
+                    const y1 = syBuf[tIdx];
+                    if ((x0 < -16 && x1 < -16) || (x0 > width + 16 && x1 > width + 16)
+                            || (y0 < -16 && y1 < -16) || (y0 > height + 16 && y1 > height + 16))
+                        continue;
+                    const edx = x1 - x0;
+                    const edy = y1 - y0;
+                    if (edx * edx + edy * edy < 0.6)
+                        continue;
+                    ctx.moveTo(x0, y0);
+                    ctx.lineTo(x1, y1);
+                    edgeSegs += 1;
+                    if (edgeSegs === 256) {
+                        ctx.stroke();
+                        ctx.beginPath();
+                        edgeSegs = 0;
+                    }
+                }
+                if (edgeSegs > 0)
+                    ctx.stroke();
             }
-            if (edgeSegs > 0)
-                ctx.stroke();
 
-            // 2. Draw highlighted incident edges when hovering/dragging a node
+            // 2. Highlighted incident edges on hover/drag
             if (activeIdx >= 0) {
-                ctx.lineWidth = root.compact ? 0.90 : 1.25;
-                ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.78);
+                const activeColor = root.resolvedNodeColors[activeIdx]?.base ?? acc;
+                ctx.lineWidth = root.compact ? 1.0 : 1.45;
+                ctx.strokeStyle = Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.85);
                 ctx.beginPath();
                 let hiSegs = 0;
                 for (let e = 0; e < eLen; ++e) {
@@ -830,86 +1437,192 @@ Item {
                     ctx.stroke();
             }
 
-            // 3. Draw nodes (pass 0: regular leaf nodes, pass 1: hubs / current / hovered on top)
-            const scaleR = Math.min(1.32, Math.max(0.75, Math.pow(root.zoom, 0.30)));
+            // 3. Draw nodes (depth-sorted lit 3D spheres in 3D, fast color-bucketed in 2D)
+            const scaleR = root._zoomRadiusScale(root.zoom);
             const scaleMul = m.sizeScale * scaleR;
             const baseRadBuf = root._baseRadBuf;
             const curPath = root.currentPath;
             const hasCurPath = curPath.length > 0;
-            for (let pass = 0; pass < 2; ++pass) {
-                if (pass === 0 && !root.isLocal && activeIdx < 0) {
+            const cullPad = Math.max(32, Math.min(120, 20 * scaleR));
+
+            if (mode3D) {
+                let fgList = root._fgOrderScratch;
+                if (!fgList) {
+                    fgList = [];
+                    root._fgOrderScratch = fgList;
+                } else {
+                    fgList.length = 0;
+                }
+                let curNodeIdx = -1;
+                if (hasCurPath) {
+                    for (let k = 0; k < nLen; ++k) {
+                        if (nodes[k].relPath === curPath) {
+                            curNodeIdx = k;
+                            break;
+                        }
+                    }
+                }
+                const zMins = [-99.0, -0.22, 0.28];
+                const zMaxs = [-0.22, 0.28, 99.0];
+                if (!root.isLocal && activeIdx < 0) {
+                    // Pass 0 (3D Fast): 3-stratum batched color-bucket fills with pre-baked depth fog (zero Array.from / sort!)
                     const buckets = root._staticColorBuckets;
-                    for (let bk = 0; bk < buckets.length; ++bk) {
-                        const bucket = buckets[bk];
-                        const idxs = bucket.indices;
-                        const bLen = idxs.length;
-                        ctx.fillStyle = bucket.color;
+                    for (let st = 0; st < 3; ++st) {
+                        const zLo = zMins[st];
+                        const zHi = zMaxs[st];
+                        for (let bk = 0; bk < buckets.length; ++bk) {
+                            const bucket = buckets[bk];
+                            const idxs = bucket.indices;
+                            const bLen = idxs.length;
+                            ctx.fillStyle = st === 0 ? bucket.s0Col : (st === 1 ? bucket.s1Col : bucket.s2Col);
+                            ctx.beginPath();
+                            let queued = 0;
+                            for (let j = 0; j < bLen; ++j) {
+                                const ni = idxs[j];
+                                if (ni === curNodeIdx)
+                                    continue;
+                                const nz = zdBuf[ni];
+                                if (nz < zLo || nz >= zHi)
+                                    continue;
+                                const px = sxBuf[ni];
+                                const py = syBuf[ni];
+                                if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
+                                    continue;
+                                const r = baseRadBuf[ni] * scaleMul * scBuf[ni];
+                                if (r <= 1.05) {
+                                    ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
+                                } else {
+                                    ctx.moveTo(px + r, py);
+                                    ctx.arc(px, py, r, 0, Math.PI * 2);
+                                }
+                                queued += 1;
+                                if (queued === 512) {
+                                    ctx.fill();
+                                    ctx.beginPath();
+                                    queued = 0;
+                                }
+                            }
+                            if (queued > 0)
+                                ctx.fill();
+                        }
+                    }
+                    const hubs = root._fgHubIndices;
+                    for (let h = 0; h < hubs.length; ++h) {
+                        const hi = hubs[h];
+                        if (hi !== curNodeIdx)
+                            fgList.push(hi);
+                    }
+                    if (curNodeIdx >= 0)
+                        fgList.push(curNodeIdx);
+                } else if (!root.isLocal && activeIdx >= 0) {
+                    const degBuf = root._nodeDegBuf;
+                    const dimCols = [
+                        Qt.rgba(muted.r, muted.g, muted.b, 0.12),
+                        Qt.rgba(muted.r, muted.g, muted.b, 0.16),
+                        Qt.rgba(muted.r, muted.g, muted.b, 0.22)
+                    ];
+                    for (let st = 0; st < 3; ++st) {
+                        const zLo = zMins[st];
+                        const zHi = zMaxs[st];
+                        ctx.fillStyle = dimCols[st];
                         ctx.beginPath();
                         let queued = 0;
-                        for (let j = 0; j < bLen; ++j) {
-                            const ni = idxs[j];
-                            if (hasCurPath && nodes[ni].relPath === curPath)
+                        for (let i = 0; i < nLen; ++i) {
+                            const nz = zdBuf[i];
+                            if (nz < zLo || nz >= zHi)
                                 continue;
-                            const px = sxBuf[ni];
-                            const py = syBuf[ni];
-                            if (px < -16 || px > width + 16 || py < -16 || py > height + 16)
+                            const isFg = (i === activeIdx || i === curNodeIdx
+                                || Boolean(activeNeighbors && activeNeighbors[i])
+                                || Boolean(nodes[i]?.isTagNode)
+                                || ((degBuf && i < degBuf.length ? degBuf[i] : Number(nodes[i]?.degree ?? 0)) >= 10));
+                            if (isFg) {
+                                if (st === 0 || (nz >= zLo && nz < zHi))
+                                    fgList.push(i);
                                 continue;
-                            const r = baseRadBuf[ni] * scaleMul;
-                            if (r <= 1.15) {
+                            }
+                            const px = sxBuf[i];
+                            const py = syBuf[i];
+                            if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
+                                continue;
+                            const r = baseRadBuf[i] * scaleMul * scBuf[i];
+                            if (r <= 1.05) {
                                 ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
                             } else {
                                 ctx.moveTo(px + r, py);
                                 ctx.arc(px, py, r, 0, Math.PI * 2);
                             }
                             queued += 1;
+                            if (queued === 512) {
+                                ctx.fill();
+                                ctx.beginPath();
+                                queued = 0;
+                            }
                         }
                         if (queued > 0)
                             ctx.fill();
                     }
-                    continue;
+                    // Deduplicate fgList if node wasn't added cleanly above: only add once in stride st loop
+                } else {
+                    for (let i = 0; i < nLen; ++i)
+                        fgList.push(i);
                 }
-                for (let i = 0; i < nodes.length; ++i) {
+
+                // Deduplicate in activeIdx branch if needed? No, nz in [zLo, zHi) partitions 3 strata disjointly,
+                // EXCEPT st===0 test pushed only when in that stratum! So fgList already contains each index at most ONCE!
+                fgList.sort((a, b) => zdBuf[a] - zdBuf[b]);
+                let gradBudget = root._interacting3D ? 0 : 24;
+                for (let oi = 0; oi < fgList.length; ++oi) {
+                    const i = fgList[oi];
                     const n = nodes[i];
                     const ptx = sxBuf[i];
                     const pty = syBuf[i];
-                    if (ptx < -24 || ptx > width + 24 || pty < -24 || pty > height + 24)
+                    if (ptx < -cullPad || ptx > width + cullPad || pty < -cullPad || pty > height + cullPad)
                         continue;
 
                     const isHovered = (i === activeIdx);
                     const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
-                    const isCurrent = (root.currentPath.length > 0 && n.relPath === root.currentPath);
+                    const isCurrent = (i === curNodeIdx) || (hasCurPath && n.relPath === curPath);
                     const isCenter = Boolean(root.isLocal && n.hop === 0);
-                    const deg = Number(n.degree ?? 0);
-                    const isHub = (!root.isLocal && deg >= 14);
-                    const isForeground = (isHovered || isCurrent || isCenter || isHub);
-                    if ((pass === 0 && isForeground) || (pass === 1 && !isForeground))
-                        continue;
-
+                    const isTagHub = Boolean(n.isTagNode);
+                    const deg = root._nodeDegBuf && i < root._nodeDegBuf.length ? root._nodeDegBuf[i] : Number(n.degree ?? 0);
+                    const isHub = (!root.isLocal && (isTagHub || deg >= 10));
                     const dimmed = (activeIdx >= 0 && !isHovered && !isNeighbor && !isCurrent);
-                    const r = root._nodeRadius(n, m.sizeScale) * scaleR * (isHovered ? 1.25 : 1.0);
-                    const cached = root.resolvedNodeColors[i] || {
-                        "base": acc,
-                        "deg2": Qt.rgba(acc.r, acc.g, acc.b, 0.90),
-                        "leaf": Qt.rgba(acc.r, acc.g, acc.b, 0.72)
-                    };
-                    const nodeColor = cached.base;
+                    const depthScale = scBuf[i];
+                    const depthNorm = Math.max(0.0, Math.min(1.0, (zdBuf[i] + 1.0) * 0.5));
+                    const depthFade = 0.34 + depthNorm * 0.66;
+                    const r = root._nodeRadius(n, m.sizeScale) * scaleR * depthScale * (isHovered ? 1.22 : 1.0);
+                    const cached = root.resolvedNodeColors[i];
+                    const rawNodeColor = cached ? cached.base : acc;
+                    const nodeColor = (isHovered || isCurrent)
+                        ? rawNodeColor
+                        : root._mixColor(rawNodeColor, root.bgSurface, 0.36 + depthNorm * 0.64);
 
-                    // Tight glow halo only for hovered, current, local-center, or major hubs in full view
-                    const showHalo = !dimmed && (isHovered || isCurrent || isCenter || (!root.compact && deg >= 22));
+                    const showHalo = !dimmed && (isHovered || isCurrent || isCenter || (!root.compact && isTagHub && root.zoom >= 1.2));
                     if (showHalo) {
                         ctx.beginPath();
-                        ctx.arc(ptx, pty, r + (isHovered ? 2.8 : 1.5), 0, Math.PI * 2);
-                        ctx.fillStyle = isHovered
-                            ? Qt.rgba(acc.r, acc.g, acc.b, 0.32)
-                            : (isCurrent
-                                ? Qt.rgba(acc.r, acc.g, acc.b, 0.24)
-                                : Qt.rgba(acc.r, acc.g, acc.b, 0.14));
+                        ctx.arc(ptx, pty, r + (isHovered ? 2.0 : (isTagHub ? 1.3 : 1.2)) * Math.min(1.8, Math.sqrt(scaleR)) * depthScale, 0, Math.PI * 2);
+                        ctx.fillStyle = Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b,
+                            (isHovered ? 0.28 : (isTagHub ? 0.16 : 0.14)) * depthFade);
                         ctx.fill();
                     }
 
                     ctx.beginPath();
                     ctx.arc(ptx, pty, r, 0, Math.PI * 2);
-                    if (isHovered) {
+                    const useSphereGrad = !isTagHub && !dimmed && r >= 3.4 && gradBudget > 0;
+                    if (useSphereGrad) {
+                        gradBudget -= 1;
+                        const baseFill = isHovered ? root.textColor : (isCurrent ? acc : nodeColor);
+                        const hiCol = Qt.lighter(baseFill, 1.48);
+                        const loCol = Qt.darker(baseFill, 1.55);
+                        const sg = ctx.createRadialGradient(
+                            ptx - r * 0.32, pty - r * 0.32, Math.max(0.4, r * 0.08),
+                            ptx, pty, r
+                        );
+                        sg.addColorStop(0.0, Qt.rgba(hiCol.r, hiCol.g, hiCol.b, depthFade));
+                        sg.addColorStop(0.58, Qt.rgba(baseFill.r, baseFill.g, baseFill.b, depthFade));
+                        sg.addColorStop(1.0, Qt.rgba(loCol.r, loCol.g, loCol.b, depthFade));
+                        ctx.fillStyle = sg;
+                    } else if (isHovered) {
                         ctx.fillStyle = root.textColor;
                     } else if (isCurrent) {
                         ctx.fillStyle = acc;
@@ -918,28 +1631,190 @@ Item {
                             ? (dimmed ? Qt.rgba(acc.r, acc.g, acc.b, 0.35) : acc)
                             : (dimmed
                                 ? Qt.rgba(muted.r, muted.g, muted.b, 0.18)
-                                : (isNeighbor
-                                    ? root.textColor
-                                    : (n.hop === 1 ? cached.deg2 : cached.leaf)));
+                                : (isNeighbor ? root.textColor : (n.hop === 1 ? (cached?.deg2 ?? nodeColor) : (cached?.leaf ?? nodeColor))));
                     } else if (isHub) {
-                        ctx.fillStyle = dimmed ? Qt.rgba(acc.r, acc.g, acc.b, 0.26) : nodeColor;
+                        ctx.fillStyle = dimmed
+                            ? Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, 0.24 * depthFade)
+                            : Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, depthFade);
                     } else {
                         ctx.fillStyle = dimmed
-                            ? Qt.rgba(muted.r, muted.g, muted.b, 0.15)
-                            : (isNeighbor ? root.textColor : (deg >= 2 ? cached.deg2 : cached.leaf));
+                            ? Qt.rgba(muted.r, muted.g, muted.b, 0.15 * depthFade)
+                            : (isNeighbor ? root.textColor : Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, (deg >= 2 ? 0.94 : 0.80) * depthFade));
                     }
                     ctx.fill();
 
-                    if (isHovered || isCurrent) {
-                        ctx.lineWidth = 1.0;
-                        ctx.strokeStyle = isHovered ? acc : root.textColor;
+                    if (!useSphereGrad && !isTagHub && !dimmed && r >= 1.8) {
+                        ctx.beginPath();
+                        ctx.arc(ptx - r * 0.26, pty - r * 0.26, r * 0.28, 0, Math.PI * 2);
+                        ctx.fillStyle = Qt.rgba(1.0, 1.0, 1.0, 0.22 * depthFade);
+                        ctx.fill();
+                    }
+
+                    if (isHovered || isCurrent || (!root.compact && isTagHub && root.zoom >= 1.25)) {
+                        ctx.lineWidth = (isHovered ? 0.95 : 0.75) * Math.min(1.6, Math.sqrt(scaleR));
+                        ctx.strokeStyle = isHovered
+                            ? nodeColor
+                            : (isTagHub ? Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.72 * depthFade) : root.textColor);
                         ctx.stroke();
+                    }
+                }
+            } else {
+                for (let pass = 0; pass < 2; ++pass) {
+                    if (pass === 0 && !root.isLocal && activeIdx < 0) {
+                        const buckets = root._staticColorBuckets;
+                        for (let bk = 0; bk < buckets.length; ++bk) {
+                            const bucket = buckets[bk];
+                            const idxs = bucket.indices;
+                            const bLen = idxs.length;
+                            ctx.fillStyle = bucket.color;
+                            ctx.beginPath();
+                            let queued = 0;
+                            for (let j = 0; j < bLen; ++j) {
+                                const ni = idxs[j];
+                                if (hasCurPath && nodes[ni].relPath === curPath)
+                                    continue;
+                                const px = sxBuf[ni];
+                                const py = syBuf[ni];
+                                if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
+                                    continue;
+                                const r = baseRadBuf[ni] * scaleMul;
+                                if (r <= 0.85) {
+                                    ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
+                                } else {
+                                    ctx.moveTo(px + r, py);
+                                    ctx.arc(px, py, r, 0, Math.PI * 2);
+                                }
+                                queued += 1;
+                            }
+                            if (queued > 0)
+                                ctx.fill();
+                        }
+                        continue;
+                    }
+                    for (let i = 0; i < nLen; ++i) {
+                        const n = nodes[i];
+                        const ptx = sxBuf[i];
+                        const pty = syBuf[i];
+                        if (ptx < -cullPad || ptx > width + cullPad || pty < -cullPad || pty > height + cullPad)
+                            continue;
+
+                        const isHovered = (i === activeIdx);
+                        const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
+                        const isCurrent = (root.currentPath.length > 0 && n.relPath === root.currentPath);
+                        const isCenter = Boolean(root.isLocal && n.hop === 0);
+                        const isTagHub = Boolean(n.isTagNode);
+                        const deg = Number(n.degree ?? 0);
+                        const isHub = (!root.isLocal && (isTagHub || deg >= 10));
+                        const isForeground = (isHovered || isCurrent || isCenter || isHub);
+                        if ((pass === 0 && isForeground) || (pass === 1 && !isForeground))
+                            continue;
+
+                        const dimmed = (activeIdx >= 0 && !isHovered && !isNeighbor && !isCurrent);
+                        const r = root._nodeRadius(n, m.sizeScale) * scaleR * (isHovered ? 1.22 : 1.0);
+                        const cached = root.resolvedNodeColors[i] || {
+                            "base": acc,
+                            "deg2": Qt.rgba(acc.r, acc.g, acc.b, 0.90),
+                            "leaf": Qt.rgba(acc.r, acc.g, acc.b, 0.72),
+                            "isOrphan": false
+                        };
+                        const nodeColor = cached.base;
+
+                        const showHalo = !dimmed && (isHovered || isCurrent || isCenter || (!root.compact && isTagHub && root.zoom >= 1.2));
+                        if (showHalo) {
+                            ctx.beginPath();
+                            ctx.arc(ptx, pty, r + (isHovered ? 2.0 : (isTagHub ? 1.3 : 1.2)) * Math.min(1.8, Math.sqrt(scaleR)), 0, Math.PI * 2);
+                            ctx.fillStyle = Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, isHovered ? 0.28 : (isTagHub ? 0.16 : 0.14));
+                            ctx.fill();
+                        }
+
+                        ctx.beginPath();
+                        ctx.arc(ptx, pty, r, 0, Math.PI * 2);
+                        if (isHovered) {
+                            ctx.fillStyle = root.textColor;
+                        } else if (isCurrent) {
+                            ctx.fillStyle = acc;
+                        } else if (root.isLocal) {
+                            ctx.fillStyle = n.hop === 0
+                                ? (dimmed ? Qt.rgba(acc.r, acc.g, acc.b, 0.35) : acc)
+                                : (dimmed
+                                    ? Qt.rgba(muted.r, muted.g, muted.b, 0.18)
+                                    : (isNeighbor ? root.textColor : (n.hop === 1 ? cached.deg2 : cached.leaf)));
+                        } else if (isHub) {
+                            ctx.fillStyle = dimmed
+                                ? Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, 0.24)
+                                : nodeColor;
+                        } else if (cached.isOrphan) {
+                            ctx.fillStyle = dimmed
+                                ? Qt.rgba(muted.r, muted.g, muted.b, 0.14)
+                                : Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, 0.62);
+                        } else {
+                            ctx.fillStyle = dimmed
+                                ? Qt.rgba(muted.r, muted.g, muted.b, 0.15)
+                                : (isNeighbor ? root.textColor : Qt.rgba(nodeColor.r, nodeColor.g, nodeColor.b, deg >= 2 ? 0.94 : 0.80));
+                        }
+                        ctx.fill();
+
+                        if (isHovered || isCurrent || (!root.compact && isTagHub && root.zoom >= 1.25)) {
+                            ctx.lineWidth = (isHovered ? 0.95 : 0.75) * Math.min(1.6, Math.sqrt(scaleR));
+                            ctx.strokeStyle = isHovered
+                                ? nodeColor
+                                : (isTagHub ? Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.72) : root.textColor);
+                            ctx.stroke();
+                        }
                     }
                 }
             }
 
-            // 4. Draw labels (in compact Vault Graph: ONLY on hover or when closely zoomed in >= 2.2)
-            for (let i = 0; i < nodes.length; ++i) {
+            // 4. Draw labels (front-to-back with screen-space collision avoidance in 3D, sparse during active drag)
+            let labelList = null;
+            if (mode3D) {
+                labelList = [];
+                const interacting3D = root._interacting3D;
+                const degBufLbl = root._nodeDegBuf;
+                for (let i = 0; i < nLen; ++i) {
+                    const ptx = sxBuf[i];
+                    const pty = syBuf[i];
+                    if (ptx < -20 || ptx > width + 20 || pty < -20 || pty > height + 20)
+                        continue;
+                    const n = nodes[i];
+                    const isHovered = (i === activeIdx);
+                    const isCurrent = (hasCurPath && n.relPath === curPath);
+                    if (!isHovered && !isCurrent && zdBuf[i] < -0.55)
+                        continue;
+                    const isTagHub = Boolean(n.isTagNode);
+                    if (interacting3D) {
+                        if (isHovered || isCurrent || isTagHub)
+                            labelList.push(i);
+                        continue;
+                    }
+                    const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
+                    const deg = degBufLbl && i < degBufLbl.length ? degBufLbl[i] : Number(n.degree ?? 0);
+                    const isHub = isTagHub || Boolean(n.isHub) || deg >= 8;
+                    let show = false;
+                    if (root.isLocal) {
+                        show = root.compact
+                            ? (isHovered || isCurrent || n.hop === 0 || nodes.length <= 5 || root.zoom >= 1.65)
+                            : (isHovered || isCurrent || n.hop === 0 || n.hop === 1 || root.zoom >= 1.35);
+                    } else if (root.compact) {
+                        show = isHovered || (isTagHub && root.zoom >= 1.35) || (root.zoom >= 2.2 && (isCurrent || isNeighbor || isHub)) || root.zoom >= 4.0;
+                    } else if (activeIdx >= 0) {
+                        show = isHovered || isNeighbor || isTagHub || deg >= 15;
+                    } else {
+                        show = (isCurrent || isTagHub || deg >= 15 || nodes.length <= 36
+                            || (root.zoom >= 1.65 && isHub)
+                            || (root.zoom >= 2.15 && deg >= 2)
+                            || root.zoom >= 2.8);
+                    }
+                    if (show)
+                        labelList.push(i);
+                }
+                if (labelList.length > 1)
+                    labelList.sort((a, b) => zdBuf[b] - zdBuf[a]);
+            }
+            const placedLabels = mode3D ? [] : null;
+            const labelCount = labelList ? labelList.length : nLen;
+            for (let step = 0; step < labelCount; ++step) {
+                const i = labelList ? labelList[step] : step;
                 const n = nodes[i];
                 const ptx = sxBuf[i];
                 const pty = syBuf[i];
@@ -949,35 +1824,47 @@ Item {
                 const isHovered = (i === activeIdx);
                 const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
                 const isCurrent = (root.currentPath.length > 0 && n.relPath === root.currentPath);
+                const isTagHub = Boolean(n.isTagNode);
                 const deg = Number(n.degree ?? 0);
-                const isHub = Boolean(n.isHub) || deg >= 8;
+                const isHub = isTagHub || Boolean(n.isHub) || deg >= 8;
 
-                let showLabel = false;
-                if (root.isLocal) {
-                    showLabel = root.compact
-                        ? (isHovered || isCurrent || n.hop === 0 || nodes.length <= 5 || root.zoom >= 1.65)
-                        : (isHovered || isCurrent || n.hop === 0 || n.hop === 1 || root.zoom >= 1.35);
-                } else if (root.compact) {
-                    showLabel = isHovered || (root.zoom >= 2.2 && (isCurrent || isNeighbor || isHub));
-                } else {
-                    if (activeIdx >= 0) {
-                        showLabel = isHovered || isNeighbor || deg >= 15;
+                let showLabel = Boolean(labelList);
+                if (!labelList) {
+                    if (root.isLocal) {
+                        showLabel = root.compact
+                            ? (isHovered || isCurrent || n.hop === 0 || nodes.length <= 5 || root.zoom >= 1.65)
+                            : (isHovered || isCurrent || n.hop === 0 || n.hop === 1 || root.zoom >= 1.35);
+                    } else if (root.compact) {
+                        showLabel = isHovered || (isTagHub && root.zoom >= 1.35) || (root.zoom >= 2.2 && (isCurrent || isNeighbor || isHub)) || root.zoom >= 4.0;
                     } else {
-                        showLabel = (isCurrent || deg >= 15 || nodes.length <= 36 || (root.zoom >= 1.75 && isHub) || (root.zoom >= 2.15 && deg >= 2) || root.zoom >= 2.8);
+                        if (activeIdx >= 0) {
+                            showLabel = isHovered || isNeighbor || isTagHub || deg >= 15;
+                        } else {
+                            showLabel = (isCurrent || isTagHub || deg >= 15 || nodes.length <= 36
+                                || (root.zoom >= 1.65 && isHub)
+                                || (root.zoom >= 2.15 && deg >= 2)
+                                || root.zoom >= 2.8);
+                        }
                     }
                 }
 
                 if (!showLabel)
                     continue;
+                if (mode3D && !isHovered && !isCurrent && zdBuf[i] < -0.55)
+                    continue;
 
-                const r = root._nodeRadius(n, m.sizeScale) * scaleR;
+                const depthScale = mode3D ? scBuf[i] : 1.0;
+                const depthFade = mode3D ? Math.max(0.38, Math.min(1.0, 0.78 + zdBuf[i] * 0.34)) : 1.0;
+                const r = root._nodeRadius(n, m.sizeScale) * scaleR * depthScale;
                 const rawTitle = String(n.title ?? "");
-                const maxLen = isHovered ? 38 : (root.compact ? 22 : 26);
+                const maxLen = isHovered ? 42 : (root.compact ? 22 : (root.zoom >= 5.0 ? 36 : 26));
                 const label = rawTitle.length > maxLen ? (rawTitle.substring(0, maxLen - 1) + "…") : rawTitle;
 
-                ctx.font = (isHovered || isCurrent || (root.isLocal && n.hop === 0) || isHub)
-                    ? "bold 12px sans-serif"
-                    : "11px sans-serif";
+                const zoomFontBoost = root.zoom > 1.5 ? Math.min(3.5, Math.log2(root.zoom) * 0.9) : 0.0;
+                const fontPx = Math.round(Math.max(10, Math.min(16, ((isTagHub || isHovered ? 12 : 11) + zoomFontBoost) * (mode3D ? Math.max(0.84, Math.min(1.18, depthScale)) : 1.0))));
+                ctx.font = (isHovered || isCurrent || isTagHub || (root.isLocal && n.hop === 0) || isHub)
+                    ? ("bold " + fontPx + "px sans-serif")
+                    : (fontPx + "px sans-serif");
                 const textW = ctx.measureText(label).width;
                 const lx = Math.max(4, Math.min(width - textW - 4, ptx - textW * 0.5));
                 const rawLy = pty + r + 13;
@@ -985,144 +1872,584 @@ Item {
                     ? Math.max(14, pty - r - 6)
                     : Math.max(14, Math.min(height - 6, rawLy));
 
-                if (isHovered) {
-                    ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.92);
-                    ctx.fillRect(lx - 5, ly - 11, textW + 10, 16);
-                }
-
-                ctx.fillStyle = isHovered ? root.textColor : (isCurrent ? acc : root.textColor);
-                ctx.fillText(label, lx, ly);
-            }
-        }
-
-        MouseArea {
-            id: graphMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-            cursorShape: {
-                if (root.draggedIndex >= 0 || pressed)
-                    return Qt.ClosedHandCursor;
-                if (root.hoveredIndex >= 0)
-                    return Qt.PointingHandCursor;
-                return Qt.OpenHandCursor;
-            }
-
-            property real pressX: 0
-            property real pressY: 0
-            property real lastX: 0
-            property real lastY: 0
-            property bool movedSignificantly: false
-
-            onPressed: mouse => {
-                pressX = mouse.x;
-                pressY = mouse.y;
-                lastX = mouse.x;
-                lastY = mouse.y;
-                movedSignificantly = false;
-                const hit = root.findNodeAtScreen(mouse.x, mouse.y);
-                root.draggedIndex = hit;
-                root.hoveredIndex = hit;
-                root.requestPaint();
-            }
-
-            onPositionChanged: mouse => {
-                if (!pressed) {
-                    const hit = root.findNodeAtScreen(mouse.x, mouse.y);
-                    if (hit !== root.hoveredIndex) {
-                        root.hoveredIndex = hit;
-                        root.requestPaint();
-                    }
-                    return;
-                }
-
-                const totalDx = mouse.x - pressX;
-                const totalDy = mouse.y - pressY;
-                if (totalDx * totalDx + totalDy * totalDy > 25)
-                    movedSignificantly = true;
-
-                const stepDx = mouse.x - lastX;
-                const stepDy = mouse.y - lastY;
-                lastX = mouse.x;
-                lastY = mouse.y;
-
-                if (root.draggedIndex >= 0 && root.draggedIndex < root.nodePositions.length) {
-                    // Dragging a specific node updates its normalized position and gently tugs 1-hop satellite neighbors
-                    const norm = root._normalizedFromScreen(mouse.x, mouse.y);
-                    const prev = root.nodePositions[root.draggedIndex];
-                    const ndx = norm.x - prev.x;
-                    const ndy = norm.y - prev.y;
-                    root.nodePositions[root.draggedIndex] = norm;
-                    if (root._normXBuf && root.draggedIndex < root._normXBuf.length) {
-                        root._normXBuf[root.draggedIndex] = norm.x;
-                        root._normYBuf[root.draggedIndex] = norm.y;
-                    }
-
-                    const neighbors = root._neighborsFor(root.draggedIndex);
-                    if (neighbors) {
-                        const nKeys = Object.keys(neighbors);
-                        for (let k = 0; k < nKeys.length; ++k) {
-                            const nIdx = Number(nKeys[k]);
-                            if (nIdx >= 0 && nIdx < root.nodePositions.length && nIdx !== root.draggedIndex) {
-                                const np = root.nodePositions[nIdx];
-                                const nx = Math.max(0.03, Math.min(0.97, np.x + ndx * 0.22));
-                                const ny = Math.max(0.03, Math.min(0.97, np.y + ndy * 0.22));
-                                root.nodePositions[nIdx] = { "x": nx, "y": ny };
-                                if (root._normXBuf && nIdx < root._normXBuf.length) {
-                                    root._normXBuf[nIdx] = nx;
-                                    root._normYBuf[nIdx] = ny;
-                                }
-                            }
+                if (placedLabels && !isHovered && !isCurrent) {
+                    const bx0 = lx - 4;
+                    const by0 = ly - fontPx - 2;
+                    const bx1 = lx + textW + 4;
+                    const by1 = ly + 4;
+                    let collides = false;
+                    for (let pl = 0; pl < placedLabels.length; ++pl) {
+                        const pb = placedLabels[pl];
+                        if (!(bx1 < pb.x0 || bx0 > pb.x1 || by1 < pb.y0 || by0 > pb.y1)) {
+                            collides = true;
+                            break;
                         }
                     }
-                    root.requestPaint();
-                } else {
-                    // Panning the canvas
-                    root.panX += stepDx;
-                    root.panY += stepDy;
-                    root.requestPaint();
+                    if (collides)
+                        continue;
+                    placedLabels.push({ "x0": bx0, "y0": by0, "x1": bx1, "y1": by1 });
+                } else if (placedLabels) {
+                    placedLabels.push({ "x0": lx - 4, "y0": ly - fontPx - 2, "x1": lx + textW + 4, "y1": ly + 4 });
                 }
-            }
 
-            onReleased: mouse => {
-                const wasDraggingNode = root.draggedIndex;
-                root.draggedIndex = -1;
-                if (!movedSignificantly) {
-                    const hit = wasDraggingNode >= 0 ? wasDraggingNode : root.findNodeAtScreen(mouse.x, mouse.y);
-                    const g = root.graphData;
-                    if (hit >= 0 && g && Array.isArray(g.nodes) && hit < g.nodes.length) {
-                        root.nodeActivated(g.nodes[hit]);
-                    }
+                if (isHovered || isTagHub) {
+                    ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, isHovered ? 0.92 : 0.76);
+                    ctx.fillRect(lx - 5, ly - fontPx, textW + 10, fontPx + 5);
                 }
-                root.requestPaint();
-            }
 
-            onExited: {
-                if (!pressed && root.hoveredIndex !== -1) {
-                    root.hoveredIndex = -1;
-                    root.requestPaint();
-                }
+                const nodeCol = root.resolvedNodeColors[i]?.base ?? acc;
+                ctx.fillStyle = isHovered
+                    ? root.textColor
+                    : (isTagHub
+                        ? Qt.rgba(nodeCol.r, nodeCol.g, nodeCol.b, depthFade)
+                        : (isCurrent ? acc : Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, depthFade)));
+                ctx.fillText(label, lx, ly);
             }
-
-            onWheel: wheel => {
-                const factor = wheel.angleDelta.y > 0 ? 1.16 : 0.86;
-                root.zoomBy(factor, wheel.x, wheel.y);
-                wheel.accepted = true;
-            }
+            if (root.electricCurrentActive && !(mode3D && root._interacting3D) && root.lastElectricArcCount === 0)
+                electricCanvas.requestPaint();
         }
     }
 
-    // Floating Zoom / Reset Controls
+    // ─── Traveling Dot Pulse Overlay Canvas (Strictly 1 dot in Local Graph, 1 dot per cluster in Vault Graph, center -> note -> center, sized smaller than notes) ───
+    Canvas {
+        id: electricCanvas
+        anchors.fill: parent
+        antialiasing: true
+        visible: root.electricCurrentActive
+
+        function _drawTravelDot(ctx, cx, cy, nx, ny, rCenter, rNote, col, roundTripT, compactScale, fadeAlpha) {
+            const alpha = Math.max(0.0, Math.min(1.0, fadeAlpha));
+            if (alpha < 0.04) return false;
+            const fullDx = nx - cx;
+            const fullDy = ny - cy;
+            const fullDist = Math.sqrt(fullDx * fullDx + fullDy * fullDy);
+            const padA = Math.max(0.8, rCenter * 0.75);
+            const padB = Math.max(0.8, rNote * 0.75);
+            const span = fullDist - padA - padB;
+            if (span < 4.0) return false;
+
+            const ux = fullDx / fullDist;
+            const uy = fullDy / fullDist;
+            const startX = cx + ux * padA;
+            const startY = cy + uy * padA;
+            const endX = nx - ux * padB;
+            const endY = ny - uy * padB;
+
+            // Round-trip progress: 0 -> 1 (center -> note) -> 0 (note -> center) before switching to next note
+            const rawTri = roundTripT < 0.5 ? (roundTripT * 2.0) : ((1.0 - roundTripT) * 2.0);
+            const u = rawTri * rawTri * (3.0 - 2.0 * rawTri);
+            const px = startX + (endX - startX) * u;
+            const py = startY + (endY - startY) * u;
+
+            const minNoteR = Math.max(0.45, Math.min(rCenter, rNote));
+            const dotR = Math.max(0.32, Math.min(minNoteR * 0.44, 1.32 * compactScale));
+            const haloR = Math.min(minNoteR * 0.80, dotR * 1.95);
+
+            ctx.beginPath();
+            ctx.arc(px, py, haloR, 0, Math.PI * 2);
+            ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.30 * alpha);
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(px, py, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = Qt.rgba(
+                Math.min(1.0, col.r * 0.35 + 0.65),
+                Math.min(1.0, col.g * 0.35 + 0.65),
+                Math.min(1.0, col.b * 0.35 + 0.65),
+                0.94 * alpha
+            );
+            ctx.fill();
+            return true;
+        }
+
+        onPaint: {
+            if (!root.electricCurrentActive) return;
+            if (width < 10 || height < 10) return;
+            const ctx = getContext("2d");
+            if (!ctx) return;
+            ctx.clearRect(0, 0, width, height);
+            if (root.is3D && root._interacting3D) {
+                root.lastElectricArcCount = 0;
+                return;
+            }
+            root.electricPaintCount += 1;
+
+            const nodes = root.graphData?.nodes;
+            const sxBuf = root._screenXBuf;
+            const syBuf = root._screenYBuf;
+            const scBuf = root._screenScaleBuf;
+            const baseRadBuf = root._baseRadBuf;
+            const degBuf = root._nodeDegBuf;
+            const eSrc = root._edgeSrcBuf;
+            const eDst = root._edgeDstBuf;
+            const isOrph = root._isOrphanBuf;
+            const eLen = root.resolvedEdges.length;
+            if (!nodes || !sxBuf || !syBuf || !eSrc || !eDst || eLen <= 0) {
+                root.lastElectricArcCount = 0;
+                return;
+            }
+
+            const compactScale = root.compact ? 0.74 : 0.95;
+            const activeIdx = root.draggedIndex >= 0 ? root.draggedIndex : root.hoveredIndex;
+            const acc = root.accentColor;
+            const m = root._viewportMetrics();
+            const scaleMul = m.sizeScale * root._zoomRadiusScale(root.zoom);
+            const mode3D = root.is3D;
+
+            const zdBuf = root._screenDepthBuf;
+            const nodeScreenRadius = function(idx) {
+                const b = (baseRadBuf && idx < baseRadBuf.length) ? baseRadBuf[idx] : 1.4;
+                const d = (mode3D && scBuf && idx < scBuf.length) ? scBuf[idx] : 1.0;
+                return Math.max(0.45, b * scaleMul * d);
+            };
+            const depthAttenuation = function(sIdx, tIdx) {
+                if (!mode3D || !zdBuf) return 1.0;
+                const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
+                return Math.max(0.24, Math.min(1.0, 0.68 + avgZ * 0.42));
+            };
+            const edgeVisible = function(e) {
+                const sIdx = eSrc[e];
+                const tIdx = eDst[e];
+                if (isOrph && (isOrph[sIdx] === 1 || isOrph[tIdx] === 1)) return false;
+                const x0 = sxBuf[sIdx], y0 = syBuf[sIdx];
+                const x1 = sxBuf[tIdx], y1 = syBuf[tIdx];
+                if ((x0 < -16 && x1 < -16) || (x0 > width + 16 && x1 > width + 16)
+                        || (y0 < -16 && y1 < -16) || (y0 > height + 16 && y1 > height + 16))
+                    return false;
+                const rA = nodeScreenRadius(sIdx);
+                const rB = nodeScreenRadius(tIdx);
+                const dx = x1 - x0;
+                const dy = y1 - y0;
+                return (dx * dx + dy * dy) > ((rA + rB + 6.0) * (rA + rB + 6.0));
+            };
+            const hubScore = function(idx) {
+                const n = nodes[idx];
+                const d = (degBuf && idx < degBuf.length) ? degBuf[idx] : Number(n?.degree ?? 0);
+                return (Boolean(n?.isTagNode) ? 100000 : 0) + d;
+            };
+
+            let drawn = 0;
+            if (root.isLocal) {
+                // Local Graph: strictly 1 circular dot gliding center -> note -> center, then switching notes
+                const cycle = root._electricPhase * 0.26;
+                const gen = Math.floor(cycle);
+                const localT = cycle - gen;
+                const fadeAlpha = 0.45 + 0.55 * Math.sin(localT * Math.PI);
+                let chosenEdge = -1;
+                let centerIdx = -1;
+                let noteIdx = -1;
+
+                if (activeIdx >= 0) {
+                    const inc = [];
+                    for (let e = 0; e < eLen; ++e) {
+                        if ((eSrc[e] === activeIdx || eDst[e] === activeIdx) && edgeVisible(e))
+                            inc.push(e);
+                    }
+                    if (inc.length > 0) {
+                        chosenEdge = inc[gen % inc.length];
+                        centerIdx = activeIdx;
+                        noteIdx = eSrc[chosenEdge] === activeIdx ? eDst[chosenEdge] : eSrc[chosenEdge];
+                    }
+                }
+                if (chosenEdge < 0) {
+                    const hubCands = [];
+                    const fallbackCands = [];
+                    for (let e = 0; e < eLen; ++e) {
+                        if (!edgeVisible(e)) continue;
+                        const s = eSrc[e], t = eDst[e];
+                        if ((nodes[s]?.hop ?? 99) === 0 || (nodes[t]?.hop ?? 99) === 0)
+                            hubCands.push(e);
+                        else
+                            fallbackCands.push(e);
+                    }
+                    const pool = hubCands.length > 0 ? hubCands : fallbackCands;
+                    if (pool.length > 0) {
+                        chosenEdge = pool[gen % pool.length];
+                        const s = eSrc[chosenEdge], t = eDst[chosenEdge];
+                        const sHop = Number(nodes[s]?.hop ?? 99);
+                        const tHop = Number(nodes[t]?.hop ?? 99);
+                        if (tHop < sHop || (tHop === sHop && hubScore(t) > hubScore(s))) {
+                            centerIdx = t; noteIdx = s;
+                        } else {
+                            centerIdx = s; noteIdx = t;
+                        }
+                    }
+                }
+                if (chosenEdge >= 0 && centerIdx >= 0 && noteIdx >= 0) {
+                    const col = root.resolvedNodeColors[noteIdx]?.base ?? root.resolvedNodeColors[centerIdx]?.base ?? acc;
+                    if (_drawTravelDot(ctx, sxBuf[centerIdx], syBuf[centerIdx], sxBuf[noteIdx], syBuf[noteIdx],
+                            nodeScreenRadius(centerIdx), nodeScreenRadius(noteIdx),
+                            col, localT, compactScale, fadeAlpha)) {
+                        drawn = 1;
+                    }
+                }
+            } else {
+                // Vault Graph: strictly 1 circular dot per cluster gliding hub center -> note -> hub center
+                const buckets = root._clusterEdgeBuckets;
+                if (!root._clusterHubEdges || root._clusterHubEdges.length !== buckets.length) {
+                    const built = new Array(buckets.length);
+                    for (let b = 0; b < buckets.length; ++b) {
+                        const be = buckets[b].edges;
+                        let bestHub = -1;
+                        let bestSc = -1;
+                        for (let k = 0; k < be.length; ++k) {
+                            const e = be[k];
+                            const s = eSrc[e], t = eDst[e];
+                            const scS = hubScore(s);
+                            if (scS > bestSc) { bestSc = scS; bestHub = s; }
+                            const scT = hubScore(t);
+                            if (scT > bestSc) { bestSc = scT; bestHub = t; }
+                        }
+                        const hEdges = [];
+                        if (bestHub >= 0) {
+                            for (let k = 0; k < be.length; ++k) {
+                                const e = be[k];
+                                if (eSrc[e] === bestHub || eDst[e] === bestHub)
+                                    hEdges.push(e);
+                            }
+                        }
+                        built[b] = {
+                            "hubIdx": bestHub,
+                            "edges": hEdges.length > 0 ? new Int32Array(hEdges) : be
+                        };
+                    }
+                    root._clusterHubEdges = built;
+                }
+                const hubBuckets = root._clusterHubEdges;
+                for (let b = 0; b < hubBuckets.length; ++b) {
+                    const hb = hubBuckets[b];
+                    const bEdges = hb.edges;
+                    if (!bEdges || bEdges.length === 0)
+                        continue;
+                    const cycle = root._electricPhase * 0.26 + b * 0.31;
+                    const gen = Math.floor(cycle);
+                    const localT = cycle - gen;
+                    const fadeAlpha = 0.42 + 0.58 * Math.sin(localT * Math.PI);
+                    let chosenEdge = -1;
+                    let centerIdx = -1;
+                    let noteIdx = -1;
+
+                    if (activeIdx >= 0) {
+                        const rawAll = buckets[b].edges;
+                        const activeInc = [];
+                        for (let k = 0; k < rawAll.length; ++k) {
+                            const e = rawAll[k];
+                            if ((eSrc[e] === activeIdx || eDst[e] === activeIdx) && edgeVisible(e))
+                                activeInc.push(e);
+                        }
+                        if (activeInc.length > 0) {
+                            chosenEdge = activeInc[gen % activeInc.length];
+                            centerIdx = activeIdx;
+                            noteIdx = eSrc[chosenEdge] === activeIdx ? eDst[chosenEdge] : eSrc[chosenEdge];
+                        }
+                    }
+                    if (chosenEdge < 0) {
+                        const bLen = bEdges.length;
+                        for (let off = 0; off < bLen; ++off) {
+                            const cand = bEdges[(gen + off) % bLen];
+                            if (edgeVisible(cand)) {
+                                chosenEdge = cand;
+                                const s = eSrc[cand], t = eDst[cand];
+                                if (t === hb.hubIdx || (s !== hb.hubIdx && hubScore(t) > hubScore(s))) {
+                                    centerIdx = t; noteIdx = s;
+                                } else {
+                                    centerIdx = s; noteIdx = t;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    if (chosenEdge >= 0 && centerIdx >= 0 && noteIdx >= 0) {
+                        const col = root.resolvedNodeColors[noteIdx]?.base ?? root.resolvedNodeColors[centerIdx]?.base ?? acc;
+                        if (_drawTravelDot(ctx, sxBuf[centerIdx], syBuf[centerIdx], sxBuf[noteIdx], syBuf[noteIdx],
+                                nodeScreenRadius(centerIdx), nodeScreenRadius(noteIdx),
+                                col, localT, compactScale, fadeAlpha * depthAttenuation(centerIdx, noteIdx))) {
+                            drawn += 1;
+                        }
+                    }
+                }
+            }
+            root.lastElectricArcCount = drawn;
+        }
+    }
+
+    MouseArea {
+        id: graphMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+        cursorShape: {
+            if (root.draggedIndex >= 0 || pressed)
+                return Qt.ClosedHandCursor;
+            if (root.hoveredIndex >= 0)
+                return Qt.PointingHandCursor;
+            return Qt.OpenHandCursor;
+        }
+
+        property real pressX: 0
+        property real pressY: 0
+        property real lastX: 0
+        property real lastY: 0
+        property bool movedSignificantly: false
+        property bool panOverride: false
+
+        onPressed: mouse => {
+            pressX = mouse.x;
+            pressY = mouse.y;
+            lastX = mouse.x;
+            lastY = mouse.y;
+            movedSignificantly = false;
+            panOverride = (mouse.button === Qt.MiddleButton || mouse.button === Qt.RightButton) || Boolean(mouse.modifiers & Qt.ShiftModifier);
+            root._velYaw = 0.0;
+            root._velPitch = 0.0;
+            const hit = root.findNodeAtScreen(mouse.x, mouse.y);
+            root.draggedIndex = (!root.is3D && !panOverride) ? hit : -1;
+            root.hoveredIndex = hit;
+            root.requestPaint();
+        }
+
+        onPositionChanged: mouse => {
+            if (!pressed) {
+                const nowMs = Date.now();
+                if (nowMs - root._lastHoverProbeMs < 28)
+                    return;
+                root._lastHoverProbeMs = nowMs;
+                const hit = root.findNodeAtScreen(mouse.x, mouse.y);
+                if (hit !== root.hoveredIndex) {
+                    root.hoveredIndex = hit;
+                    root.requestPaint();
+                }
+                return;
+            }
+
+            const totalDx = mouse.x - pressX;
+            const totalDy = mouse.y - pressY;
+            if (totalDx * totalDx + totalDy * totalDy > 25)
+                movedSignificantly = true;
+
+            const stepDx = mouse.x - lastX;
+            const stepDy = mouse.y - lastY;
+            lastX = mouse.x;
+            lastY = mouse.y;
+
+            if (root.is3D && !panOverride) {
+                // Viewport-calibrated zoom-compensated 3D orbit (calm, controllable pixel speed at every zoom level)
+                if (root.autoRotate3D && movedSignificantly)
+                    root.autoRotate3D = false;
+                root.mark3DInteracting();
+                const m3 = root._viewportMetrics();
+                const orbitSpeed = 1.0 / Math.max(150.0, m3.radius3D * 1.45 * Math.max(1.0, root.zoom));
+                const dYaw = stepDx * orbitSpeed;
+                const dPitch = stepDy * orbitSpeed;
+                root.rotYaw += dYaw;
+                root.rotPitch = Math.max(-1.42, Math.min(1.42, root.rotPitch + dPitch));
+                root._velYaw = dYaw * 0.48;
+                root._velPitch = dPitch * 0.48;
+                root.scheduleMotionPaint();
+            } else if (root.draggedIndex >= 0 && root.draggedIndex < root.nodePositions.length) {
+                const norm = root._normalizedFromScreen(mouse.x, mouse.y);
+                const prev = root.nodePositions[root.draggedIndex];
+                const ndx = norm.x - prev.x;
+                const ndy = norm.y - prev.y;
+                root.nodePositions[root.draggedIndex] = { "x": norm.x, "y": norm.y, "z": prev.z ?? 0.5 };
+                if (root._normXBuf && root.draggedIndex < root._normXBuf.length) {
+                    root._normXBuf[root.draggedIndex] = norm.x;
+                    root._normYBuf[root.draggedIndex] = norm.y;
+                }
+
+                const neighbors = root._neighborsFor(root.draggedIndex);
+                if (neighbors) {
+                    const nKeys = Object.keys(neighbors);
+                    for (let k = 0; k < nKeys.length; ++k) {
+                        const nIdx = Number(nKeys[k]);
+                        if (nIdx >= 0 && nIdx < root.nodePositions.length && nIdx !== root.draggedIndex) {
+                            const np = root.nodePositions[nIdx];
+                            const nx = Math.max(0.03, Math.min(0.97, np.x + ndx * 0.22));
+                            const ny = Math.max(0.03, Math.min(0.97, np.y + ndy * 0.22));
+                            root.nodePositions[nIdx] = { "x": nx, "y": ny, "z": np.z ?? 0.5 };
+                            if (root._normXBuf && nIdx < root._normXBuf.length) {
+                                root._normXBuf[nIdx] = nx;
+                                root._normYBuf[nIdx] = ny;
+                            }
+                        }
+                    }
+                }
+                root.scheduleMotionPaint();
+            } else {
+                // Exact 1:1 screen-pixel pan (stays locked to pointer at any zoom level, zero speed explosion)
+                if (root.is3D)
+                    root.mark3DInteracting();
+                root.panX += stepDx;
+                root.panY += stepDy;
+                root.scheduleMotionPaint();
+            }
+        }
+
+        onReleased: mouse => {
+            const wasDraggingNode = root.draggedIndex;
+            root.draggedIndex = -1;
+            if (!movedSignificantly) {
+                root._velYaw = 0.0;
+                root._velPitch = 0.0;
+                root._interacting3D = false;
+                const hit = wasDraggingNode >= 0 ? wasDraggingNode : root.findNodeAtScreen(mouse.x, mouse.y);
+                const g = root.graphData;
+                if (hit >= 0 && g && Array.isArray(g.nodes) && hit < g.nodes.length) {
+                    root.nodeActivated(g.nodes[hit]);
+                }
+            } else if (root.is3D && Math.abs(root._velYaw) <= 0.00035 && Math.abs(root._velPitch) <= 0.00035) {
+                root._interacting3D = false;
+            }
+            root.requestPaint();
+        }
+
+        onExited: {
+            if (!pressed && root.hoveredIndex !== -1) {
+                root.hoveredIndex = -1;
+                root.requestPaint();
+            }
+        }
+
+        onWheel: wheel => {
+            const delta = Math.max(-180, Math.min(180, wheel.angleDelta.y));
+            if (delta === 0)
+                return;
+            if (root.is3D)
+                root.mark3DInteracting();
+            const factor = Math.pow(1.0018, delta);
+            root.zoomBy(factor, wheel.x, wheel.y);
+            wheel.accepted = true;
+        }
+    }
+
+    // Floating 2D/3D Switcher (Expanded Vault Graph) + Auto Orbit + Deep Zoom Controls
     RowLayout {
         id: zoomControlsBar
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: root.compact ? 4 : 10
-        spacing: 3
+        spacing: 4
         visible: root.width > 120 && root.height > 90
         opacity: (!root.compact || root.canvasHovered || zoomOutMouse.containsMouse || zoomResetMouse.containsMouse || zoomInMouse.containsMouse) ? 1.0 : 0.0
         Behavior on opacity {
             NumberAnimation { duration: 150 }
+        }
+
+        // Optional 3D slow auto-orbit pill
+        Rectangle {
+            id: autoOrbitToggle
+            objectName: "nexusGraphAutoOrbitToggle"
+            visible: root.allow3D && root.is3D
+            implicitWidth: autoOrbitRow.implicitWidth + 12
+            implicitHeight: 24
+            radius: 6
+            color: root.autoRotate3D
+                ? root.accentColor
+                : Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
+            border.width: root.autoRotate3D ? 0 : 1
+            border.color: root.borderSubtle
+
+            Row {
+                id: autoOrbitRow
+                anchors.centerIn: parent
+                spacing: 4
+                MaterialSymbol {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "360"
+                    iconSize: 12
+                    color: root.autoRotate3D
+                        ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                        : root.subtextColor
+                }
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Auto"
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    color: root.autoRotate3D
+                        ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                        : root.subtextColor
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    root.autoRotate3D = !root.autoRotate3D;
+                    if (!root.autoRotate3D) {
+                        root._velYaw = 0.0;
+                        root._velPitch = 0.0;
+                    }
+                    root.requestPaint();
+                }
+            }
+        }
+
+        // 2D | 3D Mode Switcher (only shown on expanded full-page Vault Graph)
+        Rectangle {
+            id: renderModeSwitcher
+            objectName: "nexusGraphRenderModeSwitcher"
+            visible: root.allow3D
+            implicitWidth: 66
+            implicitHeight: 24
+            radius: 6
+            color: Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
+            border.width: 1
+            border.color: root.borderSubtle
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 2
+                spacing: 2
+
+                Repeater {
+                    model: ["2d", "3d"]
+                    delegate: Rectangle {
+                        id: modePill
+                        required property string modelData
+                        readonly property bool active: root.renderMode === modelData
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: 4
+                        color: active ? root.accentColor : "transparent"
+
+                        StyledText {
+                            anchors.centerIn: parent
+                            text: modePill.modelData.toUpperCase()
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            color: modePill.active
+                                ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                                : root.subtextColor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.setRenderMode(modePill.modelData)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zoom readout pill when zoomed deep in expanded view
+        Rectangle {
+            visible: !root.compact && Math.abs(root.zoom - 1.0) > 0.05
+            implicitWidth: zoomValTxt.implicitWidth + 10
+            implicitHeight: 24
+            radius: 5
+            color: Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.86)
+            border.width: 1
+            border.color: root.borderSubtle
+            StyledText {
+                id: zoomValTxt
+                anchors.centerIn: parent
+                text: `${root.zoom.toFixed(1)}×`
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
+                color: root.subtextColor
+            }
         }
 
         Rectangle {
