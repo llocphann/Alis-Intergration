@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Services.UPower
 import qs
 import qs.modules.common
 import qs.modules.common.widgets
@@ -18,10 +19,27 @@ Item {
     property bool isLocal: false
     property bool compact: false
     property bool allow3D: false
+    property bool default3DOnOpen: false
+    property bool allowNoteMotion: !root.compact
     property string renderMode: "2d" // "2d" | "3d"
     property bool electricCurrentEnabled: true
     property string currentPath: ""
     property var clusterPalette: []
+    property string filterQuery: ""
+    property string filterFolder: ""
+    property string filterTag: ""
+    property bool hideOrphans: false
+    property bool hideTagNodes: false
+    property string colorByMode: "cluster" // "cluster" | "folder"
+    property int localMaxHop: 2
+    property int matchedNodeCount: -1
+    property bool _filterPanelOpen: false
+    property bool _hasActiveFilters: root.filterQuery.trim().length > 0
+        || root.filterFolder.trim().length > 0
+        || root.filterTag.trim().length > 0
+        || root.hideOrphans
+        || root.hideTagNodes
+        || root.colorByMode !== "cluster"
 
     signal nodeActivated(var nodeData)
 
@@ -71,11 +89,14 @@ Item {
     property var _edgeClusterBuf: null
     property var _staticColorBuckets: []
     property var _edgeStratumColors3D: []
+    property var _edgeFastColors3D: null
+    property var _dimNodeCols3D: []
     property var _fgHubIndices: []
     property var _clusterHubEdges: [] // per cluster bucket index -> Int32Array of hub-incident edge indices
     property var _trigCos64: null
     property var _trigSin64: null
     property var _edgeScratchPts: [] // 3 strata * 13 color slots = 39 reusable coordinate arrays
+    property var _edgeFastScratchPts: [] // 2 depth strata for fast-motion / Power-Saver 3D edge pass
     property var _fgOrderScratch: []
     property bool _projCacheValid: false
     property real _cachedProjYaw: -999
@@ -88,6 +109,29 @@ Item {
     property int _cachedProjNLen: -1
     property var _cachedProjDataRef: null
     property bool _interacting3D: false
+    property bool _zoomInteracting: false
+    property bool _forcePowerSaverForTest: false
+    property string _forcePowerProfileForTest: "" // "" | "power-saver" | "balanced" | "performance"
+    property int _focusedNodeIndex: -1
+    property int _currentPathNodeIndex: -1
+    property real _driftTime: 0.0
+    property real _driftFrameAcc: 0.0
+    property real _cachedProjDriftTime: -999
+    property int _cachedProjMotionMode: -1
+    property int _cachedProjMotionCid: -999
+    property var _driftSinLut: null
+    property var _driftPhaseXBuf: null
+    property var _driftPhaseYBuf: null
+    property var _driftPhaseZBuf: null
+    property var _driftSpeedBuf: null
+    property var _driftAmpBuf: null
+    property var _nodeVisibleBuf: null
+    property var _labelWidthCache: ({})
+    property int _labelWidthCacheCount: 0
+    property bool _electricHasVisibleEdges: true
+    property double _lastElectricEmptyProbeMs: 0
+    property string _electricEmptyViewSig: ""
+    property real _orbitFrameAcc: 0.0
     property double _lastHoverProbeMs: 0
     property string _colorsThemeSig: ""
     property bool _needsStaggeredReveal: true
@@ -107,6 +151,58 @@ Item {
     property string lastPaintedThemeSignature: ""
 
     readonly property bool is3D: root.allow3D && root.renderMode === "3d"
+    readonly property string effectivePowerProfile: {
+        if (root._forcePowerProfileForTest.length > 0)
+            return root._forcePowerProfileForTest;
+        if (root._forcePowerSaverForTest
+                || (PowerProfiles.profile === PowerProfile.PowerSaver)
+                || (Config.options?.performance?.lowPower ?? false))
+            return "power-saver";
+        if (PowerProfiles.profile === PowerProfile.Performance)
+            return "performance";
+        return "balanced";
+    }
+    readonly property bool isPowerSaving: root.effectivePowerProfile === "power-saver"
+    readonly property bool _reduceAnimations: Boolean(Config.options?.performance?.reduceAnimations ?? false)
+        || Boolean(Config.options?.appearance?.reduceAnimations ?? false)
+    // 0 = fixed (Power Saver / Local / Sidebar / reduceAnimations), 1 = Normal (focused/hovered cluster), 2 = Performance (all notes)
+    readonly property int noteMotionMode: {
+        if (root.isLocal || root.compact || !root.allowNoteMotion || root._reduceAnimations || root.effectivePowerProfile === "power-saver")
+            return 0;
+        if (root.effectivePowerProfile === "performance")
+            return 2;
+        return 1;
+    }
+    readonly property int _activeMotionSourceIdx: root.draggedIndex >= 0
+        ? root.draggedIndex
+        : (root.hoveredIndex >= 0
+            ? root.hoveredIndex
+            : (root._focusedNodeIndex >= 0 ? root._focusedNodeIndex : root._currentPathNodeIndex))
+    readonly property int _activeMotionClusterId: (root._activeMotionSourceIdx >= 0
+            && root._clusterIdBuf
+            && root._activeMotionSourceIdx < root._clusterIdBuf.length)
+        ? root._clusterIdBuf[root._activeMotionSourceIdx]
+        : -1
+    readonly property int _activeMotionSingleNodeIdx: (root._activeMotionSourceIdx >= 0 && root._activeMotionClusterId < 0)
+        ? root._activeMotionSourceIdx
+        : -1
+    readonly property bool _ambientDriftActive: !root.isLocal
+        && !root.compact
+        && root.allowNoteMotion
+        && root.visible
+        && root.canRepaintTheme
+        && root.nodePositions.length > 0
+        && (root.noteMotionMode === 2
+            || (root.noteMotionMode === 1 && (root._activeMotionClusterId >= 0 || root._activeMotionSingleNodeIdx >= 0)))
+    readonly property bool _denseDrift3D: root.is3D
+        && root._ambientDriftActive
+        && root.noteMotionMode === 2
+        && root.nodePositions.length > 350
+    readonly property bool _fast3DPass: root.is3D
+        && (root._interacting3D || root._zoomInteracting || root.autoRotate3D || root.isPowerSaving || root._denseDrift3D)
+    readonly property bool _ultraFast3DPass: root.is3D
+        && (((root._interacting3D || root._zoomInteracting) && root.isPowerSaving)
+            || (root._fast3DPass && root.nodePositions.length > 350))
     readonly property color accentColor: root.workspace ? Qt.color(root.workspace._settledPrimary) : (Appearance.colors?.colPrimary ?? "#82c2cf")
     readonly property color secondaryColor: Appearance.colors?.colSecondary ?? root.accentColor
     readonly property color tertiaryColor: Appearance.colors?.colTertiary ?? root.accentColor
@@ -201,11 +297,21 @@ Item {
                 return acc;
             if (hop === 1)
                 return root._mixColor(acc, root.tertiaryColor, 0.65);
+            if (hop >= 3)
+                return root._mixColor(acc, muted, 0.34);
             return root._mixColor(acc, muted, 0.52);
         }
         const isOrph = root._isOrphanBuf && idx >= 0 && idx < root._isOrphanBuf.length
             ? (root._isOrphanBuf[idx] === 1)
             : (Boolean(n?.isOrphan) || Number(n?.degree ?? 0) === 0);
+        if (root.colorByMode === "folder") {
+            const rp = String(n?.relPath ?? n?.title ?? "");
+            const topFolder = rp.indexOf("/") > 0 ? rp.split("/")[0] : (Boolean(n?.isTagNode) ? "__tag__" : "__root__");
+            let h = 2166136261;
+            for (let c = 0; c < topFolder.length; ++c)
+                h = ((h ^ topFolder.charCodeAt(c)) * 16777619) >>> 0;
+            return isOrph ? root.orphanNodeColor : root._autoThemedClusterColor(h % 12);
+        }
         if (isOrph)
             return root.orphanNodeColor;
         const cid = root._clusterIdBuf && idx >= 0 && idx < root._clusterIdBuf.length
@@ -214,6 +320,153 @@ Item {
         if (cid >= 0)
             return root._autoThemedClusterColor(cid);
         return acc;
+    }
+
+    function _recomputeFilterMask(): void {
+        const g = root.graphData;
+        if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) {
+            root._nodeVisibleBuf = null;
+            root.matchedNodeCount = 0;
+            return;
+        }
+        const nodes = g.nodes;
+        const nLen = nodes.length;
+        let mask = root._nodeVisibleBuf;
+        if (!mask || mask.length !== nLen) {
+            mask = new Uint8Array(nLen);
+            root._nodeVisibleBuf = mask;
+        }
+        const q = root.filterQuery.trim().toLowerCase();
+        const fFolder = root.filterFolder.trim().toLowerCase();
+        const fTag = root.filterTag.trim().toLowerCase().replace(/^#+/, "");
+        const hideOrph = root.hideOrphans;
+        const hideTags = root.hideTagNodes;
+        const isOrphBuf = root._isOrphanBuf;
+        const maxHop = Math.max(1, Math.min(3, root.localMaxHop));
+        let count = 0;
+        for (let i = 0; i < nLen; ++i) {
+            const n = nodes[i];
+            if (root.isLocal && Number(n?.hop ?? 0) > maxHop) {
+                mask[i] = 0;
+                continue;
+            }
+            const isTag = Boolean(n?.isTagNode);
+            if (hideTags && isTag) {
+                mask[i] = 0;
+                continue;
+            }
+            const isOrph = isOrphBuf && i < isOrphBuf.length
+                ? (isOrphBuf[i] === 1)
+                : (Boolean(n?.isOrphan) || Number(n?.degree ?? 0) === 0);
+            if (hideOrph && isOrph) {
+                mask[i] = 0;
+                continue;
+            }
+            if (fFolder.length > 0) {
+                const rp = String(n?.relPath ?? "").toLowerCase();
+                if (!isTag && rp.indexOf(fFolder) !== 0 && rp.indexOf("/" + fFolder) === -1) {
+                    mask[i] = 0;
+                    continue;
+                }
+            }
+            if (fTag.length > 0) {
+                const tagName = String(n?.tagName ?? n?.title ?? "").toLowerCase().replace(/^#+/, "");
+                const nodeTags = Array.isArray(n?.tags) ? n.tags : [];
+                let tagOk = isTag && tagName.indexOf(fTag) !== -1;
+                if (!tagOk) {
+                    for (let t = 0; t < nodeTags.length; ++t) {
+                        if (String(nodeTags[t]).toLowerCase().replace(/^#+/, "").indexOf(fTag) !== -1) {
+                            tagOk = true;
+                            break;
+                        }
+                    }
+                }
+                if (!tagOk) {
+                    mask[i] = 0;
+                    continue;
+                }
+            }
+            if (q.length > 0) {
+                const hay = (String(n?.title ?? "") + " " + String(n?.relPath ?? "") + " " + String(n?.tagName ?? "")).toLowerCase();
+                if (hay.indexOf(q) === -1) {
+                    mask[i] = 0;
+                    continue;
+                }
+            }
+            mask[i] = 1;
+            count += 1;
+        }
+        root.matchedNodeCount = count;
+    }
+
+    function focusNodeByQuery(queryText: string): int {
+        const g = root.graphData;
+        if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0)
+            return -1;
+        const q = String(queryText ?? "").trim().toLowerCase();
+        if (q.length === 0)
+            return -1;
+        const nodes = g.nodes;
+        let best = -1;
+        for (let i = 0; i < nodes.length; ++i) {
+            if (root._nodeVisibleBuf && i < root._nodeVisibleBuf.length && root._nodeVisibleBuf[i] === 0)
+                continue;
+            const title = String(nodes[i]?.title ?? "").toLowerCase();
+            const rel = String(nodes[i]?.relPath ?? "").toLowerCase();
+            if (title === q || rel === q) {
+                best = i;
+                break;
+            }
+            if (best < 0 && (title.indexOf(q) !== -1 || rel.indexOf(q) !== -1))
+                best = i;
+        }
+        if (best < 0)
+            return -1;
+        root.autoRotate3D = false;
+        root._velYaw = 0.0;
+        root._velPitch = 0.0;
+        root._focusedNodeIndex = best;
+        root.hoveredIndex = best;
+        if (!root.is3D) {
+            const p = root.nodePositions[best];
+            const m = root._viewportMetrics();
+            const targetZoom = Math.max(root.zoom, 1.8);
+            const targetScreenX = (m.originX + p.x * m.spanX) * targetZoom;
+            const targetScreenY = (m.originY + p.y * m.spanY) * targetZoom;
+            root.zoom = targetZoom;
+            root.panX = root.width * 0.5 - targetScreenX;
+            root.panY = root.height * 0.5 - targetScreenY;
+        } else {
+            const p = root._screenPosForNode(best);
+            root.panX += (root.width * 0.5 - p.x);
+            root.panY += (root.height * 0.5 - p.y);
+            root.zoom = Math.max(root.zoom, 1.6);
+        }
+        root._projCacheValid = false;
+        root.requestPaint();
+        return best;
+    }
+
+    function applyFilterPreset(preset: var): void {
+        if (!preset)
+            return;
+        if (preset.renderMode !== undefined)
+            root.setRenderMode(String(preset.renderMode));
+        root.zoom = Number(preset.zoom ?? 1.0);
+        root.panX = Number(preset.panX ?? 0.0);
+        root.panY = Number(preset.panY ?? 0.0);
+        root.rotYaw = Number(preset.rotYaw ?? 0.42);
+        root.rotPitch = Number(preset.rotPitch ?? 0.28);
+        root.filterQuery = String(preset.filterQuery ?? "");
+        root.filterFolder = String(preset.filterFolder ?? "");
+        root.filterTag = String(preset.filterTag ?? "");
+        root.hideOrphans = Boolean(preset.hideOrphans ?? false);
+        root.hideTagNodes = Boolean(preset.hideTagNodes ?? false);
+        root.colorByMode = String(preset.colorByMode ?? "cluster");
+        root._recomputeFilterMask();
+        root._rebuildNodeColors();
+        root._projCacheValid = false;
+        root.requestPaint();
     }
 
     function _neighborsFor(idx: int): var {
@@ -291,6 +544,8 @@ Item {
         }
         root.resolvedNodeColors = out;
         root._fgHubIndices = fgHubs;
+        root._labelWidthCache = ({});
+        root._labelWidthCacheCount = 0;
         root._colorsThemeSig = root.themeSignature;
         if (bucketMap) {
             const keys = Object.keys(bucketMap);
@@ -330,6 +585,24 @@ Item {
             edgeColors[c] = { "normal": normArr, "dim": dimArr };
         }
         root._edgeStratumColors3D = edgeColors;
+        // Pre-bake unified 2-stratum edge & dimmed-node colors for fast-motion / Power-Saver 3D LOD (zero per-frame Qt.rgba)
+        const fastBack = root._mixColor(acc, bg, 0.56);
+        const fastFront = root._mixColor(acc, bg, 0.90);
+        root._edgeFastColors3D = {
+            "normal": [
+                Qt.rgba(fastBack.r, fastBack.g, fastBack.b, 0.16),
+                Qt.rgba(fastFront.r, fastFront.g, fastFront.b, 0.34)
+            ],
+            "dim": [
+                Qt.rgba(fastBack.r, fastBack.g, fastBack.b, 0.045),
+                Qt.rgba(fastFront.r, fastFront.g, fastFront.b, 0.085)
+            ]
+        };
+        root._dimNodeCols3D = [
+            Qt.rgba(muted.r, muted.g, muted.b, 0.12),
+            Qt.rgba(muted.r, muted.g, muted.b, 0.16),
+            Qt.rgba(muted.r, muted.g, muted.b, 0.22)
+        ];
     }
 
     function clusterColor(groupIdx: int): color {
@@ -350,7 +623,7 @@ Item {
 
     Timer {
         id: _interact3DSettleTimer
-        interval: 130
+        interval: 120
         repeat: false
         onTriggered: {
             if (root._interacting3D) {
@@ -369,10 +642,30 @@ Item {
     }
 
     Timer {
-        id: _coalescePaintTimer
-        interval: 16
+        id: _zoomSettleTimer
+        interval: 140
         repeat: false
         onTriggered: {
+            if (root._zoomInteracting) {
+                root._zoomInteracting = false;
+                if (root.canRepaintTheme)
+                    root.requestPaint();
+            }
+        }
+    }
+
+    function markZoomInteracting(): void {
+        root._zoomInteracting = true;
+        _zoomSettleTimer.restart();
+    }
+
+    // Vsync-locked single-frame paint coalescer (replaces drifting 16ms Timer so
+    // drag/wheel/orbit updates align 1:1 with display vblank even under Power Saver).
+    FrameAnimation {
+        id: _coalescePaintFrame
+        running: false
+        onTriggered: {
+            running = false;
             if (root.canRepaintTheme)
                 root.requestPaint();
         }
@@ -382,29 +675,63 @@ Item {
         root._paintPending = true;
         if (!root.canRepaintTheme)
             return;
-        if (!_coalescePaintTimer.running)
-            _coalescePaintTimer.start();
+        if (!_coalescePaintFrame.running)
+            _coalescePaintFrame.running = true;
     }
 
-    Timer {
-        id: orbitMotionTimer
-        interval: 18
-        repeat: true
-        running: root.is3D && root.visible && root.canRepaintTheme && (
-            (root.autoRotate3D && !graphMouse.pressed)
-            || Math.abs(root._velYaw) > 0.00035
-            || Math.abs(root._velPitch) > 0.00035
+    // Vsync-aligned, delta-time-normalized 3D orbit, inertia & slow weightless note drift driver
+    FrameAnimation {
+        id: orbitMotionAnim
+        running: root.visible && root.canRepaintTheme && (
+            (root.is3D && (
+                (root.autoRotate3D && !graphMouse.pressed)
+                || Math.abs(root._velYaw) > 0.00035
+                || Math.abs(root._velPitch) > 0.00035
+            ))
+            || root._ambientDriftActive
         )
         onTriggered: {
-            const hasInertia = Math.abs(root._velYaw) > 0.00035 || Math.abs(root._velPitch) > 0.00035;
-            if (root.autoRotate3D && !graphMouse.pressed) {
-                root.rotYaw += 0.0032;
+            const dt = Math.max(0.004, Math.min(0.050, frameTime));
+            const hasInertia = root.is3D && (Math.abs(root._velYaw) > 0.00035 || Math.abs(root._velPitch) > 0.00035);
+            const hasOrbit = root.is3D && ((root.autoRotate3D && !graphMouse.pressed) || hasInertia);
+            const hasDrift = root._ambientDriftActive;
+            if (!hasOrbit && hasDrift) {
+                root._driftFrameAcc += dt;
+                const minInterval = root.nodePositions.length > 350 ? 0.036 : 0.030;
+                if (root._driftFrameAcc < minInterval)
+                    return;
+                root._driftTime = (root._driftTime + root._driftFrameAcc * 0.42) % 6283.185;
+                root._driftFrameAcc = 0.0;
+                root.requestPaint();
+                return;
+            }
+            // In Power Saver during calm passive auto-orbit on dense vaults, pace smoothly at ~30fps
+            // while keeping active drag/inertia at full vsync frame rate.
+            if (!hasInertia && root.isPowerSaving && root.nodePositions.length > 350) {
+                root._orbitFrameAcc += dt;
+                if (root._orbitFrameAcc < 0.030)
+                    return;
+                const stepScale = Math.max(0.25, Math.min(3.0, root._orbitFrameAcc / 0.016667));
+                root._orbitFrameAcc = 0.0;
+                if (root.autoRotate3D && !graphMouse.pressed)
+                    root.rotYaw += 0.0032 * stepScale;
+                root.requestPaint();
+                return;
+            }
+            root._orbitFrameAcc = 0.0;
+            root._driftFrameAcc = 0.0;
+            const dtScale = Math.max(0.25, Math.min(3.0, dt / 0.016667));
+            if (hasDrift)
+                root._driftTime = (root._driftTime + dt * 0.42) % 6283.185;
+            if (root.is3D && root.autoRotate3D && !graphMouse.pressed) {
+                root.rotYaw += 0.0032 * dtScale;
             }
             if (hasInertia) {
-                root.rotYaw += root._velYaw;
-                root.rotPitch = Math.max(-1.42, Math.min(1.42, root.rotPitch + root._velPitch));
-                root._velYaw *= 0.84;
-                root._velPitch *= 0.84;
+                root.rotYaw += root._velYaw * dtScale;
+                root.rotPitch = Math.max(-1.42, Math.min(1.42, root.rotPitch + root._velPitch * dtScale));
+                const damp = Math.pow(0.84, dtScale);
+                root._velYaw *= damp;
+                root._velPitch *= damp;
                 if (Math.abs(root._velYaw) <= 0.00035) root._velYaw = 0.0;
                 if (Math.abs(root._velPitch) <= 0.00035) root._velPitch = 0.0;
                 root.mark3DInteracting();
@@ -422,7 +749,7 @@ Item {
         }
     }
 
-    function zoomBy(factor: real, centerX: real, centerY: real): void {
+    function zoomBy(factor: real, centerX: real, centerY: real, coalesce = false): void {
         const oldZoom = root.zoom;
         const maxZoom = root.compact ? 14.0 : 32.0;
         const newZoom = Math.max(0.35, Math.min(maxZoom, oldZoom * factor));
@@ -433,7 +760,12 @@ Item {
         root.panX = cx - (cx - root.panX) * (newZoom / oldZoom);
         root.panY = cy - (cy - root.panY) * (newZoom / oldZoom);
         root.zoom = newZoom;
-        root.requestPaint();
+        if (coalesce) {
+            root.markZoomInteracting();
+            root.scheduleMotionPaint();
+        } else {
+            root.requestPaint();
+        }
     }
 
     function zoomIn(): void {
@@ -456,6 +788,27 @@ Item {
         }
     }
 
+    function _currentElectricViewSig(): string {
+        return `${Math.round(root.zoom * 100)}|${Math.round(root.panX)}|${Math.round(root.panY)}|${Math.round(root.width)}x${Math.round(root.height)}|${root.nodePositions.length}|${root.hoveredIndex}`;
+    }
+
+    function _maybeRepaintElectric(forceProbe: bool): void {
+        if (!root.electricCurrentActive || (root.is3D && root._interacting3D))
+            return;
+        if (root._electricHasVisibleEdges) {
+            electricCanvas.requestPaint();
+            return;
+        }
+        const sig = root._currentElectricViewSig();
+        const nowMs = Date.now();
+        if (forceProbe || sig !== root._electricEmptyViewSig || (nowMs - root._lastElectricEmptyProbeMs >= 650)) {
+            root._electricEmptyViewSig = sig;
+            root._lastElectricEmptyProbeMs = nowMs;
+            root._electricHasVisibleEdges = true;
+            electricCanvas.requestPaint();
+        }
+    }
+
     function requestPaint(): void {
         root._paintPending = true;
         if (!root.canRepaintTheme)
@@ -467,8 +820,7 @@ Item {
         }
         staggerPaintTimer.stop();
         graphCanvas.requestPaint();
-        if (root.electricCurrentActive && !(root.is3D && root._interacting3D))
-            electricCanvas.requestPaint();
+        root._maybeRepaintElectric(false);
     }
 
     function _baseRadiusFactor(n: var): real {
@@ -507,6 +859,23 @@ Item {
         return 0.68;
     }
 
+    function _refreshCurrentPathIndex(): void {
+        const g = root.graphData;
+        const cp = root.currentPath;
+        if (!cp || cp.length === 0 || !g || !Array.isArray(g.nodes)) {
+            root._currentPathNodeIndex = -1;
+            return;
+        }
+        const nodes = g.nodes;
+        for (let i = 0; i < nodes.length; ++i) {
+            if (nodes[i]?.relPath === cp) {
+                root._currentPathNodeIndex = i;
+                return;
+            }
+        }
+        root._currentPathNodeIndex = -1;
+    }
+
     function _syncPositionsFromData(): void {
         const g = root.graphData;
         if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) {
@@ -533,6 +902,13 @@ Item {
             root._edgeSrcBuf = null;
             root._edgeDstBuf = null;
             root._edgeClusterBuf = null;
+            root._driftPhaseXBuf = null;
+            root._driftPhaseYBuf = null;
+            root._driftPhaseZBuf = null;
+            root._driftSpeedBuf = null;
+            root._driftAmpBuf = null;
+            root._focusedNodeIndex = -1;
+            root._currentPathNodeIndex = -1;
             root.adjacencyMap = ({});
             root.hoveredIndex = -1;
             root.draggedIndex = -1;
@@ -810,10 +1186,43 @@ Item {
         root.nodePositions = pos;
         root.resolvedEdges = resEdges;
         root.adjacencyMap = ({});
+        if (!root._driftSinLut || root._driftSinLut.length !== 256) {
+            const lut = new Float32Array(256);
+            for (let k = 0; k < 256; ++k)
+                lut[k] = Math.sin((k / 256.0) * Math.PI * 2.0);
+            root._driftSinLut = lut;
+        }
+        const phX = new Float32Array(nLen);
+        const phY = new Float32Array(nLen);
+        const phZ = new Float32Array(nLen);
+        const spd = new Float32Array(nLen);
+        const amp = new Float32Array(nLen);
+        for (let i = 0; i < nLen; ++i) {
+            const cid = clusterIdBuf[i];
+            const cidOff = cid >= 0 ? (cid * 1.13) : (i * 0.41);
+            phX[i] = (cidOff + (i * 0.6180339887) * 6.283185) % 6.283185;
+            phY[i] = (cidOff * 0.83 + (i * 0.3819660113 + 0.25) * 6.283185) % 6.283185;
+            phZ[i] = (cidOff * 1.29 + (i * 0.7548776662 + 0.5) * 6.283185) % 6.283185;
+            spd[i] = 0.14 + ((i * 37) % 100) * 0.0014;
+            const isTag = Boolean(nodes[i]?.isTagNode);
+            const deg = degBuf[i];
+            amp[i] = (isTag || deg >= 10) ? 0.0065 : (deg >= 3 ? 0.009 : 0.012);
+        }
+        root._driftPhaseXBuf = phX;
+        root._driftPhaseYBuf = phY;
+        root._driftPhaseZBuf = phZ;
+        root._driftSpeedBuf = spd;
+        root._driftAmpBuf = amp;
+        root._labelWidthCache = ({});
+        root._labelWidthCacheCount = 0;
         if (root.hoveredIndex >= nLen)
             root.hoveredIndex = -1;
         if (root.draggedIndex >= nLen)
             root.draggedIndex = -1;
+        if (root._focusedNodeIndex >= nLen)
+            root._focusedNodeIndex = -1;
+        root._recomputeFilterMask();
+        root._refreshCurrentPathIndex();
         root._rebuildNodeColors();
     }
 
@@ -982,11 +1391,29 @@ Item {
             && root._cachedProjPitch === root.rotPitch
             && root._cachedProjZoom === root.zoom
             && root._cachedProjPanX === root.panX
-            && root._cachedProjPanY === root.panY;
+            && root._cachedProjPanY === root.panY
+            && root._cachedProjDriftTime === root._driftTime
+            && root._cachedProjMotionMode === root.noteMotionMode
+            && root._cachedProjMotionCid === root._activeMotionClusterId;
+        const use2DCache = !mode3D && root._projCacheValid
+            && sxBuf && syBuf && sxBuf.length >= nLen
+            && root._cachedProjDataRef === root.graphData
+            && root._cachedProjNLen === nLen
+            && root._cachedProjW === graphCanvas.width
+            && root._cachedProjH === graphCanvas.height
+            && root._cachedProjZoom === root.zoom
+            && root._cachedProjPanX === root.panX
+            && root._cachedProjPanY === root.panY
+            && root._cachedProjDriftTime === root._driftTime
+            && root._cachedProjMotionMode === root.noteMotionMode
+            && root._cachedProjMotionCid === root._activeMotionClusterId;
 
         let bestIdx = -1;
         let bestScore = 9999999;
+        const visMask = root._nodeVisibleBuf;
         for (let i = nLen - 1; i >= 0; --i) {
+            if (visMask && i < visMask.length && visMask[i] === 0)
+                continue;
             let px, py, depthScale = 1.0, depthVal = 0.0;
             if (mode3D) {
                 if (use3DCache) {
@@ -1003,6 +1430,9 @@ Item {
                     );
                     px = pr.x; py = pr.y; depthScale = pr.scale; depthVal = pr.depth;
                 }
+            } else if (use2DCache) {
+                px = sxBuf[i];
+                py = syBuf[i];
             } else {
                 px = hasTyped ? (nxBuf[i] * mulX + addX) : ((m.originX + root.nodePositions[i].x * m.spanX) * root.zoom + root.panX);
                 py = hasTyped ? (nyBuf[i] * mulY + addY) : ((m.originY + root.nodePositions[i].y * m.spanY) * root.zoom + root.panY);
@@ -1032,16 +1462,67 @@ Item {
     readonly property bool hostSettled: root.workspace ? Boolean(root.workspace.transitionSettled) : true
     readonly property bool hostSurfaceActive: Boolean(root.workspace ? root.workspace.surfaceActive : true)
     readonly property bool canRepaintTheme: root.visible && root.hostOpen && root.hostSurfaceActive && root.hostSettled
+    // Estimate the un-clamped screen radius (in logical px) of traveling pulse dots at
+    // current viewport size, node density, and zoom. Below ~0.72px the pulse is sub-pixel /
+    // imperceptible to the human eye, so we hide electricCanvas and pause its timer completely.
+    readonly property real _estimatedElectricDotRadius: {
+        const minDim = Math.min(root.width, root.height);
+        if (minDim < 110)
+            return 0.0;
+        const pad = (root.isLocal || root.nodePositions.length <= 8)
+            ? (root.compact ? 28 : 34)
+            : (root.compact ? 8 : 18);
+        const availW = Math.max(40, root.width - pad * 2);
+        const availH = Math.max(40, root.height - pad * 2);
+        const geomDim = Math.sqrt(availW * availH);
+        const refDim = root.compact ? 260.0 : 640.0;
+        const nLen = Math.max(1, root.nodePositions.length);
+        const densityFactor = (!root.isLocal && nLen > 150)
+            ? Math.max(0.54, Math.min(1.0, Math.pow(150.0 / nLen, 0.24)))
+            : 1.0;
+        const sizeScale = Math.max(0.52, Math.min(1.08, Math.sqrt(geomDim / refDim))) * densityFactor;
+        const typicalBaseR = root.isLocal
+            ? (root.compact ? 2.5 : 3.3)
+            : (root.compact ? 0.95 : 1.35);
+        return typicalBaseR * sizeScale * root._zoomRadiusScale(root.zoom) * 0.44;
+    }
+    readonly property bool electricPerceptible: {
+        const minDim = Math.min(root.width, root.height);
+        if (minDim < 110)
+            return false;
+        const nLen = root.nodePositions.length;
+        if (root.isLocal)
+            return root.zoom >= 0.65 && root._estimatedElectricDotRadius >= 0.65;
+        // Dense vault graph zoomed far out or shrunk into compact card: hide imperceptible dots
+        if (nLen > 40 && root.zoom < 0.82)
+            return false;
+        if (root.compact && nLen > 50)
+            return root.zoom >= 1.85 || (root.hoveredIndex >= 0 && root.zoom >= 1.35);
+        if (nLen > 80 && root._estimatedElectricDotRadius < 0.55)
+            return false;
+        return root._estimatedElectricDotRadius >= 0.50;
+    }
     readonly property bool electricCurrentActive: root.electricCurrentEnabled
+        && root.electricPerceptible
         && root.canRepaintTheme
+        && !root._zoomInteracting
         && root.resolvedEdges.length > 0
         && root.width > 10 && root.height > 10
+        && !(root.is3D && root._interacting3D)
         && !(Config.options?.performance?.reduceAnimations ?? false)
         && !(Config.options?.appearance?.reduceAnimations ?? false)
         && !(GlobalStates?.wallpaperSelectorOpen ?? false)
         && !(GlobalStates?.screenLocked ?? false)
         && !(GlobalStates?.regionSelectorOpen ?? false)
         && !(GlobalStates?.annotationEditorOpen ?? false)
+    onElectricCurrentActiveChanged: {
+        if (!root.electricCurrentActive) {
+            root.lastElectricArcCount = 0;
+        } else {
+            root._electricHasVisibleEdges = true;
+            electricCanvas.requestPaint();
+        }
+    }
 
     function _triggerThemeRepaint(): void {
         if (!root.canRepaintTheme) {
@@ -1081,19 +1562,19 @@ Item {
         }
     }
 
-    // Calm 24fps EQ-DSP electric pulse driver (ONLY runs on separate lightweight electricCanvas,
-    // strictly paused when hidden/closed/unsettled/reduced-motion/wallpaper-preview)
+    // Calm EQ-DSP electric pulse driver (ONLY runs when pulses are human-eye perceptible and
+    // at least one edge is large enough to show a dot; automatically sleeps at 0% CPU otherwise).
     Timer {
         id: electricAnimTimer
-        interval: (Config.options?.performance?.lowPower ?? false) ? 75 : 42
+        interval: root.isPowerSaving ? 80 : 42
         repeat: true
-        running: root.electricCurrentActive
+        running: root.electricCurrentActive && root._electricHasVisibleEdges
         onTriggered: {
-            if (!root.electricCurrentActive) {
+            if (!root.electricCurrentActive || !root._electricHasVisibleEdges) {
                 stop();
                 return;
             }
-            root._electricPhase = (root._electricPhase + 0.042) % 1000.0;
+            root._electricPhase = (root._electricPhase + (root.isPowerSaving ? 0.068 : 0.042)) % 1000.0;
             electricCanvas.requestPaint();
         }
     }
@@ -1102,29 +1583,79 @@ Item {
         root._syncPositionsFromData();
         root.requestPaint();
     }
-    onCurrentPathChanged: root.requestPaint()
+    onCurrentPathChanged: {
+        root._refreshCurrentPathIndex();
+        root.requestPaint();
+    }
+    onNoteMotionModeChanged: {
+        root._projCacheValid = false;
+        root.requestPaint();
+    }
+    on_ActiveMotionClusterIdChanged: if (root.noteMotionMode === 1) {
+        root._projCacheValid = false;
+        root.requestPaint();
+    }
+    on_FocusedNodeIndexChanged: if (root.noteMotionMode === 1) {
+        root._projCacheValid = false;
+        root.requestPaint();
+    }
+    onVisibleChanged: {
+        if (visible && root.default3DOnOpen && root.allow3D) {
+            root.renderMode = "3d";
+            root.autoRotate3D = !root._reduceAnimations;
+            root._velYaw = 0.0;
+            root._velPitch = 0.0;
+            root._projCacheValid = false;
+            root.requestPaint();
+        }
+    }
     onRenderModeChanged: root.requestPaint()
     onThemeSignatureChanged: {
         const _sig = root.themeSignature;
         root._triggerThemeRepaint();
     }
+    function _haltActiveMotionTimers(): void {
+        _interact3DSettleTimer.stop();
+        _zoomSettleTimer.stop();
+        _coalescePaintFrame.running = false;
+        deferredThemeRepaintTimer.stop();
+        staggerPaintTimer.stop();
+        electricAnimTimer.stop();
+        root._interacting3D = false;
+        root._zoomInteracting = false;
+        root._velYaw = 0.0;
+        root._velPitch = 0.0;
+    }
+
+    onFilterQueryChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onFilterFolderChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onFilterTagChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onHideOrphansChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onHideTagNodesChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onLocalMaxHopChanged: { root._recomputeFilterMask(); root.requestPaint(); }
+    onColorByModeChanged: { root._rebuildNodeColors(); root.requestPaint(); }
+
     onHostOpenChanged: {
         if (!root.hostOpen) {
             root._needsStaggeredReveal = true;
-            staggerPaintTimer.stop();
+            root._haltActiveMotionTimers();
         }
     }
     onCanRepaintThemeChanged: root._flushPendingPaintOnResume()
     onHostSettledChanged: {
         if (!hostSettled) {
             root._needsStaggeredReveal = true;
-            staggerPaintTimer.stop();
+            root._haltActiveMotionTimers();
         } else {
             root._flushPendingPaintOnResume();
         }
     }
 
     Component.onCompleted: {
+        if (root.default3DOnOpen && root.allow3D) {
+            root.renderMode = "3d";
+            root.autoRotate3D = !root._reduceAnimations;
+        }
         root._syncPositionsFromData();
         root.requestPaint();
     }
@@ -1133,6 +1664,8 @@ Item {
         id: graphCanvas
         anchors.fill: parent
         antialiasing: true
+        renderTarget: Canvas.Image
+        renderStrategy: Quickshell.env("QT_QUICK_BACKEND") === "software" ? Canvas.Immediate : Canvas.Threaded
         onWidthChanged: root.requestPaint()
         onHeightChanged: root.requestPaint()
         onVisibleChanged: if (visible) root.requestPaint()
@@ -1197,15 +1730,37 @@ Item {
             const ny3Buf = root._norm3DYBuf || nyBuf;
             const nz3Buf = root._norm3DZBuf || root._normZBuf;
             const focal3D = 3.15;
+            const LUT_SCALE = 40.7436654315; // 256 / (2 * Math.PI)
+            const motionMode = root.noteMotionMode;
+            const activeCid = root._activeMotionClusterId;
+            const activeSingle = root._activeMotionSingleNodeIdx;
+            const cidBuf = root._clusterIdBuf;
+            const lut = root._driftSinLut;
+            const phX = root._driftPhaseXBuf;
+            const phY = root._driftPhaseYBuf;
+            const phZ = root._driftPhaseZBuf;
+            const spdBuf = root._driftSpeedBuf;
+            const ampBuf = root._driftAmpBuf;
+            const hasDrift = !root.isLocal && Boolean(lut && phX && phY && phZ && spdBuf && ampBuf
+                && phX.length >= nLen && (motionMode === 2 || (motionMode === 1 && (activeCid >= 0 || activeSingle >= 0))));
+            const driftTime = root._driftTime;
+
             if (mode3D) {
                 const cyaw = Math.cos(root.rotYaw);
                 const syaw = Math.sin(root.rotYaw);
                 const cpitch = Math.cos(root.rotPitch);
                 const spitch = Math.sin(root.rotPitch);
                 for (let i = 0; i < nLen; ++i) {
-                    const x0 = (nx3Buf[i] - 0.5) * 2.0;
-                    const y0 = (ny3Buf[i] - 0.5) * 2.0;
-                    const z0 = (nz3Buf[i] - 0.5) * 2.0;
+                    let x0 = (nx3Buf[i] - 0.5) * 2.0;
+                    let y0 = (ny3Buf[i] - 0.5) * 2.0;
+                    let z0 = (nz3Buf[i] - 0.5) * 2.0;
+                    if (hasDrift && (motionMode === 2 || (activeCid >= 0 && cidBuf && cidBuf[i] === activeCid) || i === activeSingle)) {
+                        const t = driftTime * spdBuf[i];
+                        const a = ampBuf[i] * 2.1;
+                        x0 += lut[(Math.floor((t + phX[i]) * LUT_SCALE) & 255)] * a;
+                        y0 += lut[(Math.floor((t * 0.87 + phY[i]) * LUT_SCALE) & 255)] * a;
+                        z0 += lut[(Math.floor((t * 0.73 + phZ[i]) * LUT_SCALE) & 255)] * a;
+                    }
                     const rx = x0 * cyaw - z0 * syaw;
                     const rz1 = x0 * syaw + z0 * cyaw;
                     const ry = y0 * cpitch - rz1 * spitch;
@@ -1227,24 +1782,14 @@ Item {
                 root._cachedProjH = height;
                 root._cachedProjNLen = nLen;
                 root._cachedProjDataRef = root.graphData;
+                root._cachedProjDriftTime = driftTime;
+                root._cachedProjMotionMode = motionMode;
+                root._cachedProjMotionCid = activeCid;
 
-                // Subtle 3D spatial depth backdrop + cached equatorial horizon guide
-                const gcx = m.cx * root.zoom + root.panX;
-                const gcy = m.cy * root.zoom + root.panY;
+                // Equatorial horizon guide only (no circular radial gradient background — keeps flat single-color card background)
                 const gr = m.radius3D * 0.96 * root.zoom;
                 if (gr > 18 && gr < Math.max(width, height) * 4) {
-                    if (!root._interacting3D) {
-                        const bgGlow = ctx.createRadialGradient(gcx, gcy, gr * 0.06, gcx, gcy, gr * 1.18);
-                        bgGlow.addColorStop(0.0, Qt.rgba(acc.r, acc.g, acc.b, 0.055));
-                        bgGlow.addColorStop(0.72, Qt.rgba(acc.r, acc.g, acc.b, 0.018));
-                        bgGlow.addColorStop(1.0, Qt.rgba(acc.r, acc.g, acc.b, 0.0));
-                        ctx.fillStyle = bgGlow;
-                        ctx.beginPath();
-                        ctx.arc(gcx, gcy, gr * 1.18, 0, Math.PI * 2);
-                        ctx.fill();
-                    }
-
-                    if (root.zoom < 2.2) {
+                    if (root.zoom < 2.2 && !(root._interacting3D && root.isPowerSaving)) {
                         if (!root._trigCos64 || !root._trigSin64) {
                             const c64 = new Float32Array(65);
                             const s64 = new Float32Array(65);
@@ -1293,78 +1838,100 @@ Item {
                     }
                 }
             } else {
-                root._projCacheValid = false;
                 const mulX = m.spanX * root.zoom;
                 const addX = m.originX * root.zoom + root.panX;
                 const mulY = m.spanY * root.zoom;
                 const addY = m.originY * root.zoom + root.panY;
                 for (let i = 0; i < nLen; ++i) {
-                    sxBuf[i] = nxBuf[i] * mulX + addX;
-                    syBuf[i] = nyBuf[i] * mulY + addY;
+                    let px0 = nxBuf[i];
+                    let py0 = nyBuf[i];
+                    if (hasDrift && i !== root.draggedIndex && (motionMode === 2 || (activeCid >= 0 && cidBuf && cidBuf[i] === activeCid) || i === activeSingle)) {
+                        const t = driftTime * spdBuf[i];
+                        const a = ampBuf[i] * 0.65;
+                        px0 += lut[(Math.floor((t + phX[i]) * LUT_SCALE) & 255)] * a;
+                        py0 += lut[(Math.floor((t * 0.87 + phY[i]) * LUT_SCALE) & 255)] * a;
+                    }
+                    sxBuf[i] = px0 * mulX + addX;
+                    syBuf[i] = py0 * mulY + addY;
                     scBuf[i] = 1.0;
                     zdBuf[i] = 0.0;
                     zOrder[i] = i;
                 }
+                root._projCacheValid = true;
+                root._cachedProjZoom = root.zoom;
+                root._cachedProjPanX = root.panX;
+                root._cachedProjPanY = root.panY;
+                root._cachedProjW = width;
+                root._cachedProjH = height;
+                root._cachedProjNLen = nLen;
+                root._cachedProjDataRef = root.graphData;
+                root._cachedProjDriftTime = driftTime;
+                root._cachedProjMotionMode = motionMode;
+                root._cachedProjMotionCid = activeCid;
             }
 
             const eSrc = root._edgeSrcBuf;
             const eDst = root._edgeDstBuf;
+            const visMask = root._nodeVisibleBuf;
+            const hasVisMask = Boolean(visMask && visMask.length >= nLen);
 
-            // 1. Draw base edges (1-pass zero-alloc 3 depth strata in 3D; fast batched in 2D)
+            // 1. Draw base edges (adaptive 2-stratum fast LOD during 3D motion/Power-Saver; crisp 3x13 settled)
             if (mode3D) {
-                const eClust = root._edgeClusterBuf;
-                const edgeCols = root._edgeStratumColors3D;
-                let scratch = root._edgeScratchPts;
-                if (!scratch || scratch.length !== 39) {
-                    scratch = new Array(39);
-                    for (let s = 0; s < 39; ++s) scratch[s] = [];
-                    root._edgeScratchPts = scratch;
-                } else {
-                    for (let s = 0; s < 39; ++s) scratch[s].length = 0;
-                }
-                const minLen2 = root._interacting3D ? 1.8 : 0.6;
-                for (let e = 0; e < eLen; ++e) {
-                    const sIdx = eSrc[e];
-                    const tIdx = eDst[e];
-                    if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
-                        continue;
-                    const x0 = sxBuf[sIdx];
-                    const y0 = syBuf[sIdx];
-                    const x1 = sxBuf[tIdx];
-                    const y1 = syBuf[tIdx];
-                    if ((x0 < -24 && x1 < -24) || (x0 > width + 24 && x1 > width + 24)
-                            || (y0 < -24 && y1 < -24) || (y0 > height + 24 && y1 > height + 24))
-                        continue;
-                    const edx = x1 - x0;
-                    const edy = y1 - y0;
-                    if (edx * edx + edy * edy < minLen2)
-                        continue;
-                    const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
-                    const st = avgZ < -0.22 ? 0 : (avgZ < 0.28 ? 1 : 2);
-                    const cid = (eClust && e < eClust.length) ? eClust[e] : -1;
-                    const cSlot = cid >= 0 ? (cid % 12) : 12;
-                    scratch[st * 13 + cSlot].push(x0, y0, x1, y1);
-                }
-                const lineWidths = [0.45, 0.68, 0.98];
-                for (let st = 0; st < 3; ++st) {
-                    ctx.lineWidth = lineWidths[st];
-                    const baseOff = st * 13;
-                    for (let cSlot = 0; cSlot < 13; ++cSlot) {
-                        const pts = scratch[baseOff + cSlot];
+                const useMergedFastEdges = root._ultraFast3DPass || (root.isPowerSaving && eLen > 240);
+                if (useMergedFastEdges) {
+                    let fScratch = root._edgeFastScratchPts;
+                    if (!fScratch || fScratch.length !== 2) {
+                        fScratch = [[], []];
+                        root._edgeFastScratchPts = fScratch;
+                    } else {
+                        fScratch[0].length = 0;
+                        fScratch[1].length = 0;
+                    }
+                    const minLen2 = (root._interacting3D && root.isPowerSaving)
+                        ? 16.0
+                        : (root._interacting3D ? 6.25 : 4.0);
+                    const thinDeepBack = root._interacting3D && root.isPowerSaving && eLen > 1200;
+                    for (let e = 0; e < eLen; ++e) {
+                        const sIdx = eSrc[e];
+                        const tIdx = eDst[e];
+                        if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0))
+                            continue;
+                        if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
+                            continue;
+                        const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
+                        if (thinDeepBack && avgZ < -0.35 && (e & 1) === 1)
+                            continue;
+                        const x0 = sxBuf[sIdx];
+                        const y0 = syBuf[sIdx];
+                        const x1 = sxBuf[tIdx];
+                        const y1 = syBuf[tIdx];
+                        if ((x0 < -24 && x1 < -24) || (x0 > width + 24 && x1 > width + 24)
+                                || (y0 < -24 && y1 < -24) || (y0 > height + 24 && y1 > height + 24))
+                            continue;
+                        const edx = x1 - x0;
+                        const edy = y1 - y0;
+                        if (edx * edx + edy * edy < minLen2)
+                            continue;
+                        fScratch[avgZ < 0.08 ? 0 : 1].push(x0, y0, x1, y1);
+                    }
+                    const fastCols = root._edgeFastColors3D;
+                    const fastWidths = [0.55, 0.90];
+                    for (let st = 0; st < 2; ++st) {
+                        const pts = fScratch[st];
                         const pLen = pts.length;
                         if (pLen === 0)
                             continue;
-                        if (edgeCols && cSlot < edgeCols.length)
-                            ctx.strokeStyle = activeIdx >= 0 ? edgeCols[cSlot].dim[st] : edgeCols[cSlot].normal[st];
-                        else
-                            ctx.strokeStyle = acc;
+                        ctx.lineWidth = fastWidths[st];
+                        ctx.strokeStyle = fastCols
+                            ? (activeIdx >= 0 ? fastCols.dim[st] : fastCols.normal[st])
+                            : acc;
                         ctx.beginPath();
                         let segs = 0;
                         for (let p = 0; p < pLen; p += 4) {
                             ctx.moveTo(pts[p], pts[p + 1]);
                             ctx.lineTo(pts[p + 2], pts[p + 3]);
                             segs += 1;
-                            if (segs === 256) {
+                            if (segs === 384) {
                                 ctx.stroke();
                                 ctx.beginPath();
                                 segs = 0;
@@ -1372,6 +1939,71 @@ Item {
                         }
                         if (segs > 0)
                             ctx.stroke();
+                    }
+                } else {
+                    const eClust = root._edgeClusterBuf;
+                    const edgeCols = root._edgeStratumColors3D;
+                    let scratch = root._edgeScratchPts;
+                    if (!scratch || scratch.length !== 39) {
+                        scratch = new Array(39);
+                        for (let s = 0; s < 39; ++s) scratch[s] = [];
+                        root._edgeScratchPts = scratch;
+                    } else {
+                        for (let s = 0; s < 39; ++s) scratch[s].length = 0;
+                    }
+                    const minLen2 = root._interacting3D ? 4.0 : 0.6;
+                    for (let e = 0; e < eLen; ++e) {
+                        const sIdx = eSrc[e];
+                        const tIdx = eDst[e];
+                        if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0))
+                            continue;
+                        if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
+                            continue;
+                        const x0 = sxBuf[sIdx];
+                        const y0 = syBuf[sIdx];
+                        const x1 = sxBuf[tIdx];
+                        const y1 = syBuf[tIdx];
+                        if ((x0 < -24 && x1 < -24) || (x0 > width + 24 && x1 > width + 24)
+                                || (y0 < -24 && y1 < -24) || (y0 > height + 24 && y1 > height + 24))
+                            continue;
+                        const edx = x1 - x0;
+                        const edy = y1 - y0;
+                        if (edx * edx + edy * edy < minLen2)
+                            continue;
+                        const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
+                        const st = avgZ < -0.22 ? 0 : (avgZ < 0.28 ? 1 : 2);
+                        const cid = (eClust && e < eClust.length) ? eClust[e] : -1;
+                        const cSlot = cid >= 0 ? (cid % 12) : 12;
+                        scratch[st * 13 + cSlot].push(x0, y0, x1, y1);
+                    }
+                    const lineWidths = [0.45, 0.68, 0.98];
+                    for (let st = 0; st < 3; ++st) {
+                        ctx.lineWidth = lineWidths[st];
+                        const baseOff = st * 13;
+                        for (let cSlot = 0; cSlot < 13; ++cSlot) {
+                            const pts = scratch[baseOff + cSlot];
+                            const pLen = pts.length;
+                            if (pLen === 0)
+                                continue;
+                            if (edgeCols && cSlot < edgeCols.length)
+                                ctx.strokeStyle = activeIdx >= 0 ? edgeCols[cSlot].dim[st] : edgeCols[cSlot].normal[st];
+                            else
+                                ctx.strokeStyle = acc;
+                            ctx.beginPath();
+                            let segs = 0;
+                            for (let p = 0; p < pLen; p += 4) {
+                                ctx.moveTo(pts[p], pts[p + 1]);
+                                ctx.lineTo(pts[p + 2], pts[p + 3]);
+                                segs += 1;
+                                if (segs === 256) {
+                                    ctx.stroke();
+                                    ctx.beginPath();
+                                    segs = 0;
+                                }
+                            }
+                            if (segs > 0)
+                                ctx.stroke();
+                        }
                     }
                 }
             } else {
@@ -1391,6 +2023,8 @@ Item {
                 for (let e = 0; e < eLen; ++e) {
                     const sIdx = eSrc[e];
                     const tIdx = eDst[e];
+                    if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0))
+                        continue;
                     if (activeIdx >= 0 && (sIdx === activeIdx || tIdx === activeIdx))
                         continue;
                     const x0 = sxBuf[sIdx];
@@ -1427,6 +2061,8 @@ Item {
                 for (let e = 0; e < eLen; ++e) {
                     const sIdx = eSrc[e];
                     const tIdx = eDst[e];
+                    if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0))
+                        continue;
                     if (sIdx === activeIdx || tIdx === activeIdx) {
                         ctx.moveTo(sxBuf[sIdx], syBuf[sIdx]);
                         ctx.lineTo(sxBuf[tIdx], syBuf[tIdx]);
@@ -1462,23 +2098,30 @@ Item {
                         }
                     }
                 }
-                const zMins = [-99.0, -0.22, 0.28];
-                const zMaxs = [-0.22, 0.28, 99.0];
+                const useTwoStrataNodes = root._ultraFast3DPass;
+                const fastDotMaxR = root._fast3DPass ? 1.85 : 1.10;
+                const zMins = useTwoStrataNodes ? [-99.0, 0.12] : [-99.0, -0.22, 0.28];
+                const zMaxs = useTwoStrataNodes ? [0.12, 99.0] : [-0.22, 0.28, 99.0];
+                const strataCount = zMins.length;
                 if (!root.isLocal && activeIdx < 0) {
-                    // Pass 0 (3D Fast): 3-stratum batched color-bucket fills with pre-baked depth fog (zero Array.from / sort!)
+                    // Pass 0 (3D Fast): batched color-bucket fills with pre-baked depth fog (2 strata under motion/Power-Saver, 3 settled)
                     const buckets = root._staticColorBuckets;
-                    for (let st = 0; st < 3; ++st) {
+                    for (let st = 0; st < strataCount; ++st) {
                         const zLo = zMins[st];
                         const zHi = zMaxs[st];
                         for (let bk = 0; bk < buckets.length; ++bk) {
                             const bucket = buckets[bk];
                             const idxs = bucket.indices;
                             const bLen = idxs.length;
-                            ctx.fillStyle = st === 0 ? bucket.s0Col : (st === 1 ? bucket.s1Col : bucket.s2Col);
+                            ctx.fillStyle = useTwoStrataNodes
+                                ? (st === 0 ? bucket.s1Col : bucket.s2Col)
+                                : (st === 0 ? bucket.s0Col : (st === 1 ? bucket.s1Col : bucket.s2Col));
                             ctx.beginPath();
                             let queued = 0;
                             for (let j = 0; j < bLen; ++j) {
                                 const ni = idxs[j];
+                                if (hasVisMask && visMask[ni] === 0)
+                                    continue;
                                 if (ni === curNodeIdx)
                                     continue;
                                 const nz = zdBuf[ni];
@@ -1489,7 +2132,7 @@ Item {
                                 if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
                                     continue;
                                 const r = baseRadBuf[ni] * scaleMul * scBuf[ni];
-                                if (r <= 1.05) {
+                                if (r <= fastDotMaxR) {
                                     ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
                                 } else {
                                     ctx.moveTo(px + r, py);
@@ -1509,25 +2152,31 @@ Item {
                     const hubs = root._fgHubIndices;
                     for (let h = 0; h < hubs.length; ++h) {
                         const hi = hubs[h];
+                        if (hasVisMask && visMask[hi] === 0)
+                            continue;
                         if (hi !== curNodeIdx)
                             fgList.push(hi);
                     }
-                    if (curNodeIdx >= 0)
+                    if (curNodeIdx >= 0 && (!hasVisMask || visMask[curNodeIdx] === 1))
                         fgList.push(curNodeIdx);
                 } else if (!root.isLocal && activeIdx >= 0) {
                     const degBuf = root._nodeDegBuf;
-                    const dimCols = [
-                        Qt.rgba(muted.r, muted.g, muted.b, 0.12),
-                        Qt.rgba(muted.r, muted.g, muted.b, 0.16),
-                        Qt.rgba(muted.r, muted.g, muted.b, 0.22)
-                    ];
-                    for (let st = 0; st < 3; ++st) {
+                    const dimCols = (root._dimNodeCols3D && root._dimNodeCols3D.length === 3)
+                        ? root._dimNodeCols3D
+                        : [
+                            Qt.rgba(muted.r, muted.g, muted.b, 0.12),
+                            Qt.rgba(muted.r, muted.g, muted.b, 0.16),
+                            Qt.rgba(muted.r, muted.g, muted.b, 0.22)
+                        ];
+                    for (let st = 0; st < strataCount; ++st) {
                         const zLo = zMins[st];
                         const zHi = zMaxs[st];
-                        ctx.fillStyle = dimCols[st];
+                        ctx.fillStyle = useTwoStrataNodes ? dimCols[st === 0 ? 1 : 2] : dimCols[st];
                         ctx.beginPath();
                         let queued = 0;
                         for (let i = 0; i < nLen; ++i) {
+                            if (hasVisMask && visMask[i] === 0)
+                                continue;
                             const nz = zdBuf[i];
                             if (nz < zLo || nz >= zHi)
                                 continue;
@@ -1536,8 +2185,7 @@ Item {
                                 || Boolean(nodes[i]?.isTagNode)
                                 || ((degBuf && i < degBuf.length ? degBuf[i] : Number(nodes[i]?.degree ?? 0)) >= 10));
                             if (isFg) {
-                                if (st === 0 || (nz >= zLo && nz < zHi))
-                                    fgList.push(i);
+                                fgList.push(i);
                                 continue;
                             }
                             const px = sxBuf[i];
@@ -1545,7 +2193,7 @@ Item {
                             if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
                                 continue;
                             const r = baseRadBuf[i] * scaleMul * scBuf[i];
-                            if (r <= 1.05) {
+                            if (r <= fastDotMaxR) {
                                 ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
                             } else {
                                 ctx.moveTo(px + r, py);
@@ -1561,16 +2209,15 @@ Item {
                         if (queued > 0)
                             ctx.fill();
                     }
-                    // Deduplicate fgList if node wasn't added cleanly above: only add once in stride st loop
                 } else {
-                    for (let i = 0; i < nLen; ++i)
-                        fgList.push(i);
+                    for (let i = 0; i < nLen; ++i) {
+                        if (!hasVisMask || visMask[i] === 1)
+                            fgList.push(i);
+                    }
                 }
 
-                // Deduplicate in activeIdx branch if needed? No, nz in [zLo, zHi) partitions 3 strata disjointly,
-                // EXCEPT st===0 test pushed only when in that stratum! So fgList already contains each index at most ONCE!
                 fgList.sort((a, b) => zdBuf[a] - zdBuf[b]);
-                let gradBudget = root._interacting3D ? 0 : 24;
+                let gradBudget = (root._fast3DPass || root._zoomInteracting) ? 0 : (root.isPowerSaving ? 12 : 24);
                 for (let oi = 0; oi < fgList.length; ++oi) {
                     const i = fgList[oi];
                     const n = nodes[i];
@@ -1671,6 +2318,8 @@ Item {
                             let queued = 0;
                             for (let j = 0; j < bLen; ++j) {
                                 const ni = idxs[j];
+                                if (hasVisMask && visMask[ni] === 0)
+                                    continue;
                                 if (hasCurPath && nodes[ni].relPath === curPath)
                                     continue;
                                 const px = sxBuf[ni];
@@ -1692,6 +2341,8 @@ Item {
                         continue;
                     }
                     for (let i = 0; i < nLen; ++i) {
+                        if (hasVisMask && visMask[i] === 0)
+                            continue;
                         const n = nodes[i];
                         const ptx = sxBuf[i];
                         const pty = syBuf[i];
@@ -1765,13 +2416,15 @@ Item {
                 }
             }
 
-            // 4. Draw labels (front-to-back with screen-space collision avoidance in 3D, sparse during active drag)
+            // 4. Draw labels (front-to-back with screen-space collision avoidance, font & width caching, and interaction cap)
             let labelList = null;
             if (mode3D) {
                 labelList = [];
-                const interacting3D = root._interacting3D;
+                const interacting3D = root._interacting3D || root._zoomInteracting;
                 const degBufLbl = root._nodeDegBuf;
                 for (let i = 0; i < nLen; ++i) {
+                    if (hasVisMask && visMask[i] === 0)
+                        continue;
                     const ptx = sxBuf[i];
                     const pty = syBuf[i];
                     if (ptx < -20 || ptx > width + 20 || pty < -20 || pty > height + 20)
@@ -1783,7 +2436,7 @@ Item {
                         continue;
                     const isTagHub = Boolean(n.isTagNode);
                     if (interacting3D) {
-                        if (isHovered || isCurrent || isTagHub)
+                        if (isHovered || isCurrent || (!root.isPowerSaving && isTagHub))
                             labelList.push(i);
                         continue;
                     }
@@ -1812,9 +2465,17 @@ Item {
                     labelList.sort((a, b) => zdBuf[b] - zdBuf[a]);
             }
             const placedLabels = mode3D ? [] : null;
+            const maxLabels = mode3D
+                ? ((root._interacting3D || root._zoomInteracting) ? 18 : 48)
+                : (root._zoomInteracting ? 24 : 56);
+            let drawnLabels = 0;
+            let lastFontStr = "";
+            const lwCache = root._labelWidthCache;
             const labelCount = labelList ? labelList.length : nLen;
             for (let step = 0; step < labelCount; ++step) {
                 const i = labelList ? labelList[step] : step;
+                if (hasVisMask && visMask[i] === 0)
+                    continue;
                 const n = nodes[i];
                 const ptx = sxBuf[i];
                 const pty = syBuf[i];
@@ -1824,6 +2485,11 @@ Item {
                 const isHovered = (i === activeIdx);
                 const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
                 const isCurrent = (root.currentPath.length > 0 && n.relPath === root.currentPath);
+                if (!isHovered && !isCurrent && drawnLabels >= maxLabels) {
+                    if (labelList)
+                        break;
+                    continue;
+                }
                 const isTagHub = Boolean(n.isTagNode);
                 const deg = Number(n.degree ?? 0);
                 const isHub = isTagHub || Boolean(n.isHub) || deg >= 8;
@@ -1862,10 +2528,24 @@ Item {
 
                 const zoomFontBoost = root.zoom > 1.5 ? Math.min(3.5, Math.log2(root.zoom) * 0.9) : 0.0;
                 const fontPx = Math.round(Math.max(10, Math.min(16, ((isTagHub || isHovered ? 12 : 11) + zoomFontBoost) * (mode3D ? Math.max(0.84, Math.min(1.18, depthScale)) : 1.0))));
-                ctx.font = (isHovered || isCurrent || isTagHub || (root.isLocal && n.hop === 0) || isHub)
+                const fontStr = (isHovered || isCurrent || isTagHub || (root.isLocal && n.hop === 0) || isHub)
                     ? ("bold " + fontPx + "px sans-serif")
                     : (fontPx + "px sans-serif");
-                const textW = ctx.measureText(label).width;
+                if (fontStr !== lastFontStr) {
+                    ctx.font = fontStr;
+                    lastFontStr = fontStr;
+                }
+                const cacheKey = fontStr + "|" + label;
+                let textW = lwCache[cacheKey];
+                if (textW === undefined) {
+                    textW = ctx.measureText(label).width;
+                    if (root._labelWidthCacheCount >= 2048) {
+                        root._labelWidthCache = ({});
+                        root._labelWidthCacheCount = 0;
+                    }
+                    root._labelWidthCache[cacheKey] = textW;
+                    root._labelWidthCacheCount += 1;
+                }
                 const lx = Math.max(4, Math.min(width - textW - 4, ptx - textW * 0.5));
                 const rawLy = pty + r + 13;
                 const ly = (rawLy > height - 6)
@@ -1904,29 +2584,38 @@ Item {
                         ? Qt.rgba(nodeCol.r, nodeCol.g, nodeCol.b, depthFade)
                         : (isCurrent ? acc : Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, depthFade)));
                 ctx.fillText(label, lx, ly);
+                drawnLabels += 1;
             }
             if (root.electricCurrentActive && !(mode3D && root._interacting3D) && root.lastElectricArcCount === 0)
-                electricCanvas.requestPaint();
+                root._maybeRepaintElectric(false);
         }
     }
 
-    // ─── Traveling Dot Pulse Overlay Canvas (Strictly 1 dot in Local Graph, 1 dot per cluster in Vault Graph, center -> note -> center, sized smaller than notes) ───
+    // ─── Traveling Dot Pulse Overlay Canvas (Perceptibility-gated: hidden when zoomed out / too small to see) ───
     Canvas {
         id: electricCanvas
         anchors.fill: parent
         antialiasing: true
-        visible: root.electricCurrentActive
+        renderTarget: Canvas.Image
+        renderStrategy: Quickshell.env("QT_QUICK_BACKEND") === "software" ? Canvas.Immediate : Canvas.Threaded
+        visible: root.electricCurrentEnabled && (root.electricCurrentActive || (!root.hostSettled && root.electricPaintCount > 0))
 
         function _drawTravelDot(ctx, cx, cy, nx, ny, rCenter, rNote, col, roundTripT, compactScale, fadeAlpha) {
             const alpha = Math.max(0.0, Math.min(1.0, fadeAlpha));
-            if (alpha < 0.04) return false;
+            if (alpha < 0.16) return false;
             const fullDx = nx - cx;
             const fullDy = ny - cy;
             const fullDist = Math.sqrt(fullDx * fullDx + fullDy * fullDy);
             const padA = Math.max(0.8, rCenter * 0.75);
             const padB = Math.max(0.8, rNote * 0.75);
             const span = fullDist - padA - padB;
-            if (span < 4.0) return false;
+            // Require a genuinely visible travel span (>= 16px) so cramped zoomed-out edges stay clean
+            if (span < 16.0) return false;
+
+            const minNoteR = Math.min(rCenter, rNote);
+            // Check un-clamped natural pulse radius: hide sub-pixel dots the human eye cannot see
+            const naturalDotR = Math.min(minNoteR * 0.44, 1.32 * compactScale);
+            if (naturalDotR < 0.52) return false;
 
             const ux = fullDx / fullDist;
             const uy = fullDy / fullDist;
@@ -1941,9 +2630,8 @@ Item {
             const px = startX + (endX - startX) * u;
             const py = startY + (endY - startY) * u;
 
-            const minNoteR = Math.max(0.45, Math.min(rCenter, rNote));
-            const dotR = Math.max(0.32, Math.min(minNoteR * 0.44, 1.32 * compactScale));
-            const haloR = Math.min(minNoteR * 0.80, dotR * 1.95);
+            const dotR = naturalDotR;
+            const haloR = Math.min(Math.max(0.45, minNoteR) * 0.80, dotR * 1.95);
 
             ctx.beginPath();
             ctx.arc(px, py, haloR, 0, Math.PI * 2);
@@ -1986,6 +2674,7 @@ Item {
             const eLen = root.resolvedEdges.length;
             if (!nodes || !sxBuf || !syBuf || !eSrc || !eDst || eLen <= 0) {
                 root.lastElectricArcCount = 0;
+                root._electricHasVisibleEdges = false;
                 return;
             }
 
@@ -2000,17 +2689,21 @@ Item {
             const nodeScreenRadius = function(idx) {
                 const b = (baseRadBuf && idx < baseRadBuf.length) ? baseRadBuf[idx] : 1.4;
                 const d = (mode3D && scBuf && idx < scBuf.length) ? scBuf[idx] : 1.0;
-                return Math.max(0.45, b * scaleMul * d);
+                return Math.max(0.0, b * scaleMul * d);
             };
             const depthAttenuation = function(sIdx, tIdx) {
                 if (!mode3D || !zdBuf) return 1.0;
                 const avgZ = (zdBuf[sIdx] + zdBuf[tIdx]) * 0.5;
                 return Math.max(0.24, Math.min(1.0, 0.68 + avgZ * 0.42));
             };
+            const visMask = root._nodeVisibleBuf;
+            const hasVisMask = Boolean(visMask && nodes && visMask.length >= nodes.length);
             const edgeVisible = function(e) {
                 const sIdx = eSrc[e];
                 const tIdx = eDst[e];
+                if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0)) return false;
                 if (isOrph && (isOrph[sIdx] === 1 || isOrph[tIdx] === 1)) return false;
+                if (mode3D && scBuf && Math.min(scBuf[sIdx], scBuf[tIdx]) < 0.74) return false;
                 const x0 = sxBuf[sIdx], y0 = syBuf[sIdx];
                 const x1 = sxBuf[tIdx], y1 = syBuf[tIdx];
                 if ((x0 < -16 && x1 < -16) || (x0 > width + 16 && x1 > width + 16)
@@ -2018,9 +2711,12 @@ Item {
                     return false;
                 const rA = nodeScreenRadius(sIdx);
                 const rB = nodeScreenRadius(tIdx);
+                if (Math.min(rA, rB) * 0.44 < 0.52)
+                    return false;
                 const dx = x1 - x0;
                 const dy = y1 - y0;
-                return (dx * dx + dy * dy) > ((rA + rB + 6.0) * (rA + rB + 6.0));
+                const minDist = rA * 0.75 + rB * 0.75 + 16.0;
+                return (dx * dx + dy * dy) >= (minDist * minDist);
             };
             const hubScore = function(idx) {
                 const n = nodes[idx];
@@ -2170,6 +2866,14 @@ Item {
                 }
             }
             root.lastElectricArcCount = drawn;
+            // Auto-pause electricAnimTimer at 0% CPU whenever zero edges are human-eye perceptible
+            if (drawn > 0) {
+                root._electricHasVisibleEdges = true;
+            } else {
+                root._electricEmptyViewSig = root._currentElectricViewSig();
+                root._lastElectricEmptyProbeMs = Date.now();
+                root._electricHasVisibleEdges = false;
+            }
         }
     }
 
@@ -2200,6 +2904,8 @@ Item {
             lastY = mouse.y;
             movedSignificantly = false;
             panOverride = (mouse.button === Qt.MiddleButton || mouse.button === Qt.RightButton) || Boolean(mouse.modifiers & Qt.ShiftModifier);
+            if (root.autoRotate3D)
+                root.autoRotate3D = false;
             root._velYaw = 0.0;
             root._velPitch = 0.0;
             const hit = root.findNodeAtScreen(mouse.x, mouse.y);
@@ -2295,7 +3001,10 @@ Item {
                 const hit = wasDraggingNode >= 0 ? wasDraggingNode : root.findNodeAtScreen(mouse.x, mouse.y);
                 const g = root.graphData;
                 if (hit >= 0 && g && Array.isArray(g.nodes) && hit < g.nodes.length) {
+                    root._focusedNodeIndex = hit;
                     root.nodeActivated(g.nodes[hit]);
+                } else {
+                    root._focusedNodeIndex = -1;
                 }
             } else if (root.is3D && Math.abs(root._velYaw) <= 0.00035 && Math.abs(root._velPitch) <= 0.00035) {
                 root._interacting3D = false;
@@ -2314,11 +3023,380 @@ Item {
             const delta = Math.max(-180, Math.min(180, wheel.angleDelta.y));
             if (delta === 0)
                 return;
+            if (root.autoRotate3D)
+                root.autoRotate3D = false;
             if (root.is3D)
                 root.mark3DInteracting();
             const factor = Math.pow(1.0018, delta);
-            root.zoomBy(factor, wheel.x, wheel.y);
+            root.zoomBy(factor, wheel.x, wheel.y, true);
             wheel.accepted = true;
+        }
+    }
+
+    // Top-right collapsible Graph Filter / Search / Folder Color / Saved Presets HUD (expanded Vault Graph only)
+    ColumnLayout {
+        id: graphFilterHud
+        visible: !root.compact && !root.isLocal && root.width >= 360
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 10
+        spacing: 6
+        z: 20
+
+        RowLayout {
+            Layout.alignment: Qt.AlignRight
+            spacing: 4
+
+            Rectangle {
+                implicitWidth: filterToggleRow.implicitWidth + 14
+                implicitHeight: 26
+                radius: 6
+                color: (root._filterPanelOpen || root._hasActiveFilters)
+                    ? root.accentColor
+                    : Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
+                border.width: (root._filterPanelOpen || root._hasActiveFilters) ? 0 : 1
+                border.color: root.borderSubtle
+
+                Row {
+                    id: filterToggleRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    MaterialSymbol {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "tune"
+                        iconSize: 13
+                        color: (root._filterPanelOpen || root._hasActiveFilters)
+                            ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                            : root.subtextColor
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root._hasActiveFilters && root.matchedNodeCount >= 0
+                            ? `Filter (${root.matchedNodeCount})`
+                            : "Filter"
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        color: (root._filterPanelOpen || root._hasActiveFilters)
+                            ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                            : root.subtextColor
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root._filterPanelOpen = !root._filterPanelOpen
+                }
+            }
+
+            Rectangle {
+                implicitWidth: colorModeTxt.implicitWidth + 12
+                implicitHeight: 26
+                radius: 6
+                color: root.colorByMode === "folder"
+                    ? root.accentColor
+                    : Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
+                border.width: root.colorByMode === "folder" ? 0 : 1
+                border.color: root.borderSubtle
+
+                StyledText {
+                    id: colorModeTxt
+                    anchors.centerIn: parent
+                    text: root.colorByMode === "folder" ? "By Folder" : "By Cluster"
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    color: root.colorByMode === "folder"
+                        ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                        : root.subtextColor
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.colorByMode = (root.colorByMode === "cluster" ? "folder" : "cluster")
+                }
+            }
+        }
+
+        Rectangle {
+            id: graphFilterDrawer
+            visible: root._filterPanelOpen
+            Layout.alignment: Qt.AlignRight
+            Layout.preferredWidth: Math.min(268, Math.max(210, root.width - 24))
+            Layout.preferredHeight: filterDrawerCol.implicitHeight + 16
+            radius: 8
+            color: Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.95)
+            border.width: 1
+            border.color: root.borderSubtle
+
+            ColumnLayout {
+                id: filterDrawerCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 6
+
+                // Quick search / jump-to-node input
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 26
+                    radius: 5
+                    color: Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.06)
+                    border.width: 1
+                    border.color: graphSearchInput.activeFocus ? root.accentColor : root.borderSubtle
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        spacing: 4
+                        MaterialSymbol {
+                            text: "search"
+                            iconSize: 13
+                            color: root.subtextColor
+                        }
+                        TextInput {
+                            id: graphSearchInput
+                            Layout.fillWidth: true
+                            color: root.textColor
+                            font.pixelSize: 11
+                            clip: true
+                            selectByMouse: true
+                            text: root.filterQuery
+                            onTextChanged: root.filterQuery = text
+                            onAccepted: root.focusNodeByQuery(text)
+                            StyledText {
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                text: "Find or filter node..."
+                                font.pixelSize: 10
+                                color: root.subtextColor
+                                visible: graphSearchInput.text.length === 0 && !graphSearchInput.activeFocus
+                            }
+                        }
+                    }
+                }
+
+                // Folder & Tag filter inputs
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        radius: 5
+                        color: Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.06)
+                        border.width: 1
+                        border.color: root.borderSubtle
+                        TextInput {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            verticalAlignment: Text.AlignVCenter
+                            color: root.textColor
+                            font.pixelSize: 10
+                            clip: true
+                            text: root.filterFolder
+                            onTextChanged: root.filterFolder = text
+                            StyledText {
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                text: "Folder..."
+                                font.pixelSize: 10
+                                color: root.subtextColor
+                                visible: parent.text.length === 0 && !parent.activeFocus
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        radius: 5
+                        color: Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.06)
+                        border.width: 1
+                        border.color: root.borderSubtle
+                        TextInput {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            verticalAlignment: Text.AlignVCenter
+                            color: root.textColor
+                            font.pixelSize: 10
+                            clip: true
+                            text: root.filterTag
+                            onTextChanged: root.filterTag = text
+                            StyledText {
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                text: "#Tag..."
+                                font.pixelSize: 10
+                                color: root.subtextColor
+                                visible: parent.text.length === 0 && !parent.activeFocus
+                            }
+                        }
+                    }
+                }
+
+                // Visibility chips & Preset save/clear
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Rectangle {
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: orphTxt.implicitWidth + 10
+                        radius: 4
+                        color: root.hideOrphans ? root.accentColor : "transparent"
+                        border.width: 1
+                        border.color: root.hideOrphans ? root.accentColor : root.borderSubtle
+                        StyledText {
+                            id: orphTxt
+                            anchors.centerIn: parent
+                            text: "No Orphans"
+                            font.pixelSize: 9
+                            font.weight: Font.DemiBold
+                            color: root.hideOrphans ? (Appearance.colors?.colOnPrimary ?? "#0b1114") : root.subtextColor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.hideOrphans = !root.hideOrphans
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: tagChipTxt.implicitWidth + 10
+                        radius: 4
+                        color: root.hideTagNodes ? root.accentColor : "transparent"
+                        border.width: 1
+                        border.color: root.hideTagNodes ? root.accentColor : root.borderSubtle
+                        StyledText {
+                            id: tagChipTxt
+                            anchors.centerIn: parent
+                            text: "Notes Only"
+                            font.pixelSize: 9
+                            font.weight: Font.DemiBold
+                            color: root.hideTagNodes ? (Appearance.colors?.colOnPrimary ?? "#0b1114") : root.subtextColor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.hideTagNodes = !root.hideTagNodes
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        visible: root._hasActiveFilters
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: clrTxt.implicitWidth + 10
+                        radius: 4
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.borderSubtle
+                        StyledText {
+                            id: clrTxt
+                            anchors.centerIn: parent
+                            text: "Clear"
+                            font.pixelSize: 9
+                            color: root.subtextColor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.filterQuery = "";
+                                root.filterFolder = "";
+                                root.filterTag = "";
+                                root.hideOrphans = false;
+                                root.hideTagNodes = false;
+                                root.colorByMode = "cluster";
+                            }
+                        }
+                    }
+                }
+
+                // Saved View Presets
+                RowLayout {
+                    visible: Boolean(root.workspace?.nexus)
+                    Layout.fillWidth: true
+                    spacing: 4
+                    StyledText {
+                        text: "Presets:"
+                        font.pixelSize: 9
+                        color: root.subtextColor
+                    }
+                    Repeater {
+                        model: root.workspace?.nexus?.savedGraphPresets ?? []
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            Layout.preferredHeight: 20
+                            Layout.preferredWidth: presetTxt.implicitWidth + 10
+                            radius: 4
+                            color: Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.08)
+                            StyledText {
+                                id: presetTxt
+                                anchors.centerIn: parent
+                                text: String(modelData.name ?? ("V" + (index + 1)))
+                                font.pixelSize: 9
+                                color: root.textColor
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.RightButton && root.workspace?.nexus) {
+                                        root.workspace.nexus.deleteGraphPreset(index);
+                                    } else {
+                                        root.applyFilterPreset(modelData);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        Layout.preferredHeight: 20
+                        Layout.preferredWidth: savePresetTxt.implicitWidth + 10
+                        radius: 4
+                        color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.16)
+                        StyledText {
+                            id: savePresetTxt
+                            anchors.centerIn: parent
+                            text: "+ Save"
+                            font.pixelSize: 9
+                            font.weight: Font.DemiBold
+                            color: root.accentColor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                const nx = root.workspace?.nexus;
+                                if (nx && typeof nx.saveGraphPreset === "function") {
+                                    const name = root.filterTag ? ("#" + root.filterTag) : (root.filterFolder || ("View " + ((nx.savedGraphPresets?.length ?? 0) + 1)));
+                                    nx.saveGraphPreset({
+                                        "name": name,
+                                        "renderMode": root.renderMode,
+                                        "zoom": root.zoom,
+                                        "panX": root.panX,
+                                        "panY": root.panY,
+                                        "rotYaw": root.rotYaw,
+                                        "rotPitch": root.rotPitch,
+                                        "filterQuery": root.filterQuery,
+                                        "filterFolder": root.filterFolder,
+                                        "filterTag": root.filterTag,
+                                        "hideOrphans": root.hideOrphans,
+                                        "hideTagNodes": root.hideTagNodes,
+                                        "colorByMode": root.colorByMode
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2332,6 +3410,7 @@ Item {
         visible: root.width > 120 && root.height > 90
         opacity: (!root.compact || root.canvasHovered || zoomOutMouse.containsMouse || zoomResetMouse.containsMouse || zoomInMouse.containsMouse) ? 1.0 : 0.0
         Behavior on opacity {
+            enabled: root.hostOpen && root.hostSettled && Appearance.animationsEnabled
             NumberAnimation { duration: 150 }
         }
 
