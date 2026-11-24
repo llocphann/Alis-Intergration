@@ -40,6 +40,7 @@ Item {
     property string restExerciseName: ""
 
     property bool _dirEnsured: false
+    property bool _loadError: false
     property bool _savePending: false
     property bool _writing: false
     property string _lastSavedText: ""
@@ -151,6 +152,8 @@ Item {
     readonly property var plannerWorkouts: {
         void root.revision
         void root._plannerTrigger
+        if (!root.presentationActive)
+            return []
         const dateObj = Engine.parseLocalDate(root.selectedDate)
         const results = []
         const seenKeys = ({})
@@ -186,7 +189,7 @@ Item {
     }
 
     Connections {
-        target: HostServices.Events
+        target: root.presentationActive ? HostServices.Events : null
         function onEventAdded() { root._plannerTrigger++ }
         function onEventUpdated() { root._plannerTrigger++ }
         function onEventRemoved() { root._plannerTrigger++ }
@@ -194,7 +197,7 @@ Item {
     }
 
     Connections {
-        target: HostServices.CalendarSync
+        target: root.presentationActive ? HostServices.CalendarSync : null
         function onEventsUpdated() { root._plannerTrigger++ }
     }
 
@@ -235,6 +238,7 @@ Item {
                 return
             const rawText = stateFileView.text()
             if (!rawText || rawText.trim().length === 0) {
+                root._loadError = false
                 root.state = Engine.createEmptyState()
                 root._lastSavedText = ""
                 root.ready = true
@@ -243,6 +247,7 @@ Item {
             }
             try {
                 const parsed = JSON.parse(rawText)
+                root._loadError = false
                 root.state = Engine.normalizeState(parsed, root.todayStr)
                 root._lastSavedText = rawText
                 root.errorMessage = ""
@@ -251,6 +256,7 @@ Item {
                 root.stateUpdated()
             } catch (err) {
                 console.warn("[ExercisesTracker] Failed to parse state.json:", err)
+                root._loadError = true
                 root.errorMessage = "Could not read Exercises Tracker state"
                 root.ready = true
                 root.revision++
@@ -258,6 +264,7 @@ Item {
         }
         onLoadFailed: err => {
             if (err === FileViewError.FileNotFound) {
+                root._loadError = false
                 root.state = Engine.createEmptyState()
                 root._lastSavedText = ""
                 root.errorMessage = ""
@@ -265,6 +272,7 @@ Item {
                 root.revision++
             } else {
                 console.warn("[ExercisesTracker] Load failed:", err)
+                root._loadError = true
                 root.errorMessage = "Could not load Exercises Tracker data"
                 root.ready = true
                 root.revision++
@@ -272,13 +280,12 @@ Item {
         }
         onSaved: {
             root._writing = false
-            if (root._savePending) {
-                root._savePending = false
+            if (root._savePending)
                 saveDebounceTimer.restart()
-            }
         }
         onSaveFailed: err => {
             root._writing = false
+            root._lastSavedText = ""
             if (!root._dirEnsured && root.stateDir.length > 0 && !mkdirProc.running) {
                 root._savePending = true
                 mkdirProc.command = ["/usr/bin/mkdir", "-p", root.stateDir]
@@ -296,16 +303,59 @@ Item {
         onExited: exitCode => {
             if (exitCode === 0)
                 root._dirEnsured = true
+            root._savePending = false
             root._writeSerializedNow()
+        }
+    }
+
+    Timer {
+        id: photoImportFlushTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (photoImportProc._exited && !photoImportProc._finalized) {
+                photoImportProc._stdoutDone = true
+                photoImportProc._maybeFinalize()
+            }
         }
     }
 
     Process {
         id: photoImportProc
         running: false
-        stdout: StdioCollector { id: photoImportOut }
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: photoImportOut
+            onStreamFinished: {
+                photoImportProc._stdoutDone = true
+                photoImportProc._maybeFinalize()
+            }
+        }
         stderr: StdioCollector { id: photoImportErr }
+        onStarted: {
+            photoImportProc._exited = false
+            photoImportProc._exitCode = 0
+            photoImportProc._stdoutDone = false
+            photoImportProc._finalized = false
+            photoImportFlushTimer.stop()
+        }
         onExited: exitCode => {
+            photoImportProc._exited = true
+            photoImportProc._exitCode = exitCode
+            if (photoImportProc._stdoutDone)
+                photoImportProc._maybeFinalize()
+            else
+                photoImportFlushTimer.restart()
+        }
+        function _maybeFinalize(): void {
+            if (!photoImportProc._exited || photoImportProc._finalized || !photoImportProc._stdoutDone)
+                return
+            photoImportProc._finalized = true
+            photoImportFlushTimer.stop()
+            const exitCode = photoImportProc._exitCode
             root.photoImportBusy = false
             const req = root._pendingPhotoRequest
             root._pendingPhotoRequest = null
@@ -359,7 +409,16 @@ Item {
         photoDeleteProc.running = true
     }
 
-    function _commitState(nextState, loggedWorkoutDate = ""): void {
+    property var _undoStack: []
+    readonly property bool canUndo: _undoStack.length > 0
+
+    function _commitState(nextState, loggedWorkoutDate = "", skipUndo = false): void {
+        if (!skipUndo && root.state) {
+            try {
+                const snap = JSON.parse(JSON.stringify(root.state))
+                root._undoStack = root._undoStack.concat([snap]).slice(-20)
+            } catch (_e) {}
+        }
         root.state = Engine.normalizeState(nextState, root.todayStr)
         root.revision++
         root._savePending = true
@@ -374,6 +433,42 @@ Item {
             root.workoutLogged(loggedWorkoutDate)
     }
 
+    function undoLastAction(): bool {
+        if (root._undoStack.length === 0)
+            return false
+        const copy = root._undoStack.slice()
+        const prev = copy.pop()
+        root._undoStack = copy
+        root.statusMessage = "Undid last workout change"
+        root._commitState(prev, "", true)
+        return true
+    }
+
+    function copyLastSession(targetDateStr = ""): bool {
+        const target = Engine.formatDateStr(targetDateStr || root.selectedDate)
+        const logs = root.state?.days || {}
+        const prevDates = Object.keys(logs)
+            .filter(d => d < target && Array.isArray(logs[d]?.exercises) && logs[d].exercises.length > 0)
+            .sort()
+        if (prevDates.length === 0) {
+            root.statusMessage = "No previous session to copy"
+            return false
+        }
+        const srcDay = logs[prevDates[prevDates.length - 1]]
+        const clonedExercises = srcDay.exercises.map(ex => Object.assign({}, ex, {
+            completedSets: 0,
+            completed: false
+        }))
+        const nextDays = Object.assign({}, logs)
+        const curDay = Object.assign({}, logs[target] || {})
+        curDay.exercises = clonedExercises
+        nextDays[target] = curDay
+        const nextState = Object.assign({}, root.state, { days: nextDays })
+        root.statusMessage = "Copied session from " + prevDates[prevDates.length - 1]
+        root._commitState(nextState, target)
+        return true
+    }
+
     function _performSave(): void {
         if (!root._savePending && !saveDebounceTimer.running)
             return
@@ -386,7 +481,7 @@ Item {
     }
 
     function _writeSerializedNow(): void {
-        if (root.filePath.length === 0)
+        if (root._loadError || root.filePath.length === 0)
             return
         const serialized = Engine.serializeState(root.state, root.todayStr)
         if (serialized === root._lastSavedText)
