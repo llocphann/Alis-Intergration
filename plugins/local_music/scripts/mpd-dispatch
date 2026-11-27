@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/alis"
+MODE_FILE="$STATE_DIR/native-backend"
+MODE="${ALIS_NATIVE_BACKEND:-}"
+if [[ -z "$MODE" && -r "$MODE_FILE" ]]; then
+    IFS= read -r MODE < "$MODE_FILE" || true
+fi
+MODE="${MODE:-rust}"
+case "$MODE" in
+    python|rust|auto) ;;
+    *) echo "[mpd-dispatch] invalid ALIS_NATIVE_BACKEND=$MODE" >&2; exit 64 ;;
+esac
+
+STRICT="${ALIS_NATIVE_STRICT:-0}"
+MPD_SOCKET="${ALIS_MPD_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/alis/mpd.sock}"
+
+resolve_mpdd_bin() {
+    local candidate=""
+    if [[ -n "${ALIS_MPDD_BIN:-}" ]]; then
+        [[ -x "$ALIS_MPDD_BIN" ]] && { printf '%s\n' "$ALIS_MPDD_BIN"; return 0; }
+        return 1
+    fi
+    if [[ -n "${ALIS_NATIVE_BIN_DIR:-}" ]]; then
+        candidate="${ALIS_NATIVE_BIN_DIR%/}/alis-mpdd"
+        [[ -x "$candidate" ]] && { printf '%s\n' "$candidate"; return 0; }
+        return 1
+    fi
+    candidate="${XDG_BIN_HOME:-$HOME/.local/bin}/alis-mpdd"
+    if [[ -x "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    candidate="$(command -v alis-mpdd 2>/dev/null || true)"
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    return 1
+}
+
+want_rust() {
+    case "$MODE" in
+        rust|auto) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+MPDD_BIN="$(resolve_mpdd_bin 2>/dev/null || true)"
+
+cmd="${1:-}"
+[[ -n "$cmd" ]] || {
+    echo "usage: mpd-dispatch <backend-info|mpd|mpd-daemon|mpd-subscribe|mpd-mpris|lyrics> [args...]" >&2
+    exit 64
+}
+shift
+
+if [[ "$MODE" == rust && "$STRICT" == 1 && -z "$MPDD_BIN" ]]; then
+    case "$cmd" in
+        mpd|mpd-daemon|mpd-subscribe|mpd-mpris|lyrics)
+            echo "[mpd-dispatch] missing Rust binary: alis-mpdd" >&2
+            exit 127
+            ;;
+    esac
+fi
+
+case "$cmd" in
+    backend-info)
+        printf 'mode=%s\n' "$MODE"
+        if [[ -n "$MPDD_BIN" ]]; then
+            printf 'bin_dir=%s\n' "$(dirname -- "$MPDD_BIN")"
+            printf 'alis-mpdd=ready\n'
+        else
+            printf 'bin_dir=\n'
+            printf 'alis-mpdd=missing\n'
+        fi
+        ;;
+
+    mpd)
+        if want_rust && [[ -n "$MPDD_BIN" ]]; then
+            if [[ -S "$MPD_SOCKET" ]]; then
+                "$MPDD_BIN" --client-compat --socket "$MPD_SOCKET" "$@"
+                rc=$?
+                if (( rc != 75 || STRICT == 1 )); then
+                    exit "$rc"
+                fi
+                echo "[mpd-dispatch] Rust MPD daemon transport unavailable, using direct compatibility mode" >&2
+            fi
+
+            "$MPDD_BIN" --compat "$@"
+            rc=$?
+            if (( rc == 0 || STRICT == 1 )); then
+                exit "$rc"
+            fi
+            echo "[mpd-dispatch] Rust MPD compatibility mode failed ($rc), falling back to Python" >&2
+        fi
+        exec /usr/bin/python3 "$SCRIPT_DIR/local_music_mpd.py" "$@"
+        ;;
+
+    mpd-daemon)
+        if want_rust && [[ -n "$MPDD_BIN" ]]; then
+            exec "$MPDD_BIN" --socket "$MPD_SOCKET" "$@"
+        fi
+        echo "[mpd-dispatch] persistent MPD daemon requires alis-mpdd" >&2
+        exit 69
+        ;;
+
+    mpd-subscribe)
+        if want_rust && [[ -n "$MPDD_BIN" ]]; then
+            exec "$MPDD_BIN" --subscribe --socket "$MPD_SOCKET"
+        fi
+        echo "[mpd-dispatch] MPD event subscription requires alis-mpdd" >&2
+        exit 69
+        ;;
+
+    lyrics)
+        track="${1:-}"
+        [[ -n "$track" ]] || { echo "lyrics requires a track path" >&2; exit 64; }
+        if want_rust && [[ -n "$MPDD_BIN" ]]; then
+            "$MPDD_BIN" --lyrics "$track"
+            rc=$?
+            if (( rc == 0 || STRICT == 1 )); then
+                exit "$rc"
+            fi
+            echo "[mpd-dispatch] Rust lyrics parser failed ($rc), falling back to Python" >&2
+        fi
+        exec /usr/bin/python3 "$SCRIPT_DIR/local_music_lyrics.py" "$track"
+        ;;
+
+    mpd-mpris)
+        if want_rust && [[ -n "$MPDD_BIN" ]]; then
+            exec "$MPDD_BIN" --mpris "$@"
+        fi
+        if command -v mpd-mpris >/dev/null 2>&1; then
+            mpd_mpris_args=()
+            skip_next=0
+            for arg in "$@"; do
+                if (( skip_next )); then
+                    skip_next=0
+                    continue
+                fi
+                case "$arg" in
+                    --music-root) skip_next=1 ;;
+                    --music-root=*) ;;
+                    *) mpd_mpris_args+=("$arg") ;;
+                esac
+            done
+            exec mpd-mpris "${mpd_mpris_args[@]}"
+        fi
+        exit 127
+        ;;
+
+    *)
+        echo "[mpd-dispatch] unknown command: $cmd" >&2
+        exit 64
+        ;;
+esac

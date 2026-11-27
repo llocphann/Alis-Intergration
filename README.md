@@ -16,6 +16,10 @@ Browse and edit your Markdown vault inside Alis with an Obsidian-style Soft Fold
 
 Native Rust + GTK4 file manager (`alis-files`) with an integrated Abyss Overlay workspace, bounded async thumbnail worker pool with directory-change cancellation, split dual-pane browsing, QuickLook previews, inspector metadata, archive tools, and live Alis palette synchronization.
 
+### Local Music (`local_music`)
+
+Sonora-inspired local audio browser for MPD directly inside the Alis Dashboard with album/artist/folder/genre navigation, queue & playlist management, synchronized LRC/word-level lyrics stacked above the 10-band Equalizer, desktop file-launch (`alis local-music -- %U`), and a locally built Rust MPD/MPRIS daemon (`alis-mpdd`) with automatic Python fallback (`mpd-dispatch`).
+
 ### Spaced Repetition (`spaced_repetition`)
 
 Review vocabulary directly on the Alis Dashboard with CEFR badges, morphology hints, word pronunciation audio (`en-US-AvaMultilingualNeural`), Multiple Choice prompts, mastery bars, an Analytics donut, and a 7-day review forecast.

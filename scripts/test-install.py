@@ -47,6 +47,15 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-install-") as name:
         "plugins/exercises_tracker/services/ExercisesTracker.qml",
         "plugins/exercises_tracker/services/ExercisesTrackerEngine.js",
         "plugins/exercises_tracker/scripts/integrations/exercises_tracker.py",
+        "plugins/local_music/modules/dashboard/DashboardMusic.qml",
+        "plugins/local_music/modules/dashboard/DashboardMusicModel.js",
+        "plugins/local_music/modules/settings/DashboardMusicSettings.qml",
+        "plugins/local_music/services/LocalMusic.qml",
+        "plugins/local_music/scripts/mpd-dispatch",
+        "plugins/local_music/scripts/local_music_mpd.py",
+        "plugins/local_music/scripts/local_music_lyrics.py",
+        "plugins/local_music/scripts/install_local_music.py",
+        "plugins/local_music/assets/alis-local-music.desktop",
     ):
         assert required_et in full_manifest["files"], f"missing {required_et} in assembled release manifest"
 
@@ -113,6 +122,47 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-install-") as name:
     assert sorted(p.name for p in (plugin_data / "plugins").iterdir()) == ["nexus", "spaced_repetition"]
     _, enabled = installer.install_plugin(plugin_data, "exercises_tracker", source)
     assert enabled == ["nexus", "spaced_repetition", "exercises_tracker"]
+    # Simulate an older installed base manifest that predates local_music:
+    # install_plugin must read source/manifest.json and auto-upgrade the stale base.
+    cur_manifest_path = (plugin_data / "current").resolve() / "manifest.json"
+    stale_manifest = json.loads(cur_manifest_path.read_text())
+    stale_manifest["integrations"] = [k for k in stale_manifest["integrations"] if k != "local_music"]
+    stale_manifest["plugins"] = [p for p in stale_manifest["plugins"] if p["id"] != "local_music"]
+    stale_manifest["settings"].pop("localMusic", None)
+    stale_manifest["views"].pop("localMusicDashboard", None)
+    stale_manifest["scripts"].pop("localMusicInstaller", None)
+    stale_manifest["sourceSha"] = "0" * 40
+    cur_manifest_path.write_text(json.dumps(stale_manifest, indent=2) + "\n")
+    _, enabled = installer.install_plugin(plugin_data, "local_music", source)
+    assert enabled == ["nexus", "spaced_repetition", "exercises_tracker", "local_music"]
+    upgraded_manifest = json.loads(((plugin_data / "current").resolve() / "manifest.json").read_text())
+    assert "local_music" in upgraded_manifest["integrations"]
+    assert "localMusicLoader" in ((plugin_data / "current").resolve() / "AlisSession.qml").read_text()
+    lm_manifest = json.loads((plugin_data / "plugins/local_music/plugin-manifest.json").read_text())
+    assert lm_manifest["id"] == "local_music"
+    assert all(installer.digest(plugin_data / "plugins/local_music" / path) == digest for path, digest in lm_manifest["files"].items())
+    # Verify local_music desktop asset install/uninstall never mutates plugins/local_music/
+    lm_data_home = private / "lm-data-home"
+    lm_bin_dir = private / "lm-bin"
+    lm_cache_home = private / "lm-cache"
+    lm_installer = plugin_data / "plugins/local_music/scripts/install_local_music.py"
+    subprocess.run(
+        ["python3", str(lm_installer), "--install", "--assets-only",
+         "--bin-dir", str(lm_bin_dir), "--data-home", str(lm_data_home), "--cache-home", str(lm_cache_home)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    assert (lm_data_home / "applications/alis-local-music.desktop").is_file()
+    assert not (plugin_data / "plugins/local_music/native/target").exists()
+    assert all(installer.digest(plugin_data / "plugins/local_music" / path) == digest for path, digest in lm_manifest["files"].items())
+    subprocess.run(
+        ["python3", str(lm_installer), "--uninstall",
+         "--bin-dir", str(lm_bin_dir), "--data-home", str(lm_data_home), "--cache-home", str(lm_cache_home)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    assert not (lm_data_home / "applications/alis-local-music.desktop").exists()
+    enabled = installer.remove_plugin(plugin_data, "local_music")
+    assert enabled == ["nexus", "spaced_repetition", "exercises_tracker"]
+    assert not (plugin_data / "plugins/local_music").exists()
     enabled = installer.remove_plugin(plugin_data, "nexus")
     assert enabled == ["spaced_repetition", "exercises_tracker"]
     assert not (plugin_data / "plugins/nexus").exists()

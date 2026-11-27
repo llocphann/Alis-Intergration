@@ -34,6 +34,7 @@ Item {
     readonly property var alisFiles: alisFilesLoader.item
     readonly property var spacedRepetition: spacedRepetitionLoader.item
     readonly property var exercisesTracker: exercisesTrackerLoader.item
+    readonly property var localMusic: localMusicLoader.item
     readonly property bool _srWanted: (root.host?.spacedRepetitionEnabled ?? false)
         && ((root.host?.spacedRepetitionDemanded ?? false)
             || Boolean(GlobalStates?.dashboardOpen)
@@ -42,13 +43,20 @@ Item {
         && ((root.host?.exercisesTrackerDemanded ?? false)
             || Boolean(GlobalStates?.dashboardOpen)
             || Boolean(GlobalStates?.settingsOverlayOpen))
+    readonly property bool _lmWanted: (root.host?.localMusicEnabled ?? false)
+        && ((root.host?.localMusicDemanded ?? false)
+            || Boolean(GlobalStates?.dashboardOpen)
+            || Boolean(GlobalStates?.settingsOverlayOpen))
     property bool _srLatched: false
     property bool _etLatched: false
+    property bool _lmLatched: false
     on_SrWantedChanged: if (_srWanted) _srLatched = true
     on_EtWantedChanged: if (_etWanted) _etLatched = true
+    on_LmWantedChanged: if (_lmWanted) _lmLatched = true
     Component.onCompleted: {
         if (_srWanted) _srLatched = true
         if (_etWanted) _etLatched = true
+        if (_lmWanted) _lmLatched = true
     }
     Connections {
         target: root.host
@@ -59,6 +67,10 @@ Item {
         function onExercisesTrackerEnabledChanged(): void {
             if (!(root.host?.exercisesTrackerEnabled ?? false))
                 root._etLatched = false
+        }
+        function onLocalMusicEnabledChanged(): void {
+            if (!(root.host?.localMusicEnabled ?? false))
+                root._lmLatched = false
         }
     }
     Loader {
@@ -139,6 +151,18 @@ Item {
         function syncSource(): void {
             if (active && String(source).length === 0)
                 source = root.pluginUrl("exercises_tracker", "services/ExercisesTracker.qml")
+            else if (!active) source = ""
+        }
+        onActiveChanged: syncSource()
+        Component.onCompleted: syncSource()
+    }
+    Loader {
+        id: localMusicLoader
+        active: (root.host?.localMusicEnabled ?? false) && root._lmLatched
+        asynchronous: true
+        function syncSource(): void {
+            if (active && String(source).length === 0)
+                source = root.pluginUrl("local_music", "services/LocalMusic.qml")
             else if (!active) source = ""
         }
         onActiveChanged: syncSource()

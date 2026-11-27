@@ -11,7 +11,8 @@
     "nexus",
     "spaced_repetition",
     "exercises_tracker",
-    "alis_files"
+    "alis_files",
+    "local_music"
   ],
   "plugins": [
     {
@@ -94,6 +95,19 @@
           "settings": "alisFiles"
         }
       ]
+    },
+    {
+      "id": "local_music",
+      "name": "Local Music",
+      "icon": "library_music",
+      "payloadDir": "plugins/local_music",
+      "capabilities": [
+        {
+          "id": "music",
+          "name": "Local Music (MPD)",
+          "settings": "localMusic"
+        }
+      ]
     }
   ],
   "settings": {
@@ -106,13 +120,15 @@
     "thinkfan": "plugins/thinkfan/modules/settings/ThinkfanSettings.qml",
     "spacedRepetition": "plugins/spaced_repetition/modules/settings/DashboardSpacedRepetitionSettings.qml",
     "exercisesTracker": "plugins/exercises_tracker/modules/settings/DashboardExercisesTrackerSettings.qml",
-    "alisFiles": "plugins/alis_files/modules/settings/AlisFilesSettings.qml"
+    "alisFiles": "plugins/alis_files/modules/settings/AlisFilesSettings.qml",
+    "localMusic": "plugins/local_music/modules/settings/DashboardMusicSettings.qml"
   },
   "views": {
     "nexusWorkspace": "plugins/nexus/modules/nexus/NexusWorkspace.qml",
     "alisFilesWorkspace": "plugins/alis_files/modules/files/AlisFilesOverlayWorkspace.qml",
     "spacedRepetitionDashboard": "plugins/spaced_repetition/modules/dashboard/DashboardSpacedRepetition.qml",
-    "exercisesTrackerDashboard": "plugins/exercises_tracker/modules/dashboard/DashboardExercisesTracker.qml"
+    "exercisesTrackerDashboard": "plugins/exercises_tracker/modules/dashboard/DashboardExercisesTracker.qml",
+    "localMusicDashboard": "plugins/local_music/modules/dashboard/DashboardMusic.qml"
   },
   "backends": {
     "managedTodo": "plugins/nexus/services/NexusTodoBackend.qml",
@@ -121,7 +137,8 @@
   "scripts": {
     "spacedRepetitionLookup": "plugins/spaced_repetition/scripts/integrations/lookup_word_level.py",
     "exercisesTrackerHelper": "plugins/exercises_tracker/scripts/integrations/exercises_tracker.py",
-    "alisFilesInstaller": "plugins/alis_files/scripts/install_alis_files.py"
+    "alisFilesInstaller": "plugins/alis_files/scripts/install_alis_files.py",
+    "localMusicInstaller": "plugins/local_music/scripts/install_local_music.py"
   },
   "derivedFrom": {
     "repository": "llocphann/Alis",

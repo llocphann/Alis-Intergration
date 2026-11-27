@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_PAYLOAD = ("AlisSession.qml", "LICENSE")
-PLUGIN_IDS = ("tlp", "thinkfan", "nexus", "spaced_repetition", "exercises_tracker", "alis_files")
+PLUGIN_IDS = ("tlp", "thinkfan", "nexus", "spaced_repetition", "exercises_tracker", "alis_files", "local_music")
 
 # Pinned host API 1 entrypoints from Alis/dev.
 EXPECTED_ENTRYPOINTS = {
@@ -28,6 +28,7 @@ EXPECTED_ENTRYPOINTS = {
     "spacedRepetitionSettings": "plugins/spaced_repetition/modules/settings/DashboardSpacedRepetitionSettings.qml",
     "exercisesTrackerSettings": "plugins/exercises_tracker/modules/settings/DashboardExercisesTrackerSettings.qml",
     "alisFilesSettings": "plugins/alis_files/modules/settings/AlisFilesSettings.qml",
+    "localMusicSettings": "plugins/local_music/modules/settings/DashboardMusicSettings.qml",
     "managedTodo": "plugins/nexus/services/NexusTodoBackend.qml",
     "dailyTodo": "plugins/nexus/services/DailyNoteTodoBackend.qml",
 }
@@ -105,7 +106,7 @@ def plugin_metadata(data):
     return normalized
 
 
-def validate_manifest(manifest):
+def validate_manifest(manifest, *, allow_older_additive=False):
     if not isinstance(manifest, dict) or manifest.get("id") != "alis-intergration" or (
             type(manifest.get("hostApi")) is not int or manifest["hostApi"] != 1):
         raise ValueError("Incompatible package or host API")
@@ -128,14 +129,23 @@ def validate_manifest(manifest):
         "managedTodo": backends.get("managedTodo"),
         "dailyTodo": backends.get("dailyTodo"),
     }
-    split_entries = {
-        **entries,
+    additive_entries = {
         "spacedRepetitionSettings": settings.get("spacedRepetition"),
         "exercisesTrackerSettings": settings.get("exercisesTracker"),
         "alisFilesSettings": settings.get("alisFiles"),
+        "localMusicSettings": settings.get("localMusic"),
     }
-    if split_entries != EXPECTED_ENTRYPOINTS and entries != LEGACY_ENTRYPOINTS:
-        raise ValueError("Package entrypoints do not match host API 1")
+    split_entries = {**entries, **additive_entries}
+    if split_entries == EXPECTED_ENTRYPOINTS or entries == LEGACY_ENTRYPOINTS:
+        return
+    if allow_older_additive:
+        core_expected = {k: EXPECTED_ENTRYPOINTS[k] for k in entries}
+        if entries == core_expected and all(
+            val is None or val == EXPECTED_ENTRYPOINTS[k]
+            for k, val in additive_entries.items()
+        ):
+            return
+    raise ValueError("Package entrypoints do not match host API 1")
 
 
 def digest(path):
@@ -282,7 +292,7 @@ def _verify_existing_base(release, sha):
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("Existing release is incomplete; preserve it for inspection")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    validate_manifest(manifest)
+    validate_manifest(manifest, allow_older_additive=True)
     expected = manifest.get("files")
     if (manifest.get("sourceSha") != sha or not isinstance(expected, dict) or not expected
             or manifest.get("session") not in expected
@@ -392,11 +402,12 @@ def installed_plugins_path(data_root):
 
 def _manifest_plugin_ids(data_root, source=None):
     manifest_path = None
-    link = owned_link(data_root)
-    if link.exists() and (link / "manifest.json").is_file():
-        manifest_path = link / "manifest.json"
-    elif source is not None and (Path(source) / "manifest.json").is_file():
+    if source is not None and (Path(source) / "manifest.json").is_file():
         manifest_path = Path(source) / "manifest.json"
+    else:
+        link = owned_link(data_root)
+        if link.exists() and (link / "manifest.json").is_file():
+            manifest_path = link / "manifest.json"
     if manifest_path is None:
         return list(PLUGIN_IDS)
     data = json.loads(manifest_path.read_text(encoding="utf-8"))

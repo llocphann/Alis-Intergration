@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-native-") as name:
     config = private / "config/alis"
     config.mkdir(parents=True)
     options = json.loads((HOST / "defaults/config.json").read_text())
-    options["integrations"]["alisIntergration"] = {key:False for key in ("tlp","thinkfan","nexus","spaced_repetition","exercises_tracker","alis_files")}
+    options["integrations"]["alisIntergration"] = {key:False for key in ("tlp","thinkfan","nexus","spaced_repetition","exercises_tracker","alis_files","local_music")}
     options["battery"]["chargeLimit"]["enable"] = False
     options["powerProfiles"]["fanControl"]["enabled"] = False
     options["integrations"]["nexus"]["autoTheme"] = False
@@ -95,7 +95,7 @@ ShellRoot {
    const installedIds = AlisIntergration.installedPluginIds
    check(findChild(integrations,"integrationPrimaryTabs")===null,"top plugin sub-tabs should be replaced by Management cards + drill-down")
    check(waffleIntegrations.primaryTabs.length===installed.length+1,"Waffle plugin metadata count mismatch")
-   check(installed.length===6 && integrations.primaryTabs.length===7,"N installed plugins must have N+1 entries")
+   check(installed.length===7 && integrations.primaryTabs.length===8,"N installed plugins must have N+1 entries")
    AlisIntergration.installedPlugins=[]
    AlisIntergration.installedPluginIds=[]
    check(integrations.primaryTabs.length===1 && integrations.activePlugin==="management","empty package did not fall back to Management")
@@ -119,7 +119,7 @@ ShellRoot {
     tryCompare(integrations,"width",width,1000);wait(50)
     const pkg=findChild(integrations,"integrationOptionalPluginsCard")
     check(pkg!==null && pkg.width>0 && pkg.width<=integrations.width+.1,"Optional Plugins card missing or overflows width "+width)
-    for(const pid of ["alis_files","nexus","spaced_repetition","exercises_tracker","tlp","thinkfan"]){
+    for(const pid of ["alis_files","local_music","nexus","spaced_repetition","exercises_tracker","tlp","thinkfan"]){
      const card=findChild(integrations,"integrationPluginCard_"+pid)
      check(card!==null && card.width>0,"plugin card "+pid+" missing at width "+width)
      const rightEdge=card.mapToItem(integrations,card.width,0).x
@@ -175,6 +175,16 @@ ShellRoot {
    tryVerify(()=>findChild(integrations,"alisIntergrationAlisFilesSettings")!==null,3000)
    integrations.closePluginDetail()
    Config.setNestedValue("integrations.alisIntergration.alis_files",false)
+   const savedPageOrder=Array.from(Config.options.dashboard.pageOrder ?? ["dashboard","music","weeklyPlanner"])
+   Config.setNestedValue("dashboard.pageOrder",["dashboard","weeklyPlanner"])
+   Config.setNestedValue("integrations.alisIntergration.local_music",true)
+   integrations.openPluginSettings("local_music")
+   tryVerify(()=>findChild(integrations,"alisIntergrationLocalMusicSettings")!==null,3000)
+   wait(80)
+   check(!Config.options.dashboard.pageOrder.includes("music"),"opening Local Music settings mutated dashboard.pageOrder without user toggle")
+   integrations.closePluginDetail()
+   Config.setNestedValue("dashboard.pageOrder",savedPageOrder)
+   Config.setNestedValue("integrations.alisIntergration.local_music",false)
    Config.setNestedValue("integrations.alisIntergration.tlp",true)
    tryCompare(TlpSettingsService,"schemaLoaded",true,3000)
    tryCompare(TlpSettingsService,"statusReason","fixture",3000)

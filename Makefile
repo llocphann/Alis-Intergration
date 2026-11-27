@@ -3,7 +3,7 @@ POLKIT_ACTIONS_DIR ?= /usr/share/polkit-1/actions
 ALIS_SYSTEM_SHAREDIR ?= /usr/share/alis
 TLP_CONFDIR ?= /etc/tlp.d
 
-.PHONY: test test-fast build-nexus build-files install-files install uninstall install-helpers install-helpers-tlp install-helpers-thinkfan release-assets
+.PHONY: test test-fast build-nexus build-files install-files build-local-music install-local-music install uninstall install-helpers install-helpers-tlp install-helpers-thinkfan release-assets
 build-nexus:
 	@CARGO_TARGET_DIR=/tmp/alis-nexus-target cargo build --manifest-path native/Cargo.toml --release --offline --locked
 	@mkdir -p plugins/nexus/assets/bin
@@ -15,6 +15,12 @@ build-files:
 
 install-files:
 	@python3 plugins/alis_files/scripts/install_alis_files.py
+
+build-local-music:
+	@CARGO_TARGET_DIR=/tmp/alis-local-music-target cargo build --manifest-path plugins/local_music/native/Cargo.toml --release --locked -p alis-mpdd
+
+install-local-music:
+	@python3 plugins/local_music/scripts/install_local_music.py --install
 
 test:
 	@python3 scripts/run-tests.py

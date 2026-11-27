@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-native-") as name:
     config = private / "config/alis"
     config.mkdir(parents=True)
     options = json.loads((HOST / "defaults/config.json").read_text())
-    options["integrations"]["alisIntergration"] = {key:False for key in ("tlp","thinkfan","nexus","spaced_repetition")}
+    options["integrations"]["alisIntergration"] = {key:False for key in ("tlp","thinkfan","nexus","spaced_repetition","exercises_tracker","alis_files","local_music")}
     options["battery"]["chargeLimit"]["enable"] = False
     options["powerProfiles"]["fanControl"]["enabled"] = False
     options["integrations"]["nexus"]["autoTheme"] = False
@@ -97,6 +97,7 @@ ShellRoot {
  TlpPowerSettings {id:tlpUi;width:700;visible:false}
  NexusThemeSettings {id:nexusUi;width:700;visible:false}
  Loader {id:srUi;width:900;height:700;visible:false}
+ Loader {id:lmUi;width:900;height:700;visible:false}
  TestCase {
   id:test;when:false;optional:true
   function check(value,message){if(!value)throw new Error(message)}
@@ -145,10 +146,18 @@ ShellRoot {
    check(srUi.item.backend===AlisIntergration.spacedRepetition,"DashboardSpacedRepetition did not bind live SpacedRepetition service")
    check(srUi.item.backend.cards.length===2,"DashboardSpacedRepetition UI lost cards")
    srUi.source=""
+   Config.setNestedValue("integrations.alisIntergration.local_music",true)
+   AlisIntergration.demandLocalMusic()
+   tryVerify(()=>AlisIntergration.localMusic!==null,4000)
+   check(LocalMusic.pluginInstalled && LocalMusic.pluginReady,"LocalMusic host proxy did not attach live local_music worker")
+   lmUi.setSource(AlisIntergration.localMusicDashboardSource(), { backend: AlisIntergration.localMusic })
+   tryVerify(()=>lmUi.status===Loader.Ready && lmUi.item!==null,4000)
+   check(lmUi.item.backend===AlisIntergration.localMusic,"DashboardMusic did not bind live LocalMusic service")
+   lmUi.source=""
    check(AlisIntergration.session===session,"actions rebuilt the shared session")
-   Config.setNestedValues({"integrations.alisIntergration.tlp":false,"integrations.alisIntergration.thinkfan":false,"integrations.alisIntergration.nexus":false,"integrations.alisIntergration.spaced_repetition":false})
-   tryVerify(()=>AlisIntergration.session===null && managed.implementation===null && daily.implementation===null && AlisIntergration.spacedRepetition===null,2000)
-   check(!managed.ready && !daily.ready && !TlpService.available && !ThinkFanService.available,"unload retained a worker")
+   Config.setNestedValues({"integrations.alisIntergration.tlp":false,"integrations.alisIntergration.thinkfan":false,"integrations.alisIntergration.nexus":false,"integrations.alisIntergration.spaced_repetition":false,"integrations.alisIntergration.local_music":false})
+   tryVerify(()=>AlisIntergration.session===null && managed.implementation===null && daily.implementation===null && AlisIntergration.spacedRepetition===null && AlisIntergration.localMusic===null,2000)
+   check(!managed.ready && !daily.ready && !TlpService.available && !ThinkFanService.available && !LocalMusic.pluginReady,"unload retained a worker")
    console.info("ALIS_INTERGRATION_REAL_HOST_PASS")
   }catch(error){console.error("ALIS_INTERGRATION_REAL_HOST_FAIL",error.message,error.stack,JSON.stringify({nexus:AlisIntergration.nexusEnabled,managed:{active:managed.active,configured:managed.configured,ready:managed.ready,error:managed.errorMessage,implementation:String(managed.implementation),source:AlisIntergration.backendSource("managed"),vault:managed.implementation?.vaultPath,note:managed.implementation?.notePath,helper:managed.implementation?.helperPath,busy:managed.implementation?.busy,list:managed.implementation?.list,capabilityBusy:managed.implementation?.capabilityBusy,queued:managed.implementation?._refreshQueued},daily:{ready:daily.ready,error:daily.errorMessage,implementation:String(daily.implementation)},sr:{enabled:AlisIntergration.spacedRepetitionEnabled,demanded:AlisIntergration.spacedRepetitionDemanded,service:Boolean(AlisIntergration.spacedRepetition),ready:AlisIntergration.spacedRepetition?.ready,cards:AlisIntergration.spacedRepetition?.cards?.length}}))}Qt.quit()}
  }
