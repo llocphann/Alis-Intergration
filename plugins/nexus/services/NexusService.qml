@@ -702,6 +702,8 @@ Item {
     property bool _forceFreshScan: false
     property double _scanStartedAtMs: 0
     property double _docStartedAtMs: 0
+    property double _calendarStartedAtMs: 0
+    property bool _needsPostSleepRefresh: false
     property double _lastHeartbeatMs: Date.now()
     property bool _syncingCheckInGuard: false
 
@@ -981,10 +983,13 @@ Item {
             if (scanProc.running && (now - root._scanStartedAtMs > 9000)) {
                 scanProc.running = false;
             }
-            if (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath) {
+            if (calendarProc.running && (now - root._calendarStartedAtMs > 9000)) {
+                calendarProc.running = false;
+            }
+            const needsInitialLoad = !root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath;
+            if (needsInitialLoad)
                 root._lastAppliedScanDigest = "";
-                openRefreshTimer.restart();
-            } else if (now - root._lastScanDoneMs > 180000) {
+            if (root._needsPostSleepRefresh || needsInitialLoad || (now - root._lastScanDoneMs > 180000)) {
                 openRefreshTimer.restart();
             }
         }
@@ -997,6 +1002,7 @@ Item {
         onTriggered: {
             if (!root.isOpen || !root.vaultConfigured)
                 return;
+            root._needsPostSleepRefresh = false;
             root.refreshVault();
             root.refreshCalendar(root.calendarYear, root.calendarMonth);
         }
@@ -1838,6 +1844,7 @@ Item {
                 return;
             calendarProc.response = "";
             calendarProc.command = [root.binaryPath].concat(cliArgs);
+            root._calendarStartedAtMs = Date.now();
             calendarProc.running = true;
             calendarTimeout.restart();
         };
@@ -4809,12 +4816,21 @@ Item {
             if (docProc.running && (now - root._docStartedAtMs > 11000)) {
                 docProc.running = false;
             }
-            // If wall clock jumped >35s past the active timer interval (suspend/sleep), refresh cleanly in background
+            if (calendarProc.running && (now - root._calendarStartedAtMs > 11000)) {
+                calendarProc.running = false;
+            }
+            // If wall clock jumped >35s past the active timer interval (suspend/sleep), refresh cleanly
+            // immediately if Nexus is open, or defer until next open() while hidden.
             const expectedIntervalMs = Math.max(5000, sleepResumeWatchdog.interval);
             const suspendJumpThresholdMs = expectedIntervalMs + 35000;
             if (prevHeartbeatMs > 0 && delta > suspendJumpThresholdMs && root.vaultConfigured) {
-                root.refreshVault();
-                root.refreshCalendar(root.calendarYear, root.calendarMonth);
+                if (root.isOpen) {
+                    root._needsPostSleepRefresh = false;
+                    root.refreshVault();
+                    root.refreshCalendar(root.calendarYear, root.calendarMonth);
+                } else {
+                    root._needsPostSleepRefresh = true;
+                }
             }
         }
     }

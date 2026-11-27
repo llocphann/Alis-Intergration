@@ -34,9 +34,18 @@ Item {
     property string helperPath:
         decodeURIComponent(String(Qt.resolvedUrl("../scripts/notes/zettelkasten.py")).replace(/^file:\/\//, ""))
 
+    property bool _live: true
     property QtObject _captureRequester: null
     signal captured(var payload)
     signal captureFinished(QtObject requester, string notePath, string message)
+
+    Component.onDestruction: {
+        root._live = false
+        captureTimeout.stop()
+        captureFlushTimer.stop()
+        if (captureProc.running)
+            captureProc.running = false
+    }
 
     function _setError(code: string, message: string): void {
         root.errorCode = code
@@ -61,6 +70,8 @@ Item {
     }
 
     function _beginCapture(title, body, attachmentRoot, requester, vaultPath): bool {
+        if (!root._live)
+            return false
         const content = String(body ?? "")
         if (!vaultPath.length || !root.folder.trim().length) {
             root._setError(
@@ -96,7 +107,7 @@ Item {
     }
 
     function _finishCapture(payload, code, message): void {
-        if (!root.busy)
+        if (!root._live || !root.busy)
             return
         const requester = root._captureRequester
         root._captureRequester = null
@@ -219,6 +230,8 @@ Item {
         }
 
         onRunningChanged: {
+            if (!root._live)
+                return
             if (captureProc.running) {
                 captureProc.startObserved = false
                 captureProc._exited = false
@@ -244,6 +257,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             captureTimeout.stop()
+            if (!root._live)
+                return
             captureProc._exitCode = exitCode
             captureProc._exited = true
             if (captureProc._streamDone || captureProc.timedOut)

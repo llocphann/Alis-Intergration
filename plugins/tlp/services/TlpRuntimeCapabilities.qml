@@ -8,6 +8,7 @@ import Quickshell.Io
 Item {
     id: root
     readonly property int safetyRefreshIntervalMs: 30 * 60 * 1000
+    property bool _live: true
 
     property var values: ({})
     property var numberRanges: ({})
@@ -210,11 +211,15 @@ Item {
     }
 
     function refreshRdw(): void {
+        if (!root._live)
+            return
         if (!rdwCapabilityProbe.running)
             rdwCapabilityProbe.running = true
     }
 
     function refresh(): void {
+        if (!root._live)
+            return
         governorFile.reload()
         memSleepFile.reload()
         scalingDriverFile.reload()
@@ -365,6 +370,8 @@ Item {
         property int _exitCode: -1
 
         function _finalize(): void {
+            if (!root._live)
+                return
             if (!gpuProbe._exited || gpuProbe._finalized)
                 return
             if (gpuProbe.timedOut) {
@@ -389,6 +396,8 @@ Item {
         }
 
         onRunningChanged: {
+            if (!root._live)
+                return
             if (gpuProbe.running) {
                 gpuProbe.startObserved = false
                 gpuProbe._exited = false
@@ -416,6 +425,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             gpuProbeTimeout.stop()
+            if (!root._live)
+                return
             gpuProbe._exitCode = exitCode
             gpuProbe._exited = true
             if (gpuProbe._streamDone || gpuProbe.timedOut)
@@ -460,6 +471,8 @@ Item {
         ]
 
         onRunningChanged: {
+            if (!root._live)
+                return
             if (rdwCapabilityProbe.running) {
                 rdwCapabilityProbe.startObserved = false
                 return
@@ -481,6 +494,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             rdwCapabilityTimeout.stop()
+            if (!root._live)
+                return
             if (rdwCapabilityProbe.timedOut) {
                 root.rdwAvailable = false
                 root.rdwProbeDone = false
@@ -506,10 +521,23 @@ Item {
 
     Component.onCompleted: root.refresh()
 
+    Component.onDestruction: {
+        root._live = false
+        safetyRefreshTimer.stop()
+        gpuProbeFlushTimer.stop()
+        gpuProbeTimeout.stop()
+        rdwCapabilityTimeout.stop()
+        if (gpuProbe.running)
+            gpuProbe.running = false
+        if (rdwCapabilityProbe.running)
+            rdwCapabilityProbe.running = false
+    }
+
     Timer {
+        id: safetyRefreshTimer
         interval: root.safetyRefreshIntervalMs
         repeat: true
-        running: true
+        running: root._live
         onTriggered: root.refresh()
     }
 }

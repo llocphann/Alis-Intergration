@@ -150,25 +150,42 @@ FocusScope {
         && !Boolean(Config?.options?.performance?.reduceAnimations ?? false)
         && !Boolean(Config?.options?.performance?.lowPower ?? false)
 
+    function triggerTreeElectricSweep(): void {
+        if (!root.treeElectricCanRun) {
+            treeElectricSweepTimer.stop();
+            root.treeElectricPhase = 0.0;
+            return;
+        }
+        root.treeElectricSeq += 1;
+        root.treeElectricPhase = 0.01;
+        treeElectricSweepTimer.restart();
+    }
+
+    onActiveTreeTargetPathChanged: {
+        if (root.treeElectricCanRun && root.activeTreeTargetPath.length > 0)
+            root.triggerTreeElectricSweep();
+    }
+
     onTreeElectricCanRunChanged: {
         if (!root.treeElectricCanRun) {
             treeElectricIntervalTimer.stop();
             treeElectricSweepTimer.stop();
             root.treeElectricPhase = 0.0;
+        } else if (root.activeTreeTargetPath.length > 0) {
+            root.triggerTreeElectricSweep();
         }
     }
 
+    // Only pulse periodically while actively hovering the file tree; idle reading/typing
+    // incurs zero periodic Canvas repaint wakeups. Selection/hover changes still trigger
+    // a single crisp sweep via triggerTreeElectricSweep().
     Timer {
         id: treeElectricIntervalTimer
         objectName: "nexusTreeElectricIntervalTimer"
-        interval: 1000
+        interval: 3500
         repeat: true
-        running: root.treeElectricCanRun
-        onTriggered: {
-            root.treeElectricSeq += 1;
-            root.treeElectricPhase = 0.01;
-            treeElectricSweepTimer.restart();
-        }
+        running: root.treeElectricCanRun && root.hoveredTreeRowPath.length > 0
+        onTriggered: root.triggerTreeElectricSweep()
     }
 
     Timer {
@@ -4128,23 +4145,27 @@ FocusScope {
                                 }
                                 readonly property real electricPulse: hasActiveAncestorTrail ? root.treeElectricPhase : 0.0
 
-                                onRowIdxChanged: requestPaint()
-                                onRowDepthChanged: requestPaint()
-                                onRowIsLastChanged: requestPaint()
-                                onIsTargetRowChanged: requestPaint()
-                                onHasActiveAncestorTrailChanged: requestPaint()
+                                onRowIdxChanged: if (visible && root.transitionSettled) requestPaint()
+                                onRowDepthChanged: if (visible && root.transitionSettled) requestPaint()
+                                onRowIsLastChanged: if (visible && root.transitionSettled) requestPaint()
+                                onIsTargetRowChanged: if (visible && root.transitionSettled) requestPaint()
+                                onHasActiveAncestorTrailChanged: if (visible && root.transitionSettled) requestPaint()
                                 onElectricPulseChanged: {
-                                    if (hasActiveAncestorTrail)
+                                    if (visible && root.transitionSettled && hasActiveAncestorTrail)
                                         requestPaint();
                                 }
                                 Connections {
                                     target: root
+                                    function onTransitionSettledChanged() {
+                                        if (treeGuideCanvas.visible && root.transitionSettled)
+                                            treeGuideCanvas.requestPaint();
+                                    }
                                     function onThemeSignatureChanged() {
-                                        if (treeGuideCanvas.visible)
+                                        if (treeGuideCanvas.visible && root.transitionSettled)
                                             treeGuideCanvas.requestPaint();
                                     }
                                     function onActiveTreeChainInfoChanged() {
-                                        if (treeGuideCanvas.visible)
+                                        if (treeGuideCanvas.visible && root.transitionSettled)
                                             treeGuideCanvas.requestPaint();
                                     }
                                 }
