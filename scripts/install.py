@@ -13,7 +13,20 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_PAYLOAD = ("AlisSession.qml", "LICENSE")
-PLUGIN_IDS = ("tlp", "thinkfan", "nexus", "spaced_repetition", "exercises_tracker", "alis_files", "local_music")
+_FALLBACK_PLUGIN_IDS = ("tlp", "thinkfan", "nexus", "spaced_repetition", "exercises_tracker", "alis_files", "local_music")
+
+
+def _load_manifest_plugin_ids() -> tuple[str, ...]:
+    manifest_path = ROOT / "manifest.json"
+    if not manifest_path.is_file():
+        return _FALLBACK_PLUGIN_IDS
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    plugins = data.get("plugins") or []
+    ids = tuple(str(p["id"]) for p in plugins if isinstance(p, dict) and isinstance(p.get("id"), str))
+    return ids or _FALLBACK_PLUGIN_IDS
+
+
+PLUGIN_IDS = _load_manifest_plugin_ids()
 
 # Pinned host API 1 entrypoints from Alis/dev.
 EXPECTED_ENTRYPOINTS = {
@@ -301,12 +314,122 @@ def _verify_existing_base(release, sha):
     return manifest
 
 
+def _verify_existing_all(release, sha):
+    manifest = _verify_existing_base(release, sha)
+    if manifest.get("layout") != "split-v2":
+        raise ValueError("Existing release is not a full split-v2 bundle")
+    expected = manifest.get("files") or {}
+    required = list(manifest.get("settings", {}).values()) + list(manifest.get("backends", {}).values()) + list(manifest.get("views", {}).values())
+    if not all(path in expected for path in required):
+        raise ValueError("Existing release is missing plugins")
+    return manifest
+
+
+def _write_previous_sha(data_root, previous_sha):
+    if not previous_sha:
+        return
+    prev_path = Path(data_root) / ".previous"
+    if prev_path.is_symlink():
+        prev_path.unlink(missing_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".previous-", suffix=".tmp", dir=data_root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"{previous_sha}\n")
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, prev_path)
+    except Exception:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+
+
+def _migrate_split_v2_plugins(data_root, old_release, valid_ids=None):
+    data_root = Path(data_root)
+    if not old_release:
+        return
+    old_release = Path(old_release)
+    old_plugins_dir = old_release / "plugins"
+    if not old_plugins_dir.is_dir() or old_plugins_dir.is_symlink():
+        return
+    plugins_dir = data_root / "plugins"
+    if plugins_dir.is_symlink():
+        return
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    existing, explicit = load_installed_plugins(data_root, valid_ids)
+    updated = list(existing) if explicit else []
+    migrated = False
+    for child in sorted(old_plugins_dir.iterdir()):
+        if not child.is_dir() or child.is_symlink():
+            continue
+        pid = child.name
+        if valid_ids is not None and pid not in valid_ids:
+            continue
+        dest = plugins_dir / pid
+        if not dest.exists() and not dest.is_symlink():
+            with tempfile.TemporaryDirectory(prefix=f".migrate-{pid}-", dir=plugins_dir) as stage:
+                staged = Path(stage) / pid
+                shutil.copytree(child, staged)
+                os.replace(staged, dest)
+        if pid not in updated:
+            updated.append(pid)
+            migrated = True
+    if migrated or (not explicit and updated):
+        save_installed_plugins(data_root, updated)
+
+
+def prune_old_releases(data_root, keep=3):
+    data_root = Path(data_root)
+    releases = data_root / "releases"
+    if not releases.is_dir():
+        return []
+    protected = set()
+    for link_name in ("current", ".previous"):
+        link_path = data_root / link_name
+        if link_path.is_symlink():
+            try:
+                resolved = link_path.resolve()
+                if resolved.parent == releases.resolve():
+                    protected.add(resolved.name)
+            except OSError:
+                pass
+        elif link_name == ".previous" and link_path.is_file():
+            try:
+                prev_sha = link_path.read_text(encoding="utf-8").strip()
+                if prev_sha:
+                    protected.add(prev_sha)
+            except OSError:
+                pass
+    candidates = [
+        entry for entry in releases.iterdir()
+        if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for entry in candidates[:max(0, int(keep))]:
+        protected.add(entry.name)
+    removed = []
+    for entry in candidates:
+        if entry.name in protected:
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        removed.append(entry.name)
+    return removed
+
+
 def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
     data_root = Path(data_root)
     source, head_sha, dirty = _source_revision(source, allow_dirty=allow_dirty)
     releases = data_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)
     link = owned_link(data_root)
+    old_release = None
+    old_sha = ""
+    if link.exists():
+        try:
+            old_release = link.resolve()
+            if old_release.parent == releases.resolve():
+                old_sha = old_release.name
+        except OSError:
+            old_release = None
+    valid_ids = _manifest_plugin_ids(data_root, source)
     if dirty:
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as stage:
             payload = Path(stage) / "payload"
@@ -320,6 +443,7 @@ def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
             release = releases / sha
             if release.is_symlink():
                 raise ValueError("Existing release is a symlink; preserve it unchanged")
+            _migrate_split_v2_plugins(data_root, old_release, valid_ids)
             if release.exists():
                 shutil.rmtree(release)
             os.replace(payload, release)
@@ -330,10 +454,12 @@ def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
             raise ValueError("Existing release is a symlink; preserve it unchanged")
         if release.exists() and not force:
             _verify_existing_base(release, sha)
+            _migrate_split_v2_plugins(data_root, old_release, valid_ids)
         else:
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as stage:
                 payload = Path(stage) / "payload"
                 assemble_base(source, payload, sha)
+                _migrate_split_v2_plugins(data_root, old_release, valid_ids)
                 if release.exists():
                     shutil.rmtree(release)
                 os.replace(payload, release)
@@ -343,8 +469,11 @@ def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
         os.replace(temporary, link)
     finally:
         temporary.unlink(missing_ok=True)
+    if old_sha and old_sha != release.name:
+        _write_previous_sha(data_root, old_sha)
     if not installed_plugins_path(data_root).exists():
         save_installed_plugins(data_root, [])
+    prune_old_releases(data_root)
     return release
 
 
@@ -356,6 +485,14 @@ def install(data_root, source=ROOT, *, allow_dirty=False, force=False, include_a
     releases = data_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)
     link = owned_link(data_root)
+    old_sha = ""
+    if link.exists():
+        try:
+            old_release = link.resolve()
+            if old_release.parent == releases.resolve():
+                old_sha = old_release.name
+        except OSError:
+            pass
     if dirty:
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as stage:
             payload = Path(stage) / "payload"
@@ -377,9 +514,14 @@ def install(data_root, source=ROOT, *, allow_dirty=False, force=False, include_a
         release = releases / sha
         if release.is_symlink():
             raise ValueError("Existing release is a symlink; preserve it unchanged")
+        reuse_valid = False
         if release.exists() and not force:
-            _verify_existing_base(release, sha)
-        else:
+            try:
+                _verify_existing_all(release, sha)
+                reuse_valid = True
+            except ValueError:
+                _verify_existing_base(release, sha)
+        if not reuse_valid:
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as stage:
                 payload = Path(stage) / "payload"
                 assemble(source, payload, sha, plugins=PLUGIN_IDS)
@@ -392,7 +534,10 @@ def install(data_root, source=ROOT, *, allow_dirty=False, force=False, include_a
         os.replace(temporary, link)
     finally:
         temporary.unlink(missing_ok=True)
+    if old_sha and old_sha != release.name:
+        _write_previous_sha(data_root, old_sha)
     save_installed_plugins(data_root, list(PLUGIN_IDS))
+    prune_old_releases(data_root)
     return release
 
 
@@ -463,7 +608,7 @@ def install_plugin(data_root, plugin_id, source=ROOT, *, allow_dirty=False, forc
     had_package = link.exists() or link.is_symlink()
     if had_package and not (link / "manifest.json").is_file():
         raise ValueError("Existing release is incomplete; preserve it for inspection")
-    source_path, sha, _ = _source_revision(source, allow_dirty=allow_dirty)
+    source_path, sha, dirty = _source_revision(source, allow_dirty=allow_dirty)
     if not had_package or force:
         release = install_base(data_root, source=source_path, allow_dirty=allow_dirty, force=force)
     else:
@@ -493,11 +638,22 @@ def install_plugin(data_root, plugin_id, source=ROOT, *, allow_dirty=False, forc
         raise ValueError(f"Refusing symlinked plugin directory: {plugin_id}")
     with tempfile.TemporaryDirectory(prefix=f".stage-{plugin_id}-", dir=plugins_dir) as stage:
         staged = Path(stage) / plugin_id
-        assemble_plugin(source_path, plugin_id, staged, sha)
+        plugin_manifest = assemble_plugin(source_path, plugin_id, staged, sha)
+        if dirty:
+            dirty_sha = hashlib.sha1(
+                (sha + ":" + json.dumps(plugin_manifest["files"], sort_keys=True)).encode("utf-8")
+            ).hexdigest()
+            plugin_manifest["sourceSha"] = dirty_sha
+            (staged / "plugin-manifest.json").write_text(json.dumps(plugin_manifest, indent=2) + "\n", encoding="utf-8")
         if plugin_dest.exists():
             backup = Path(stage) / "old"
             os.replace(plugin_dest, backup)
-            os.replace(staged, plugin_dest)
+            try:
+                os.replace(staged, plugin_dest)
+            except BaseException:
+                if not plugin_dest.exists() and backup.exists():
+                    os.replace(backup, plugin_dest)
+                raise
         else:
             os.replace(staged, plugin_dest)
 
@@ -506,6 +662,7 @@ def install_plugin(data_root, plugin_id, source=ROOT, *, allow_dirty=False, forc
     if plugin_id not in updated:
         updated.append(plugin_id)
     save_installed_plugins(data_root, updated)
+    prune_old_releases(data_root)
     return release, updated
 
 

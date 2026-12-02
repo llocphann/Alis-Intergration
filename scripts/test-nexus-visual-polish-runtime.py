@@ -134,10 +134,13 @@ ShellRoot {
           }
         }
       }
-      n.openHomepage();settle();n.homepagePhotoUrl="PHOTO";wait(200);
-      const photo=findChild(ws,"nexusHomepagePhotoImage"),card=findChild(ws,"nexusHomepagePhotoCard"),overlay=findChild(ws,"nexusHomepagePhotoThemeOverlay");required(photo&&card&&overlay,"photo objects");tryCompare(photo,"status",Image.Ready,4000);ensureVisible(card);
-      for(const light of [false,true]){theme(light);surfaceCapture(card,(light?"light":"dark")+"-photo-tint");
-       report((light?"light":"dark")+"-photo-full-coverage-geometry",overlay.width===photo.width&&overlay.height===photo.height&&overlay.x===0&&overlay.y===0&&photo.visible&&photo.opacity>0,{image:[photo.width,photo.height],overlay:[overlay.x,overlay.y,overlay.width,overlay.height]});}
+      n.openHomepage();settle();wait(200);
+      const pulseCard=findChild(ws,"nexusHomepageDailyPulseCard"),globeCard=findChild(ws,"nexusHomepageGlobeCard"),schedCol=findChild(ws,"nexusHomepageDailyScheduleColumn"),rightCol=findChild(ws,"nexusHomepageRightColumn");
+      required(pulseCard&&globeCard&&schedCol&&rightCol,"daily pulse and middle section objects");
+      report("static-photo-removed",findChild(ws,"nexusHomepagePhotoCard")===null,{removed:true});
+      ensureVisible(pulseCard);
+      for(const light of [false,true]){theme(light);surfaceCapture(pulseCard,(light?"light":"dark")+"-daily-pulse");
+       report((light?"light":"dark")+"-daily-pulse-harmonized-geometry",pulseCard.width>100&&pulseCard.height>=180&&Math.abs(pulseCard.height-globeCard.height)<=1&&String(pulseCard.color)===String(globeCard.color)&&Math.abs(schedCol.height-rightCol.height)<=1,{pulse:[pulseCard.width,pulseCard.height,String(pulseCard.color)],globe:[globeCard.width,globeCard.height,String(globeCard.color)],cols:[schedCol.height,rightCol.height]});}
       const timeline=findChild(ws,"nexusWeeklyPlannerTimeline");required(timeline&&timeline.visible,"planner timeline");timeline.contentY=0;wait(100);
       for(const light of [false,true]){theme(light);timeline.contentY=0;const image=surfaceCapture(timeline,(light?"light":"dark")+"-planner");report((light?"light":"dark")+"-planner-geometry",timeline.width>0&&timeline.height>0,{rowHeight:timeline.hourRowHeight,contentHeight:timeline.contentHeight,border:String(ws.borderSubtle),background:String(ws._settledLayer1),width:timeline.width});}
       report("planner-scroll-preserved",timeline.contentHeight===timeline.hourRowHeight*24&&timeline.hourRowHeight>=44,{rowHeight:timeline.hourRowHeight});
@@ -169,19 +172,23 @@ ShellRoot {
     samples=[json.loads(x) for x in re.findall(r'VISUAL_AUDIT (\{[^\n]+\})',result.stdout)]
     def pixel_test(name,passed,actual): samples.append({'name':name,'status':'PASS' if passed else 'FAIL','actual':actual})
     if result.returncode==0 and 'VISUAL_AUDIT_DONE' in result.stdout:
-        photos=[]
+        pulses=[]
         for mode in ('dark','light'):
-            image=Image.open(OUT/(LABEL+'-'+mode+'-photo-tint.png')).convert('RGBA')
-            points=[(6,6),(image.width-7,6),(6,image.height-7),(image.width-7,image.height-7),(image.width//2,image.height//2)]
-            colors=[image.getpixel(point) for point in points];photos.append(colors)
-            pixel_test(mode+'-photo-rendered-detail',len(set(colors))>=2 and all(c[3]>0 for c in colors),{'pixels':colors,'size':image.size})
+            image=Image.open(OUT/(LABEL+'-'+mode+'-daily-pulse.png')).convert('RGBA')
+            xs=[max(2,min(image.width-3,int(image.width*frac))) for frac in (0.12,0.28,0.5,0.72,0.88)]
+            ys=[max(2,min(image.height-3,int(image.height*frac))) for frac in (0.10,0.26,0.5,0.72,0.88)]
+            grid=[image.getpixel((x,y)) for y in ys for x in xs]
+            crop_img=image.crop((8,8,max(9,image.width-8),max(9,image.height-8)))
+            unique_colors=set(crop_img.get_flattened_data() if hasattr(crop_img,'get_flattened_data') else crop_img.getdata())
+            pulses.append(grid)
+            pixel_test(mode+'-daily-pulse-rendered-detail',len(unique_colors)>=8 and all(c[3]>0 for c in grid),{'uniqueInteriorColors':len(unique_colors),'size':image.size})
             planner=Image.open(OUT/(LABEL+'-'+mode+'-planner.png')).convert('RGBA')
             scale=planner.width/max(1,next(x['actual'].get('width',planner.width) for x in samples if x['name']==mode+'-planner-geometry'))
             line=planner.getpixel((planner.width-12,10));bg=planner.getpixel((planner.width-12,20))
             geometry=next(x['actual'] for x in samples if x['name']==mode+'-planner-geometry')
             expected=tuple(bytes.fromhex(geometry['border'].lstrip('#')))+(255,)
             pixel_test(mode+'-planner-uses-undiluted-border-token',line==expected,{'line':line,'expected':expected})
-        pixel_test('photo-reactive-edge-center-tint',all(a!=b for a,b in zip(*photos)),photos)
+        pixel_test('daily-pulse-reactive-dark-light-theme',any(a!=b for a,b in zip(*pulses)),{'gridSamples':len(pulses[0]) if pulses else 0})
     receipt={'plugin':str(PLUGIN),'host':str(HOST),'scope':'Explicit installed/candidate payload, actual installed host, native private compositor and temporary vault/config. Child PNGs use item.grabToImage; dark/light paper26px rules, anatomy primary/secondary/inactive and pixel clipping, photo full-coverage/detail/reactivity, planner line token and event/wheel actions. Exact historical15percent and Owner/physical display acceptance unproven.','exitCode':result.returncode,'complete':'VISUAL_AUDIT_DONE' in result.stdout,'checks':samples,'viewport':{'width':VIEWPORT,'height':HEIGHT,'scale':env.get('QT_SCALE_FACTOR','1')}}
     (OUT/('audit-'+LABEL+'.json')).write_text(json.dumps(receipt,indent=2)+'\n')
     print(json.dumps(receipt,indent=2))

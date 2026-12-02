@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "components" as FilesComp
 import qs
 import qs.services
 import qs.modules.common
@@ -26,6 +27,8 @@ FocusScope {
     property bool embeddedSurface: false
     property bool bottomDocked: true
     property bool transitionSettled: true
+    property bool _destroyed: false
+    Component.onDestruction: _destroyed = true
 
     // Local UI modal / transient state
     property bool pathEditActive: false
@@ -35,27 +38,93 @@ FocusScope {
     property real contextMenuX: 0
     property real contextMenuY: 0
     property var contextEntry: null
-    property string promptMode: "" // "" | "mkdir" | "mkfile" | "create" | "rename" | "compress" | "confirmDelete" | "confirmEmptyTrash"
+    property bool contextFolderHasAudio: false
+    property bool driveMenuOpen: false
+    property real driveMenuX: 0
+    property real driveMenuY: 0
+    property var driveMenuTarget: null
+    property var promptDriveTarget: null
+    property string promptMode: "" // "" | "mkdir" | "mkfile" | "create" | "rename" | "compress" | "symlink" | "connectServer" | "extractPassword" | "confirmDelete" | "confirmEmptyTrash" | "confirmRepairDrive" | "confirmCheckDrive"
     property string promptTargetPath: ""
     property string promptInputText: ""
     property string compressFormat: "zip"
+    property string compressPassword: ""
     property int focusIndex: -1
     property bool markMode: false
     property string _pendingVimKey: ""
+    property string typeAheadBuffer: ""
+    property bool paletteOpen: false
+    property string paletteQuery: ""
+    property int paletteIndex: 0
+    property bool bulkRenameOpen: false
+    property var bulkRenamePaths: []
+    property string brFind: ""
+    property string brReplace: ""
+    property bool brRegex: false
+    property string brPrefix: ""
+    property string brSuffix: ""
+    property bool brNumbering: false
+    property int brNumStart: 1
+    property int brNumPad: 2
+    property string brCase: "none"
+    property var brPreviewItems: []
+    property int brConflictCount: 0
+    property string brError: ""
+    property bool diskUsageOpen: false
+    property bool dupFinderOpen: false
+    property bool openWithModalOpen: false
+    property string openWithModalPath: ""
+    property string openWithModalName: ""
+    property bool conflictApplyAll: false
     property bool railExpanded: true
     property bool placesExpanded: true
     property bool bookmarksExpanded: true
     property bool drivesExpanded: true
-    property string activePropsTab: "general" // "general" | "permissions" | "checksums" | "details"
+    property string activePropsTab: "general" // "general" | "permissions" | "checksums" | "details" | "companion"
     property bool openWithPickerOpen: false
     property string verifyHashInput: ""
     property string focusedRegion: "primary" // "rail" | "primary" | "secondary" | "preview" | "properties"
     property string lastInspectorRegion: "preview"
     property int railFocusIndex: 0
+    property bool fileDragActive: false
+    property var fileDragPaths: []
+    property var fileDragUrls: []
+    property var fileDragFilePaths: []
+    property var fileDragFileUrls: []
+    property string fileDragLabel: ""
+    property string fileDragIcon: "draft"
+    property real fileDragX: 0
+    property real fileDragY: 0
+    property string fileDragHoverTarget: "" // "" | "chat" | "pocket" | "companion" | "move" | "copy" | "trash"
+
+    Timer {
+        id: typeAheadTimer
+        interval: 900
+        repeat: false
+        onTriggered: root.typeAheadBuffer = ""
+    }
+
+    Timer {
+        id: bulkRenamePreviewTimer
+        interval: 120
+        repeat: false
+        onTriggered: root.refreshBulkRenamePreview()
+    }
+
+    function scheduleBulkRenamePreview(): void {
+        bulkRenamePreviewTimer.restart();
+    }
+
+    onVisibleChanged: {
+        if (!root.visible && root.fileDragActive)
+            root.cancelOverlayFileDrag();
+    }
 
     onPromptModeChanged: {
-        if (root.promptMode.length === 0)
+        if (root.promptMode.length === 0) {
+            root.promptDriveTarget = null;
             root.focusPrimarySurface();
+        }
     }
     onPathEditActiveChanged: {
         if (!root.pathEditActive)
@@ -80,6 +149,53 @@ FocusScope {
             if (root.files && !root.files.splitOpen && root.focusedRegion === "secondary")
                 root.focusRegion("primary");
         }
+        function onPasswordPromptNonceChanged(): void {
+            const ap = String(root.files?.passwordPromptArchivePath ?? "");
+            if (ap.length > 0)
+                root.beginPrompt("extractPassword", ap, "");
+        }
+        function onDrivesChanged(): void {
+            const list = root.files?.drives ?? [];
+            const findMatch = target => {
+                if (!target)
+                    return null;
+                const dev = String(target.block_device ?? "");
+                if (dev.length === 0)
+                    return null;
+                const uuid = String(target.uuid ?? "").toLowerCase();
+                const fs = String(target.fs_type ?? "").toLowerCase();
+                for (const d of list) {
+                    if (String(d?.block_device ?? "") !== dev)
+                        continue;
+                    if (uuid.length > 0 && String(d?.uuid ?? "").toLowerCase() !== uuid)
+                        continue;
+                    if (fs.length > 0 && String(d?.fs_type ?? "").toLowerCase() !== fs)
+                        continue;
+                    return d;
+                }
+                return null;
+            };
+            if (root.driveMenuOpen && root.driveMenuTarget) {
+                const updated = findMatch(root.driveMenuTarget);
+                if (updated) {
+                    root.driveMenuTarget = updated;
+                } else {
+                    root.driveMenuOpen = false;
+                    root.driveMenuTarget = null;
+                }
+            }
+            if ((root.promptMode === "confirmRepairDrive" || root.promptMode === "confirmCheckDrive") && root.promptDriveTarget) {
+                const updated = findMatch(root.promptDriveTarget);
+                if (updated) {
+                    root.promptDriveTarget = updated;
+                } else {
+                    root.promptMode = "";
+                    root.promptDriveTarget = null;
+                    if (root.files)
+                        root.files.showToast("Drive changed or disconnected; operation canceled", false, true);
+                }
+            }
+        }
     }
 
     Timer {
@@ -87,6 +203,10 @@ FocusScope {
         interval: 60
         repeat: false
         onTriggered: root.refreshInspectorProperties()
+    }
+
+    function schedulePropsLoad(): void {
+        propsLoadTimer.restart();
     }
     readonly property var gridZoomSteps: [40, 56, 72, 96, 128, 176, 240]
 
@@ -103,188 +223,13 @@ FocusScope {
         return bestIdx;
     }
 
-    component HeadToolButton: RippleButton {
-        id: headBtn
-        property string iconName: ""
-        property int btnIconSize: 18
-        implicitWidth: 32
-        implicitHeight: 32
-        buttonRadius: 9
-        colBackground: "transparent"
-        colBackgroundHover: Qt.alpha(Appearance.colors.colOnSurface, 0.09)
-        colBackgroundToggled: Appearance.colors.colSecondaryContainer
-        colBackgroundToggledHover: Qt.alpha(Appearance.colors.colSecondaryContainer, 0.86)
-        colRipple: Qt.alpha(Appearance.colors.colOnSurface, 0.14)
-        colRippleToggled: Qt.alpha(Appearance.colors.colOnSecondaryContainer, 0.16)
-        contentItem: MaterialSymbol {
-            anchors.centerIn: parent
-            text: headBtn.iconName
-            iconSize: headBtn.btnIconSize
-            color: headBtn.toggled
-                ? Appearance.colors.colOnSecondaryContainer
-                : (headBtn.buttonHovered ? Appearance.colors.colOnSurface : Appearance.colors.colOnSurfaceVariant)
-            opacity: headBtn.enabled ? 1.0 : 0.35
-        }
-    }
-
-    component AlisFileArt: Item {
-        id: art
-        property var entry: null
-        property int artSize: 72
-        property string kindIcon: "draft"
-
-        readonly property bool isBroken: Boolean(art.entry?.is_broken_symlink)
-        readonly property bool isDir: !art.isBroken && Boolean(art.entry ? art.entry.is_dir : true)
-        readonly property string entryName: String(art.entry?.name ?? "")
-        readonly property string entryPath: String(art.entry?.path ?? "")
-        readonly property string roleIcon: {
-            if (!art.isDir) return "";
-            const n = art.entryName;
-            const p = art.entryPath;
-            if (p.endsWith("/.local/share/Trash/files")) return "delete";
-            if (n === "Home" || p === String(Quickshell.env("HOME") || "")) return "home";
-            if (n === "Downloads") return "download";
-            if (n === "Documents") return "description";
-            if (n === "Pictures") return "photo_library";
-            if (n === "Music") return "library_music";
-            if (n === "Videos") return "video_library";
-            return "";
-        }
-        readonly property string shortExt: {
-            if (art.isDir || art.isBroken) return "";
-            const dot = art.entryName.lastIndexOf(".");
-            if (dot <= 0 || dot >= art.entryName.length - 1) return "";
-            const ext = art.entryName.slice(dot + 1).toUpperCase();
-            return ext.length <= 5 ? ext : "";
-        }
-
-        implicitWidth: art.artSize
-        implicitHeight: art.artSize
-
-        MaterialSymbol {
-            anchors.centerIn: parent
-            visible: art.isBroken
-            text: "link_off"
-            textRenderType: Text.CurveRendering
-            iconSize: Math.max(20, Math.round(art.artSize * 0.56))
-            color: Appearance.colors.colError
-        }
-
-        // Layered vector Folder matching inir-files / Window mode file_art.rs
-        Item {
-            anchors.fill: parent
-            visible: art.isDir && !art.isBroken
-
-            Rectangle {
-                x: Math.round(art.artSize * 0.06)
-                y: Math.round(art.artSize * 0.13)
-                width: Math.round(art.artSize * 0.40)
-                height: Math.round(art.artSize * 0.18)
-                radius: Math.max(3, Math.round(art.artSize * 0.07))
-                color: Qt.darker(Appearance.colors.colPrimary, 1.38)
-                antialiasing: true
-            }
-            Rectangle {
-                x: Math.round(art.artSize * 0.06)
-                y: Math.round(art.artSize * 0.20)
-                width: Math.round(art.artSize * 0.88)
-                height: Math.round(art.artSize * 0.67)
-                radius: Math.max(4, Math.round(art.artSize * 0.11))
-                color: Qt.darker(Appearance.colors.colPrimary, 1.38)
-                antialiasing: true
-            }
-            Rectangle {
-                visible: art.artSize >= 26
-                x: Math.round(art.artSize * 0.13)
-                y: Math.round(art.artSize * 0.22)
-                width: Math.round(art.artSize * 0.74)
-                height: Math.round(art.artSize * 0.34)
-                radius: Math.max(2, Math.round(art.artSize * 0.06))
-                rotation: -2.6
-                color: Qt.alpha(Appearance.colors.colOnSurface, 0.24)
-                antialiasing: true
-            }
-            Rectangle {
-                x: Math.round(art.artSize * 0.06)
-                y: Math.round(art.artSize * 0.31)
-                width: Math.round(art.artSize * 0.88)
-                height: Math.round(art.artSize * 0.56)
-                radius: Math.max(3, Math.round(art.artSize * 0.11))
-                color: Appearance.colors.colPrimary
-                antialiasing: true
-                clip: true
-
-                Rectangle {
-                    visible: art.artSize >= 26
-                    anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    height: 1
-                    color: Qt.rgba(1, 1, 1, 0.28)
-                }
-
-                MaterialSymbol {
-                    anchors.centerIn: parent
-                    visible: art.roleIcon.length > 0 && art.artSize >= 40
-                    text: art.roleIcon
-                    textRenderType: Text.CurveRendering
-                    iconSize: Math.max(16, Math.round(art.artSize * 0.28))
-                    color: Appearance.colors.colOnPrimary
-                    opacity: 0.82
-                }
-            }
-        }
-
-        // Vector File page + kind symbol + extension badge matching file_art.rs
-        Item {
-            anchors.fill: parent
-            visible: !art.isDir && !art.isBroken
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: Math.round(art.artSize * 0.72)
-                height: Math.round(art.artSize * 0.88)
-                radius: Math.max(3, Math.round(art.artSize * 0.09))
-                color: Appearance.colors.colLayer3
-                border.width: 1
-                border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.45)
-                antialiasing: true
-
-                MaterialSymbol {
-                    anchors.centerIn: parent
-                    anchors.verticalCenterOffset: art.shortExt.length > 0 && art.artSize >= 48 ? -Math.round(art.artSize * 0.06) : 0
-                    text: art.kindIcon
-                    textRenderType: Text.CurveRendering
-                    iconSize: Math.max(11, Math.round(art.artSize * (art.artSize >= 26 ? 0.34 : 0.46)))
-                    color: Appearance.colors.colPrimary
-                }
-            }
-
-            Rectangle {
-                visible: art.artSize >= 48 && art.shortExt.length > 0
-                x: Math.round(art.artSize * 0.10)
-                y: Math.round(art.artSize * 0.65)
-                width: extLbl.implicitWidth + Math.max(8, Math.round(art.artSize * 0.12))
-                height: Math.max(14, Math.round(art.artSize * 0.18))
-                radius: Math.max(3, Math.round(height * 0.34))
-                color: Appearance.colors.colSecondaryContainer
-                antialiasing: true
-
-                StyledText {
-                    id: extLbl
-                    anchors.centerIn: parent
-                    text: art.shortExt
-                    font.pixelSize: Math.max(8, Math.round(art.artSize * 0.105))
-                    font.weight: Font.Bold
-                    color: Appearance.colors.colOnSecondaryContainer
-                }
-            }
-        }
-    }
+    component HeadToolButton: FilesComp.AlisFilesHeadToolButton {}
+    component AlisFileArt: FilesComp.AlisFilesFileArt {}
 
     component OverlayFilePane: Item {
         id: paneRoot
         property var files: null
+        property string paneDirPath: ""
         property bool isSecondary: false
         property bool isActivePane: true
         property bool isFocusedPane: true
@@ -303,8 +248,10 @@ FocusScope {
         property string sortOrder: "asc"
         property string filterText: ""
         property string errorMessage: ""
+        property bool loadingDir: false
         property var iconForEntryFn: null
         property int focusIdx: -1
+        readonly property int gridColumns: Math.max(1, Math.floor(Math.max(1, paneGridView.width) / Math.max(1, paneGridView.cellWidth)))
 
         signal paneFocused()
         signal selectionRequested(int idx, bool toggle, bool range)
@@ -312,6 +259,12 @@ FocusScope {
         signal contextRequested(var entry, Item sourceItem, real localX, real localY)
         signal clearSelectionRequested()
         signal sortRequested(string field)
+        signal dragStarted(var entry, Item sourceItem, real localX, real localY)
+        signal dragMoved(Item sourceItem, real localX, real localY)
+        signal dragEnded()
+        signal dragCanceled()
+        signal pathsDropped(var paths, string destDir)
+        signal rubberBandSelected(var paths)
 
         readonly property bool showKindCol: paneRoot.width >= 470
         readonly property bool showModCol: paneRoot.width >= 350
@@ -439,22 +392,91 @@ FocusScope {
                 }
             }
 
-            // Content Viewport (Grid/Gallery | List | Empty)
+            // Content Viewport (Grid/Gallery | List | Empty + Rubber-Band + Internal D&D)
             Item {
+                id: paneViewport
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                MouseArea {
-                    id: bgMouse
-                    anchors.fill: parent
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onClicked: mouse => {
-                        paneRoot.paneFocused();
-                        if (mouse.button === Qt.RightButton)
-                            paneRoot.contextRequested(null, bgMouse, mouse.x, mouse.y);
-                        else
-                            paneRoot.clearSelectionRequested();
+                function selectInRubberBand(rx: real, ry: real, rw: real, rh: real): void {
+                    const list = paneRoot.entriesList ?? [];
+                    if (list.length === 0)
+                        return;
+                    const hits = [];
+                    if (paneRoot.viewMode === "list") {
+                        const rowH = (paneRoot.listZoom === 0 ? 28 : (paneRoot.listZoom === 2 ? 42 : 34)) + 2;
+                        const topY = ry + paneListView.contentY;
+                        const botY = topY + rh;
+                        const lo = Math.max(0, Math.floor(topY / rowH));
+                        const hi = Math.min(list.length - 1, Math.floor(botY / rowH));
+                        for (let i = lo; i <= hi; ++i) {
+                            const p = String(list[i]?.path ?? "");
+                            if (p.length > 0) hits.push(p);
+                        }
+                    } else {
+                        const cw = Math.max(1, paneGridView.cellWidth);
+                        const ch = Math.max(1, paneGridView.cellHeight);
+                        const cols = paneRoot.gridColumns;
+                        const leftX = (rx - 10) + paneGridView.contentX;
+                        const rightX = leftX + rw;
+                        const topY = (ry - 10) + paneGridView.contentY;
+                        const botY = topY + rh;
+                        for (let i = 0; i < list.length; ++i) {
+                            const col = i % cols;
+                            const row = Math.floor(i / cols);
+                            const ix = col * cw;
+                            const iy = row * ch;
+                            if (ix + cw - 6 >= leftX && ix <= rightX && iy + ch - 6 >= topY && iy <= botY) {
+                                const p = String(list[i]?.path ?? "");
+                                if (p.length > 0) hits.push(p);
+                            }
+                        }
                     }
+                    paneRoot.rubberBandSelected(hits);
+                }
+
+                DropArea {
+                    id: paneBgDropArea
+                    anchors.fill: parent
+                    keys: ["alis-files/paths", "text/uri-list"]
+                    onEntered: drag => {
+                        const paths = root._extractDropPaths(drag);
+                        const dest = paneRoot.paneDirPath;
+                        if (paths.length === 0 || dest.length === 0 || paths.every(p => {
+                            const sl = p.lastIndexOf("/");
+                            const par = sl > 0 ? p.slice(0, sl) : "/";
+                            return par === dest;
+                        })) {
+                            drag.accepted = false;
+                            return;
+                        }
+                        drag.accepted = true;
+                        root.fileDragHoverTarget = "move";
+                    }
+                    onExited: {
+                        if (root.fileDragHoverTarget === "move")
+                            root.fileDragHoverTarget = "";
+                    }
+                    onDropped: drop => {
+                        if (root.fileDragHoverTarget === "move")
+                            root.fileDragHoverTarget = "";
+                        const paths = root._extractDropPaths(drop);
+                        if (paths.length > 0 && paneRoot.paneDirPath.length > 0) {
+                            drop.accept(Qt.MoveAction);
+                            paneRoot.pathsDropped(paths, paneRoot.paneDirPath);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    radius: 10
+                    z: 25
+                    visible: paneBgDropArea.containsDrag
+                    color: Qt.alpha(Appearance.colors.colPrimary, 0.08)
+                    border.width: 1.5
+                    border.color: Appearance.colors.colPrimary
                 }
 
                 // Grid / Gallery View
@@ -488,7 +510,36 @@ FocusScope {
                             if (paneRoot.files && paneRoot.thumbnailsEnabled) {
                                 const k = String(modelData.kind ?? "");
                                 if (k === "Image" || k === "Pdf" || k === "Video")
-                                    paneRoot.files.requestThumb(itemPath, k);
+                                    paneRoot.files.requestThumb(itemPath, k, paneRoot.isSecondary ? "secondary" : "primary");
+                            }
+                        }
+
+                        DropArea {
+                            id: gridFolderDrop
+                            anchors.fill: parent
+                            enabled: Boolean(gridTile.modelData.is_dir)
+                            keys: ["alis-files/paths", "text/uri-list"]
+                            onEntered: drag => {
+                                const paths = root._extractDropPaths(drag);
+                                if (paths.length === 0 || paths.includes(gridTile.itemPath)) {
+                                    drag.accepted = false;
+                                    return;
+                                }
+                                drag.accepted = true;
+                                root.fileDragHoverTarget = "move";
+                            }
+                            onExited: {
+                                if (root.fileDragHoverTarget === "move")
+                                    root.fileDragHoverTarget = "";
+                            }
+                            onDropped: drop => {
+                                if (root.fileDragHoverTarget === "move")
+                                    root.fileDragHoverTarget = "";
+                                const paths = root._extractDropPaths(drop);
+                                if (paths.length > 0 && !paths.includes(gridTile.itemPath)) {
+                                    drop.accept(Qt.MoveAction);
+                                    paneRoot.pathsDropped(paths, gridTile.itemPath);
+                                }
                             }
                         }
 
@@ -500,16 +551,21 @@ FocusScope {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 radius: 12
-                                color: gridTile.sel
-                                    ? Appearance.colors.colSecondaryContainer
-                                    : ((gridHover.containsMouse || gridTile.isCursor) ? Qt.alpha(Appearance.colors.colLayer2, 0.85) : Qt.alpha(Appearance.colors.colLayer2, paneGridView.isGallery ? 0.5 : 0.25))
+                                color: gridFolderDrop.containsDrag
+                                    ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                                    : (gridTile.sel
+                                        ? Appearance.colors.colSecondaryContainer
+                                        : ((gridHover.containsMouse || gridTile.isCursor) ? Qt.alpha(Appearance.colors.colLayer2, 0.85) : Qt.alpha(Appearance.colors.colLayer2, paneGridView.isGallery ? 0.5 : 0.25)))
+                                border.width: gridFolderDrop.containsDrag ? 1.5 : 0
+                                border.color: Appearance.colors.colPrimary
                                 clip: true
 
                                 Image {
                                     anchors.fill: parent
                                     anchors.margins: paneGridView.isGallery ? 0 : 6
                                     visible: gridTile.thumbPath.length > 0
-                                    source: gridTile.thumbPath.length > 0 ? ("file://" + gridTile.thumbPath) : ""
+                                    source: gridTile.thumbPath.length > 0 ? root._pathToFileUrl(gridTile.thumbPath) : ""
+                                    autoTransform: true
                                     sourceSize.width: Math.max(128, Math.round(paneGridView.iconPx * 2))
                                     sourceSize.height: Math.max(128, Math.round(paneGridView.iconPx * 2))
                                     fillMode: paneGridView.isGallery ? Image.PreserveAspectCrop : Image.PreserveAspectFit
@@ -573,7 +629,53 @@ FocusScope {
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
+                            preventStealing: _leftPressed
+                            property bool _leftPressed: false
+                            property bool _dragInitiated: false
+                            property bool _suppressNextClick: false
+                            property real _pressX: 0
+                            property real _pressY: 0
+                            onPressed: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    _pressX = mouse.x;
+                                    _pressY = mouse.y;
+                                    _leftPressed = true;
+                                    _dragInitiated = false;
+                                }
+                            }
+                            onPositionChanged: mouse => {
+                                if (!_leftPressed)
+                                    return;
+                                if (!_dragInitiated) {
+                                    if (Math.hypot(mouse.x - _pressX, mouse.y - _pressY) >= 8) {
+                                        _dragInitiated = true;
+                                        paneRoot.dragStarted(gridTile.modelData, gridTile, mouse.x, mouse.y);
+                                    }
+                                } else {
+                                    paneRoot.dragMoved(gridTile, mouse.x, mouse.y);
+                                }
+                            }
+                            onReleased: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    if (_dragInitiated) {
+                                        _suppressNextClick = true;
+                                        paneRoot.dragEnded();
+                                    }
+                                    _leftPressed = false;
+                                    _dragInitiated = false;
+                                }
+                            }
+                            onCanceled: {
+                                if (_dragInitiated)
+                                    paneRoot.dragCanceled();
+                                _leftPressed = false;
+                                _dragInitiated = false;
+                            }
                             onClicked: mouse => {
+                                if (_suppressNextClick) {
+                                    _suppressNextClick = false;
+                                    return;
+                                }
                                 paneRoot.paneFocused();
                                 if (mouse.button === Qt.RightButton)
                                     paneRoot.contextRequested(gridTile.modelData, gridTile, mouse.x, mouse.y);
@@ -609,10 +711,43 @@ FocusScope {
                         width: paneListView.width
                         height: lz === 0 ? 28 : (lz === 2 ? 42 : 34)
                         radius: 9
-                        color: sel
-                            ? Appearance.colors.colSecondaryContainer
-                            : ((rowHover.containsMouse || listRow.isCursor) ? Qt.alpha(Appearance.colors.colLayer2, 0.75) : "transparent")
+                        color: listFolderDrop.containsDrag
+                            ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                            : (sel
+                                ? Appearance.colors.colSecondaryContainer
+                                : ((rowHover.containsMouse || listRow.isCursor) ? Qt.alpha(Appearance.colors.colLayer2, 0.75) : "transparent"))
+                        border.width: listFolderDrop.containsDrag ? 1.5 : 0
+                        border.color: Appearance.colors.colPrimary
                         opacity: paneRoot.isCut(itemPath) ? 0.48 : (modelData.is_hidden ? 0.65 : 1.0)
+
+                        DropArea {
+                            id: listFolderDrop
+                            anchors.fill: parent
+                            enabled: Boolean(listRow.modelData.is_dir)
+                            keys: ["alis-files/paths", "text/uri-list"]
+                            onEntered: drag => {
+                                const paths = root._extractDropPaths(drag);
+                                if (paths.length === 0 || paths.includes(listRow.itemPath)) {
+                                    drag.accepted = false;
+                                    return;
+                                }
+                                drag.accepted = true;
+                                root.fileDragHoverTarget = "move";
+                            }
+                            onExited: {
+                                if (root.fileDragHoverTarget === "move")
+                                    root.fileDragHoverTarget = "";
+                            }
+                            onDropped: drop => {
+                                if (root.fileDragHoverTarget === "move")
+                                    root.fileDragHoverTarget = "";
+                                const paths = root._extractDropPaths(drop);
+                                if (paths.length > 0 && !paths.includes(listRow.itemPath)) {
+                                    drop.accept(Qt.MoveAction);
+                                    paneRoot.pathsDropped(paths, listRow.itemPath);
+                                }
+                            }
+                        }
 
                         RowLayout {
                             anchors.fill: parent
@@ -676,7 +811,53 @@ FocusScope {
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
+                            preventStealing: _leftPressed
+                            property bool _leftPressed: false
+                            property bool _dragInitiated: false
+                            property bool _suppressNextClick: false
+                            property real _pressX: 0
+                            property real _pressY: 0
+                            onPressed: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    _pressX = mouse.x;
+                                    _pressY = mouse.y;
+                                    _leftPressed = true;
+                                    _dragInitiated = false;
+                                }
+                            }
+                            onPositionChanged: mouse => {
+                                if (!_leftPressed)
+                                    return;
+                                if (!_dragInitiated) {
+                                    if (Math.hypot(mouse.x - _pressX, mouse.y - _pressY) >= 8) {
+                                        _dragInitiated = true;
+                                        paneRoot.dragStarted(listRow.modelData, listRow, mouse.x, mouse.y);
+                                    }
+                                } else {
+                                    paneRoot.dragMoved(listRow, mouse.x, mouse.y);
+                                }
+                            }
+                            onReleased: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    if (_dragInitiated) {
+                                        _suppressNextClick = true;
+                                        paneRoot.dragEnded();
+                                    }
+                                    _leftPressed = false;
+                                    _dragInitiated = false;
+                                }
+                            }
+                            onCanceled: {
+                                if (_dragInitiated)
+                                    paneRoot.dragCanceled();
+                                _leftPressed = false;
+                                _dragInitiated = false;
+                            }
                             onClicked: mouse => {
+                                if (_suppressNextClick) {
+                                    _suppressNextClick = false;
+                                    return;
+                                }
                                 paneRoot.paneFocused();
                                 if (mouse.button === Qt.RightButton)
                                     paneRoot.contextRequested(listRow.modelData, listRow, mouse.x, mouse.y);
@@ -688,9 +869,9 @@ FocusScope {
                     }
                 }
 
-                // Empty Folder / Loading Placeholder
+                // Empty Folder / Loading Placeholder (hidden during cold/active directory load)
                 ColumnLayout {
-                    visible: paneRoot.entriesList.length === 0
+                    visible: paneRoot.entriesList.length === 0 && (!paneRoot.loadingDir || paneRoot.errorMessage.length > 0)
                     anchors.centerIn: parent
                     spacing: 8
                     MaterialSymbol {
@@ -706,6 +887,103 @@ FocusScope {
                             : (paneRoot.filterText.length > 0 ? Translation.tr("No matching items") : Translation.tr("This folder is empty"))
                         color: Appearance.colors.colSubtext
                     }
+                }
+
+                // Background click + Rubber-band (marquee) drag handler stacked above
+                // Flickables so empty-space drags are never stolen; passes clicks on
+                // actual items straight through to delegates underneath.
+                MouseArea {
+                    id: bgMouse
+                    anchors.fill: parent
+                    z: 5
+                    hoverEnabled: false
+                    propagateComposedEvents: true
+                    preventStealing: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    property bool marqueeDragging: false
+                    property bool _suppressNextClick: false
+                    property real startX: 0
+                    property real startY: 0
+                    property real curX: 0
+                    property real curY: 0
+                    function _pointHitsItem(mx: real, my: real): bool {
+                        if (paneGridView.visible) {
+                            const pt = bgMouse.mapToItem(paneGridView.contentItem, mx, my);
+                            if (paneGridView.indexAt(pt.x, pt.y) >= 0)
+                                return true;
+                        } else if (paneListView.visible) {
+                            const pt = bgMouse.mapToItem(paneListView.contentItem, mx, my);
+                            if (paneListView.indexAt(pt.x, pt.y) >= 0)
+                                return true;
+                        }
+                        return false;
+                    }
+                    onPressed: mouse => {
+                        if (_pointHitsItem(mouse.x, mouse.y)) {
+                            mouse.accepted = false;
+                            return;
+                        }
+                        paneRoot.paneFocused();
+                        _suppressNextClick = false;
+                        if (mouse.button === Qt.LeftButton) {
+                            startX = mouse.x;
+                            startY = mouse.y;
+                            curX = mouse.x;
+                            curY = mouse.y;
+                            marqueeDragging = false;
+                        }
+                    }
+                    onPositionChanged: mouse => {
+                        if (!(mouse.buttons & Qt.LeftButton))
+                            return;
+                        curX = Math.max(0, Math.min(width, mouse.x));
+                        curY = Math.max(0, Math.min(height, mouse.y));
+                        if (!marqueeDragging && Math.hypot(curX - startX, curY - startY) >= 8)
+                            marqueeDragging = true;
+                        if (marqueeDragging) {
+                            const rx = Math.min(startX, curX);
+                            const ry = Math.min(startY, curY);
+                            paneViewport.selectInRubberBand(rx, ry, Math.abs(curX - startX), Math.abs(curY - startY));
+                        }
+                    }
+                    onReleased: mouse => {
+                        if (mouse.button === Qt.LeftButton && marqueeDragging) {
+                            _suppressNextClick = true;
+                            marqueeDragging = false;
+                        }
+                    }
+                    onCanceled: {
+                        marqueeDragging = false;
+                        _suppressNextClick = false;
+                    }
+                    onDoubleClicked: mouse => {
+                        mouse.accepted = false;
+                    }
+                    onClicked: mouse => {
+                        if (_suppressNextClick) {
+                            _suppressNextClick = false;
+                            return;
+                        }
+                        paneRoot.paneFocused();
+                        if (mouse.button === Qt.RightButton)
+                            paneRoot.contextRequested(null, bgMouse, mouse.x, mouse.y);
+                        else if (!marqueeDragging)
+                            paneRoot.clearSelectionRequested();
+                    }
+                }
+
+                // Rubber-band (marquee) visual selection box
+                Rectangle {
+                    visible: bgMouse.marqueeDragging
+                    z: 30
+                    x: Math.min(bgMouse.startX, bgMouse.curX)
+                    y: Math.min(bgMouse.startY, bgMouse.curY)
+                    width: Math.abs(bgMouse.curX - bgMouse.startX)
+                    height: Math.abs(bgMouse.curY - bgMouse.startY)
+                    radius: 4
+                    color: Qt.alpha(Appearance.colors.colPrimary, 0.16)
+                    border.width: 1
+                    border.color: Appearance.colors.colPrimary
                 }
             }
         }
@@ -757,65 +1035,6 @@ FocusScope {
 
     function ensureActiveIndexVisible(idx: int): void {
         (root.activeIsSecondary ? secondaryPane : primaryPane).ensureIndexVisible(idx);
-    }
-    component MenuActionRow: RippleButton {
-        id: menuRowBtn
-        property string labelText: ""
-        property color textColor: Appearance.colors.colOnSurface
-        Layout.fillWidth: true
-        implicitHeight: 30
-        buttonRadius: 8
-        colBackground: "transparent"
-        colBackgroundHover: Appearance.colors.colLayer1Hover
-        contentItem: StyledText {
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 8
-            width: parent.width - 14
-            elide: Text.ElideRight
-            text: menuRowBtn.labelText
-            font.pixelSize: Appearance.font.pixelSize.smaller
-            color: menuRowBtn.textColor
-        }
-    }
-
-    component PropsRow: RowLayout {
-        id: prRow
-        property string labelText: ""
-        property string valueText: ""
-        property bool copyable: false
-        property string copyValue: ""
-        property var filesRef: null
-        Layout.fillWidth: true
-        spacing: 6
-        StyledText {
-            Layout.preferredWidth: 58
-            Layout.alignment: Qt.AlignTop
-            text: prRow.labelText
-            font.pixelSize: Appearance.font.pixelSize.smaller
-            color: Appearance.colors.colSubtext
-            elide: Text.ElideRight
-        }
-        StyledText {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            wrapMode: Text.WrapAnywhere
-            text: prRow.valueText
-            font.pixelSize: Appearance.font.pixelSize.smaller
-        }
-        HeadToolButton {
-            visible: prRow.copyable && prRow.copyValue.length > 0
-            implicitWidth: 22
-            implicitHeight: 22
-            buttonRadius: 6
-            iconName: "content_copy"
-            btnIconSize: 13
-            StyledToolTip { text: Translation.tr("Copy path") }
-            onClicked: {
-                Quickshell.clipboardText = prRow.copyValue;
-                if (prRow.filesRef) prRow.filesRef.showToast("Copied path", false);
-            }
-        }
     }
 
     readonly property var inspectEntry: root.activeEntry ?? (root.selectedPaths.length === 0 ? (root.files?.activeDirEntry ?? null) : null)
@@ -969,6 +1188,15 @@ FocusScope {
         root.files.navigate(dest);
     }
 
+    function entryIsExecutable(entry): bool {
+        if (!entry || Boolean(entry.is_dir) || Boolean(entry.is_broken_symlink) || (root.files?.activeIsTrash ?? false))
+            return false;
+        const p = String(entry.path ?? "");
+        if (root.liveProps && p.length > 0 && String(root.liveProps.path ?? "") === p)
+            return Boolean(root.liveProps.is_executable);
+        return Boolean(entry.is_executable);
+    }
+
     function activateItem(entry): void {
         if (!entry || !root.files) return;
         if (entry.is_broken_symlink) {
@@ -977,38 +1205,65 @@ FocusScope {
         }
         if (entry.is_dir)
             root.files.navigate(String(entry.path));
+        else if (root.entryIsExecutable(entry))
+            root.files.executeFile(String(entry.path));
         else
             root.files.openExternal(String(entry.path));
     }
 
     function openContextFor(entry, sceneX: real, sceneY: real): void {
         if (!root.files) return;
+        root.driveMenuOpen = false;
         if (entry && !root.isSelected(String(entry.path))) {
             root.setActiveSelectedPaths([String(entry.path)]);
         }
         root.contextEntry = entry;
+        root.contextFolderHasAudio = false;
+        if (entry && Boolean(entry.is_dir) && AlisIntergration.localMusicEnabled) {
+            const targetPath = String(entry.path ?? "");
+            root.files.checkFolderAudio(targetPath, hasAudio => {
+                if (root.contextEntry && String(root.contextEntry.path ?? "") === targetPath)
+                    root.contextFolderHasAudio = Boolean(hasAudio);
+            });
+        }
         root.contextMenuX = Math.max(8, Math.min(root.width - 244, sceneX));
         root.contextMenuY = Math.max(8, Math.min(root.height - 320, sceneY));
         root.contextMenuOpen = true;
     }
 
+    function openDriveMenu(driveObj, sceneX: real, sceneY: real): void {
+        if (!root.files || !driveObj || !driveObj.block_device)
+            return;
+        root.contextMenuOpen = false;
+        root.sortMenuOpen = false;
+        root.driveMenuTarget = driveObj;
+        root.driveMenuX = Math.max(8, Math.min(root.width - 252, sceneX));
+        root.driveMenuY = Math.max(8, Math.min(root.height - 270, sceneY));
+        root.driveMenuOpen = true;
+    }
+
     function beginPrompt(mode: string, targetPath: string, initialText: string): void {
         root.contextMenuOpen = false;
         root.sortMenuOpen = false;
+        root.driveMenuOpen = false;
+        root.compressPassword = "";
         root.promptMode = mode;
         root.promptTargetPath = targetPath;
         root.promptInputText = initialText;
         Qt.callLater(() => {
-            if (promptField.visible) {
-                promptField.forceActiveFocus();
+            if (root._destroyed)
+                return;
+            const pf = promptModalLoader.item?.promptField ?? null;
+            if (pf && pf.visible) {
+                pf.forceActiveFocus();
                 if (mode === "rename") {
                     const dot = initialText.lastIndexOf(".");
                     if (dot > 0 && !(root.activeEntry?.is_dir ?? false))
-                        promptField.select(0, dot);
+                        pf.select(0, dot);
                     else
-                        promptField.selectAll();
+                        pf.selectAll();
                 } else {
-                    promptField.selectAll();
+                    pf.selectAll();
                 }
             }
         });
@@ -1019,11 +1274,35 @@ FocusScope {
         const mode = root.promptMode;
         const val = root.promptInputText.trim();
         const target = root.promptTargetPath;
+        const drv = root.promptDriveTarget;
+        const compPass = (root.compressFormat === "zip" || root.compressFormat === "7z")
+            ? root.compressPassword
+            : "";
         root.promptMode = "";
+        root.compressPassword = "";
+        root.promptInputText = "";
         if (mode === "confirmDelete") {
             root.files.deletePaths(root.actionPaths());
         } else if (mode === "confirmEmptyTrash") {
             root.files.emptyTrash();
+        } else if (mode === "confirmRepairDrive" && drv) {
+            root.promptDriveTarget = null;
+            root.files.repairDrive(
+                String(drv.block_device ?? ""),
+                String(drv.name ?? ""),
+                String(drv.mount_point ?? ""),
+                String(drv.uuid ?? ""),
+                String(drv.fs_type ?? "")
+            );
+        } else if (mode === "confirmCheckDrive" && drv) {
+            root.promptDriveTarget = null;
+            root.files.checkDrive(
+                String(drv.block_device ?? ""),
+                String(drv.name ?? ""),
+                String(drv.mount_point ?? ""),
+                String(drv.uuid ?? ""),
+                String(drv.fs_type ?? "")
+            );
         } else if (mode === "mkdir" && val.length > 0) {
             root.files.createFolder(val);
         } else if (mode === "mkfile" && val.length > 0) {
@@ -1033,9 +1312,230 @@ FocusScope {
         } else if (mode === "rename" && val.length > 0 && target.length > 0) {
             root.files.renamePath(target, val);
         } else if (mode === "compress" && val.length > 0) {
-            root.files.compressPaths(root.actionPaths(), val, root.compressFormat);
+            root.files.compressPaths(root.actionPaths(), val, root.compressFormat, compPass);
+        } else if (mode === "symlink" && val.length > 0 && target.length > 0) {
+            root.files.createSymlink(target, val);
+        } else if (mode === "connectServer" && val.length > 0) {
+            root.files.connectServer(val);
+        } else if (mode === "extractPassword") {
+            if (val.length > 0 && target.length > 0)
+                root.files.extractArchive(target, Boolean(root.files.passwordPromptIntoSubfolder), val);
+            else
+                root.files.cancelPasswordPrompt();
         }
         root.focusPrimarySurface();
+    }
+
+    function activeGridColumns(): int {
+        const p = root.activeIsSecondary ? secondaryPane : primaryPane;
+        return Math.max(1, Number(p?.gridColumns ?? 1));
+    }
+
+    function handleInternalDrop(drop, destDir: string, isTrash = false): void {
+        if (!root.files)
+            return;
+        const paths = root._extractDropPaths(drop);
+        const dest = String(destDir ?? "").trim();
+        if (paths.length === 0 || dest.length === 0)
+            return;
+        if (isTrash || dest === String(root.files.trashPath ?? "")) {
+            root.files.trashPaths(paths);
+        } else {
+            root.files.transferPaths(paths, dest, true, false);
+        }
+    }
+
+    function openCommandPalette(): void {
+        root.contextMenuOpen = false;
+        root.sortMenuOpen = false;
+        root.driveMenuOpen = false;
+        root.paletteQuery = "";
+        root.paletteIndex = 0;
+        root.paletteOpen = true;
+        Qt.callLater(() => { if (!root._destroyed) paletteModalLoader.item?.paletteSearchField?.forceActiveFocus(); });
+    }
+
+    function buildPaletteItems(): var {
+        const items = [];
+        const q = root.paletteQuery.trim().toLowerCase();
+        const add = (kind, icon, title, subtitle, fn) => {
+            if (q.length > 0 && !title.toLowerCase().includes(q) && !subtitle.toLowerCase().includes(q))
+                return;
+            items.push({ kind: kind, icon: icon, title: title, subtitle: subtitle, run: fn });
+        };
+
+        for (const pl of (root.files?.places ?? [])) {
+            const p = String(pl?.path ?? "");
+            if (p.length > 0)
+                add("place", String(pl.icon ?? "folder"), String(pl.label ?? p), p, () => root.files.navigate(p));
+        }
+        for (const bm of (root.files?.bookmarks ?? [])) {
+            const p = String(bm?.path ?? "");
+            if (p.length > 0)
+                add("bookmark", "star", String(bm.name ?? p), p, () => root.files.navigate(p));
+        }
+        for (const d of (root.files?.drives ?? [])) {
+            const mp = String(d?.mount_point ?? "");
+            if (mp.length > 0 && Boolean(d?.is_mounted))
+                add("drive", String(d.icon ?? "hard_drive"), String(d.name ?? mp), mp, () => root.files.navigate(mp));
+        }
+        for (const rec of (root.files?.recentFolders ?? [])) {
+            const p = String(rec ?? "");
+            if (p.length > 0 && p !== root.activePath)
+                add("recent", "history", p.split("/").filter(Boolean).pop() || p, p, () => root.files.navigate(p));
+        }
+        for (const ent of (root.entries ?? [])) {
+            if (ent && ent.is_dir) {
+                const p = String(ent.path ?? "");
+                add("folder", "folder", String(ent.name ?? p), p, () => root.files.navigate(p));
+            }
+        }
+        add("cmd", "pie_chart", Translation.tr("Analyze Disk Space"), root.activePath, () => root.openDiskUsageModal(root.activePath));
+        add("cmd", "file_copy", Translation.tr("Find Duplicate Files…"), root.activePath, () => root.openDupFinderModal(root.activePath));
+        add("cmd", "drive_file_rename_outline", Translation.tr("Bulk Rename Selected…"), Translation.tr("Find/replace, regex, numbering, case"), () => {
+            const ps = root.actionPaths();
+            if (ps.length > 0) root.openBulkRename(ps);
+            else if (root.files) root.files.showToast(Translation.tr("Select item(s) to bulk rename"), false);
+        });
+        add("cmd", "content_paste_go", Translation.tr("Paste Clipboard as File"), Translation.tr("Save clipboard image or text (Ctrl+Shift+V)"), () => root.files.pasteClipboardAsFile());
+        add("cmd", "push_pin", Translation.tr("Pin Selected to Desktop"), Translation.tr("Create Alis desktop shortcut(s)"), () => {
+            const ps = root.actionPaths();
+            if (ps.length > 0) root.files.pinToDesktop(ps);
+            else if (root.files) root.files.showToast(Translation.tr("Select item(s) to pin to Desktop"), false);
+        });
+        add("cmd", "vertical_split", Translation.tr("Toggle Split View (F3)"), Translation.tr("Side-by-side dual panes"), () => root.files.toggleSplitView());
+        add("cmd", "right_panel_open", Translation.tr("Toggle Inspector (Ctrl+I)"), Translation.tr("Preview & live properties"), () => root.files.toggleInspector());
+        add("cmd", "visibility", Translation.tr("Toggle Hidden Files (Ctrl+H)"), Translation.tr("Show or hide dotfiles"), () => root.files.toggleHidden());
+        add("cmd", "terminal", Translation.tr("Open Terminal Here"), root.activePath, () => root.files.runAlisAction("terminal", [root.activePath]));
+        add("cmd", "grid_view", Translation.tr("Grid View (Ctrl+1)"), Translation.tr("Icon & thumbnail grid"), () => root.files.setViewMode("grid"));
+        add("cmd", "view_list", Translation.tr("List View (Ctrl+2)"), Translation.tr("Detailed sortable list"), () => root.files.setViewMode("list"));
+        add("cmd", "photo_library", Translation.tr("Gallery View (Ctrl+3)"), Translation.tr("Full-bleed media gallery"), () => root.files.setViewMode("gallery"));
+
+        return items.slice(0, 40);
+    }
+
+    function openBulkRename(paths: var): void {
+        const arr = Array.isArray(paths) ? paths.slice() : root.actionPaths();
+        if (arr.length === 0)
+            return;
+        root.contextMenuOpen = false;
+        root.bulkRenamePaths = arr;
+        root.brFind = "";
+        root.brReplace = "";
+        root.brRegex = false;
+        root.brPrefix = "";
+        root.brSuffix = "";
+        root.brNumbering = false;
+        root.brNumStart = 1;
+        root.brNumPad = 2;
+        root.brCase = "none";
+        root.brPreviewItems = [];
+        root.brConflictCount = 0;
+        root.brError = "";
+        root.bulkRenameOpen = true;
+        root.refreshBulkRenamePreview();
+    }
+
+    function currentBulkRenameRule(): var {
+        return {
+            find: root.brFind,
+            replace: root.brReplace,
+            use_regex: root.brRegex,
+            prefix: root.brPrefix,
+            suffix: root.brSuffix,
+            add_numbering: root.brNumbering,
+            number_start: root.brNumStart,
+            number_step: 1,
+            number_pad: root.brNumPad,
+            number_at_start: false,
+            preserve_extension: true,
+            case_transform: root.brCase
+        };
+    }
+
+    function refreshBulkRenamePreview(): void {
+        if (!root.files || !root.bulkRenameOpen || root.bulkRenamePaths.length === 0)
+            return;
+        root.files.previewBulkRename(root.bulkRenamePaths, root.currentBulkRenameRule(), (data, err) => {
+            if (err) {
+                root.brError = String(err);
+                root.brConflictCount = 1;
+                return;
+            }
+            if (data) {
+                root.brError = "";
+                root.brPreviewItems = Array.isArray(data.items) ? data.items : [];
+                root.brConflictCount = Number(data.conflict_count ?? 0);
+            }
+        });
+    }
+
+    function applyBulkRenameModal(): void {
+        if (!root.files || root.bulkRenamePaths.length === 0 || root.brConflictCount > 0 || root.brError.length > 0)
+            return;
+        root.files.applyBulkRename(root.bulkRenamePaths, root.currentBulkRenameRule(), (_data, err) => {
+            if (!err) {
+                root.bulkRenameOpen = false;
+                root.focusPrimarySurface();
+            }
+        });
+    }
+
+    function openDiskUsageModal(path = ""): void {
+        if (!root.files)
+            return;
+        root.contextMenuOpen = false;
+        root.diskUsageOpen = true;
+        root.files.analyzeDiskUsage(String(path ?? "").trim() || root.activePath);
+    }
+
+    function openDupFinderModal(path = ""): void {
+        if (!root.files)
+            return;
+        root.contextMenuOpen = false;
+        root.dupFinderOpen = true;
+        root.files.findDuplicates(String(path ?? "").trim() || root.activePath);
+    }
+
+    function openWithForEntry(entry): void {
+        if (!root.files || !entry)
+            return;
+        root.contextMenuOpen = false;
+        root.openWithModalPath = String(entry.path ?? "");
+        root.openWithModalName = String(entry.name ?? "");
+        root.openWithModalOpen = true;
+        root.files.loadOpenWithApps(root.openWithModalPath);
+    }
+
+    function handleTypeAheadChar(ch: string): bool {
+        if (!root.files || root.entries.length === 0)
+            return false;
+        const nextBuf = (root.typeAheadBuffer + ch).toLowerCase();
+        root.typeAheadBuffer = nextBuf;
+        typeAheadTimer.restart();
+        const start = Math.max(0, root.focusIndex);
+        let found = -1;
+        for (let step = 0; step < root.entries.length; ++step) {
+            const idx = (start + step) % root.entries.length;
+            const nm = String(root.entries[idx]?.name ?? "").toLowerCase();
+            if (nm.startsWith(nextBuf)) {
+                found = idx;
+                break;
+            }
+        }
+        if (found < 0) {
+            for (let i = 0; i < root.entries.length; ++i) {
+                if (String(root.entries[i]?.name ?? "").toLowerCase().includes(nextBuf)) {
+                    found = i;
+                    break;
+                }
+            }
+        }
+        if (found >= 0) {
+            root.selectIndex(found, false, false);
+            return true;
+        }
+        return false;
     }
 
     function iconForEntry(entry): string {
@@ -1089,18 +1589,21 @@ FocusScope {
     }
 
     function focusPrimarySurface(): void {
-        if (root.promptMode.length > 0 && promptField.visible) {
-            promptField.forceActiveFocus();
+        const pf = promptModalLoader.item?.promptField ?? null;
+        if (root.promptMode.length > 0 && pf && pf.visible) {
+            pf.forceActiveFocus();
         } else if (root.pathEditActive && pathField.visible) {
             pathField.forceActiveFocus();
         } else if (root.filterBarOpen && filterField.visible) {
             filterField.forceActiveFocus();
         } else {
-            promptField.focus = false;
+            if (pf) pf.focus = false;
             pathField.focus = false;
             filterField.focus = false;
-            verifyHashField.focus = false;
-            quickLookTextArea.focus = false;
+            const vhf = inspectorPanel.item?.verifyHashField ?? null;
+            if (vhf) vhf.focus = false;
+            const qlTxt = quickLookLoader.item?.quickLookTextArea ?? null;
+            if (qlTxt) qlTxt.focus = false;
             surfaceKeyTarget.forceActiveFocus();
         }
     }
@@ -1191,21 +1694,165 @@ FocusScope {
             return;
         const idx = Math.max(0, Math.min(items.length - 1, root.railFocusIndex));
         const entry = items[idx];
-        if (entry.kind === "drive" && !Boolean(entry.item?.is_mounted)) {
+        if (entry.kind === "drive") {
             const dev = String(entry.item?.block_device ?? "");
-            if (dev.length > 0)
-                root.files.mountDrive(dev);
-        } else if (entry.path.length > 0) {
+            const busyKey = dev.length > 0 ? dev : entry.path;
+            if (busyKey.length > 0 && (root.files?.busyDriveDevice ?? "") === busyKey)
+                return;
+            if (!Boolean(entry.item?.is_mounted)) {
+                if (dev.length > 0)
+                    root.files.mountDrive(dev);
+                root.focusRegion(root.activeIsSecondary ? "secondary" : "primary");
+                return;
+            }
+        }
+        if (entry.path.length > 0) {
             root.files.navigate(entry.path);
         }
         root.focusRegion(root.activeIsSecondary ? "secondary" : "primary");
     }
 
     function cyclePropsTab(delta: int): void {
-        const order = ["general", "permissions", "checksums", "details"];
+        const order = ["general", "permissions", "checksums", "details", "companion"];
         const idx = Math.max(0, order.indexOf(root.activePropsTab));
         const next = (idx + delta + order.length) % order.length;
         root.activePropsTab = order[next];
+    }
+
+    function _pathToFileUrl(p: string): string {
+        const s = String(p ?? "").trim();
+        if (!s)
+            return "";
+        if (s.startsWith("file://"))
+            return s;
+        return "file://" + s.split("/").map(seg => encodeURIComponent(seg)).join("/");
+    }
+
+    function _regularFilePaths(paths, paneEntries = null): var {
+        const list = Array.isArray(paths) ? paths : [];
+        const entries = Array.isArray(paneEntries) ? paneEntries : root.entries;
+        const dirSet = Object.create(null);
+        for (const e of entries) {
+            if (e && e.is_dir)
+                dirSet[String(e.path ?? "")] = true;
+        }
+        return list.map(p => String(p ?? "").trim()).filter(p => p.length > 0 && !dirSet[p]);
+    }
+
+    function _extractDropPaths(drop): var {
+        if (!drop)
+            return [];
+        if (drop.source && Array.isArray(drop.source.dragPaths) && drop.source.dragPaths.length > 0)
+            return drop.source.dragPaths.map(p => String(p ?? "").trim()).filter(Boolean);
+        if (drop.hasUrls && drop.urls && drop.urls.length > 0) {
+            return Array.from(drop.urls, u => {
+                let s = String(u ?? "").trim();
+                if (s.startsWith("file://")) {
+                    try { s = decodeURIComponent(s.slice(7)); } catch (_e) { s = s.slice(7); }
+                }
+                return s;
+            }).filter(Boolean);
+        }
+        return [];
+    }
+
+    function _extractDropFilePaths(drop): var {
+        if (!drop)
+            return [];
+        if (drop.source && Array.isArray(drop.source.dragFilePaths))
+            return drop.source.dragFilePaths.map(p => String(p ?? "").trim()).filter(Boolean);
+        return root._extractDropPaths(drop);
+    }
+
+    function beginOverlayFileDrag(isSecondary: bool, entry, sourceItem: Item, localX: real, localY: real): void {
+        if (!entry || !sourceItem)
+            return;
+        const clickedPath = String(entry.path ?? "").trim();
+        if (!clickedPath)
+            return;
+        if (root.files) {
+            if (root.files.activeIsSecondary !== isSecondary)
+                root.files.setActivePane(isSecondary);
+            root.focusedRegion = isSecondary ? "secondary" : "primary";
+        }
+        const curSel = isSecondary ? (root.files?.secondarySelectedPaths ?? []) : (root.files?.selectedPaths ?? []);
+        let dragPaths = curSel.includes(clickedPath) ? curSel.slice() : [clickedPath];
+        if (!curSel.includes(clickedPath) && root.files)
+            root.files.setPaneSelectedPaths(isSecondary, [clickedPath]);
+        dragPaths = dragPaths.map(p => String(p ?? "").trim()).filter(Boolean);
+        if (dragPaths.length === 0)
+            return;
+        const paneEntries = isSecondary ? (root.files?.secondaryEntries ?? []) : (root.files?.entries ?? []);
+        const filePaths = root._regularFilePaths(dragPaths, paneEntries);
+        const pt = sourceItem.mapToItem(root, localX, localY);
+        root.fileDragPaths = dragPaths;
+        root.fileDragUrls = dragPaths.map(p => root._pathToFileUrl(p)).filter(Boolean);
+        root.fileDragFilePaths = filePaths;
+        root.fileDragFileUrls = filePaths.map(p => root._pathToFileUrl(p)).filter(Boolean);
+        root.fileDragLabel = dragPaths.length === 1
+            ? String(entry.name || clickedPath.split("/").pop() || "File")
+            : (dragPaths.length + " items");
+        root.fileDragIcon = dragPaths.length === 1 ? root.iconForEntry(entry) : "file_copy";
+        root.fileDragX = pt.x;
+        root.fileDragY = pt.y;
+        root.fileDragHoverTarget = "";
+        root.fileDragActive = true;
+    }
+
+    function updateOverlayFileDrag(sourceItem: Item, localX: real, localY: real): void {
+        if (!root.fileDragActive || !sourceItem)
+            return;
+        const pt = sourceItem.mapToItem(root, localX, localY);
+        root.fileDragX = pt.x;
+        root.fileDragY = pt.y;
+    }
+
+    function finishOverlayFileDrag(): void {
+        if (!root.fileDragActive)
+            return;
+        fileDragProxy.Drag.drop();
+        root.cancelOverlayFileDrag();
+    }
+
+    function cancelOverlayFileDrag(): void {
+        root.fileDragActive = false;
+        root.fileDragPaths = [];
+        root.fileDragUrls = [];
+        root.fileDragFilePaths = [];
+        root.fileDragFileUrls = [];
+        root.fileDragLabel = "";
+        root.fileDragHoverTarget = "";
+    }
+
+    function openCompanionAside(attachSelected = false, openPocketAfter = false): void {
+        if (!root.files)
+            return;
+        if (!root.files.inspectorOpen)
+            root.files.toggleInspector();
+        root.activePropsTab = "companion";
+        root.focusedRegion = "properties";
+        if (attachSelected) {
+            const ps = root.actionPaths();
+            if (ps.length > 0 && typeof root.files.attachFilesToCompanionChat === "function")
+                root.files.attachFilesToCompanionChat(ps, false);
+        }
+        Qt.callLater(() => {
+            if (root._destroyed)
+                return;
+            const insp = inspectorPanel.item;
+            const loader = insp?.companionAsideLoader ?? null;
+            const fallback = insp?.companionFallbackInput ?? null;
+            if (openPocketAfter && loader?.item?.cloud && typeof loader.item.cloud.openPocket === "function") {
+                loader.item.cloud.openPocket();
+                return;
+            }
+            if (!openPocketAfter && loader?.item?.cloud)
+                loader.item.cloud.embeddedPocketOpen = false;
+            if (loader?.item && loader.item.inputField)
+                loader.item.inputField.forceActiveFocus();
+            else if (fallback && fallback.visible)
+                fallback.forceActiveFocus();
+        });
     }
 
     function scrollOverlayFlick(flick, deltaPx: real): void {
@@ -1217,14 +1864,61 @@ FocusScope {
 
     function moveFocusedRegion(deltaRows: int, scrollPx: real): void {
         if (root.focusedRegion === "rail") root.stepRailFocus(deltaRows);
-        else if (root.focusedRegion === "preview") root.scrollOverlayFlick(previewFlick, scrollPx);
-        else if (root.focusedRegion === "properties") root.scrollOverlayFlick(propsScroll, scrollPx);
+        else if (root.focusedRegion === "preview") root.scrollOverlayFlick(inspectorPanel.item?.previewFlick ?? null, scrollPx);
+        else if (root.focusedRegion === "properties") root.scrollOverlayFlick(inspectorPanel.item?.propsScroll ?? null, scrollPx);
         else root.moveCursor(deltaRows);
     }
 
     function handleEscape(): bool {
+        if (root.fileDragActive) {
+            root.cancelOverlayFileDrag();
+            return true;
+        }
+        if (root.typeAheadBuffer.length > 0) {
+            root.typeAheadBuffer = "";
+            return true;
+        }
         if (root._pendingVimKey.length > 0) {
             root._pendingVimKey = "";
+            return true;
+        }
+        if (root.files?.conflictRequest) {
+            root.files.cancelConflictRequest();
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.paletteOpen) {
+            root.paletteOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.bulkRenameOpen) {
+            root.bulkRenameOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.diskUsageOpen) {
+            if (root.files?.diskUsageBusy)
+                root.files.cancelDiskUsage();
+            root.diskUsageOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.dupFinderOpen) {
+            if (root.files?.dupFinderBusy)
+                root.files.cancelDuplicates();
+            root.dupFinderOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.files?.ocrResultOpen) {
+            root.files.dismissOcrResult();
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.openWithModalOpen) {
+            root.openWithModalOpen = false;
+            root.focusPrimarySurface();
             return true;
         }
         if (root.files?.quickLookEntry) {
@@ -1238,12 +1932,21 @@ FocusScope {
             return true;
         }
         if (root.promptMode.length > 0) {
+            if (root.promptMode === "extractPassword")
+                root.files?.cancelPasswordPrompt();
+            root.compressPassword = "";
+            root.promptInputText = "";
             root.promptMode = "";
             root.focusPrimarySurface();
             return true;
         }
         if (root.contextMenuOpen) {
             root.contextMenuOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        if (root.driveMenuOpen) {
+            root.driveMenuOpen = false;
             root.focusPrimarySurface();
             return true;
         }
@@ -1263,8 +1966,15 @@ FocusScope {
             root.focusPrimarySurface();
             return true;
         }
-        if (verifyHashField.activeFocus) {
-            verifyHashField.focus = false;
+        const vhf = inspectorPanel.item?.verifyHashField ?? null;
+        if (vhf && vhf.activeFocus) {
+            vhf.focus = false;
+            root.focusPrimarySurface();
+            return true;
+        }
+        const asidePane = inspectorPanel.item?.companionAsidePane ?? null;
+        if (root.activePropsTab === "companion" && asidePane && asidePane.activeFocus) {
+            asidePane.focus = false;
             root.focusPrimarySurface();
             return true;
         }
@@ -1295,25 +2005,51 @@ FocusScope {
         if (key === Qt.Key_Escape)
             return root.handleEscape();
 
+        const asidePane = inspectorPanel.item?.companionAsidePane ?? null;
+        if (ctrl && !alt && key === Qt.Key_K) {
+            root._pendingVimKey = "";
+            if (root.activePropsTab === "companion" && asidePane && asidePane.activeFocus && root.files.inspectorOpen) {
+                asidePane.focus = false;
+                root.focusPrimarySurface();
+            } else {
+                root.openCompanionAside(false);
+            }
+            return true;
+        }
+
+        if (root.activePropsTab === "companion" && asidePane && asidePane.activeFocus)
+            return false;
+
         if (root.files.quickLookEntry) {
             if (key === Qt.Key_Space) { root.files.closeQuickLook(); return true; }
+            if (String(root.files.quickLookEntry.kind ?? "") === "Pdf") {
+                if (key === Qt.Key_PageUp || key === Qt.Key_BracketLeft) { root.files.stepQuickLookPdfPage(-1); return true; }
+                if (key === Qt.Key_PageDown || key === Qt.Key_BracketRight) { root.files.stepQuickLookPdfPage(1); return true; }
+            }
             if (key === Qt.Key_Left || key === Qt.Key_Up) { root.files.stepQuickLook(-1); return true; }
             if (key === Qt.Key_Right || key === Qt.Key_Down) { root.files.stepQuickLook(1); return true; }
             return false;
         }
 
+        if (root.paletteOpen || root.bulkRenameOpen || root.diskUsageOpen || root.dupFinderOpen || root.openWithModalOpen || Boolean(root.files?.conflictRequest))
+            return false;
+
         const editing = root.pathEditActive || root.filterBarOpen || root.promptMode.length > 0;
 
         if (ctrl && !alt) {
             root._pendingVimKey = "";
+            if (key === Qt.Key_P) {
+                root.openCommandPalette();
+                return true;
+            }
             if (key === Qt.Key_L) {
                 root.pathEditActive = true;
-                Qt.callLater(() => { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); });
+                Qt.callLater(() => { if (!root._destroyed && pathField) { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); } });
                 return true;
             }
             if (key === Qt.Key_F) {
                 root.filterBarOpen = true;
-                Qt.callLater(() => filterField.forceActiveFocus());
+                Qt.callLater(() => { if (!root._destroyed && filterField) filterField.forceActiveFocus(); });
                 return true;
             }
             if (key === Qt.Key_T) { root.files.newTab(""); return true; }
@@ -1328,6 +2064,7 @@ FocusScope {
             if (!editing) {
                 if (key === Qt.Key_C) { const ps = root.actionPaths(); if (ps.length > 0) root.files.copyPaths(ps); return true; }
                 if (key === Qt.Key_X) { const ps = root.actionPaths(); if (ps.length > 0) root.files.cutPaths(ps); return true; }
+                if (key === Qt.Key_V && shift) { root.files.pasteClipboardAsFile(); return true; }
                 if (key === Qt.Key_V) { root.files.paste(); return true; }
                 if (key === Qt.Key_Z && !shift) { root.files.undo(); return true; }
                 if ((key === Qt.Key_Z && shift) || key === Qt.Key_Y || (key === Qt.Key_R && root.files.vimKeybindings)) { root.files.redo(); return true; }
@@ -1391,7 +2128,7 @@ FocusScope {
                 if (key === Qt.Key_Slash) { root.gotoPreset("root"); return true; }
                 if (key === Qt.Key_Space) {
                     root.pathEditActive = true;
-                    Qt.callLater(() => { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); });
+                    Qt.callLater(() => { if (!root._destroyed && pathField) { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); } });
                     return true;
                 }
                 return true;
@@ -1417,14 +2154,14 @@ FocusScope {
             if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.stepRailFocus(-1); return true; }
             if (key === Qt.Key_Return || key === Qt.Key_Enter || (root.files.vimKeybindings && !shift && (key === Qt.Key_L || key === Qt.Key_O))) { root.activateFocusedRailItem(); return true; }
         } else if (root.focusedRegion === "preview") {
-            if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.scrollOverlayFlick(previewFlick, 48); return true; }
-            if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.scrollOverlayFlick(previewFlick, -48); return true; }
+            if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.scrollOverlayFlick(inspectorPanel.item?.previewFlick ?? null, 48); return true; }
+            if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.scrollOverlayFlick(inspectorPanel.item?.previewFlick ?? null, -48); return true; }
             if ((key === Qt.Key_Return || key === Qt.Key_Enter || (root.files.vimKeybindings && !shift && key === Qt.Key_O)) && root.inspectEntry) { root.activateItem(root.inspectEntry); return true; }
         } else if (root.focusedRegion === "properties") {
             if (key === Qt.Key_Left || (root.files.vimKeybindings && !shift && key === Qt.Key_H)) { root.cyclePropsTab(-1); return true; }
             if (key === Qt.Key_Right || (root.files.vimKeybindings && !shift && key === Qt.Key_L)) { root.cyclePropsTab(1); return true; }
-            if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.scrollOverlayFlick(propsScroll, 48); return true; }
-            if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.scrollOverlayFlick(propsScroll, -48); return true; }
+            if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.scrollOverlayFlick(inspectorPanel.item?.propsScroll ?? null, 48); return true; }
+            if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.scrollOverlayFlick(inspectorPanel.item?.propsScroll ?? null, -48); return true; }
         }
         const renameEntry = root.cursorEntry ?? root.activeEntry;
         if (key === Qt.Key_F2 && renameEntry) {
@@ -1451,11 +2188,23 @@ FocusScope {
             return true;
         }
         if ((key === Qt.Key_Return || key === Qt.Key_Enter) && renameEntry) { root.activateItem(renameEntry); return true; }
+        const isGridMode = (root.files.viewMode !== "list") && (root.focusedRegion === "primary" || root.focusedRegion === "secondary");
+        if (isGridMode) {
+            if (key === Qt.Key_Right) { root.moveCursor(1); return true; }
+            if (key === Qt.Key_Left) { root.moveCursor(-1); return true; }
+            if (key === Qt.Key_Down) { root.moveCursor(root.activeGridColumns()); return true; }
+            if (key === Qt.Key_Up) { root.moveCursor(-root.activeGridColumns()); return true; }
+        }
         if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.moveCursor(1); return true; }
         if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.moveCursor(-1); return true; }
 
-        if (!root.files.vimKeybindings)
+        if (!root.files.vimKeybindings) {
+            if (!ctrl && !alt && event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32
+                    && (root.focusedRegion === "primary" || root.focusedRegion === "secondary")) {
+                return root.handleTypeAheadChar(event.text);
+            }
             return false;
+        }
 
         // Yazi/Vim single-key commands & chord starters
         if (key === Qt.Key_G && !shift) { root._pendingVimKey = "g"; return true; }
@@ -1502,7 +2251,7 @@ FocusScope {
         if (key === Qt.Key_Period) { root.files.toggleHidden(); return true; }
         if (key === Qt.Key_Slash) {
             root.filterBarOpen = true;
-            Qt.callLater(() => filterField.forceActiveFocus());
+            Qt.callLater(() => { if (!root._destroyed && filterField) filterField.forceActiveFocus(); });
             return true;
         }
         return false;
@@ -1515,11 +2264,12 @@ FocusScope {
 
     MouseArea {
         anchors.fill: parent
-        visible: root.contextMenuOpen || root.sortMenuOpen
+        visible: root.contextMenuOpen || root.sortMenuOpen || root.driveMenuOpen
         z: 40
         onClicked: {
             root.contextMenuOpen = false;
             root.sortMenuOpen = false;
+            root.driveMenuOpen = false;
         }
     }
 
@@ -1608,11 +2358,40 @@ FocusScope {
                             Layout.fillWidth: true
                             height: 32
                             radius: 9
-                            color: activePlace
-                                ? Appearance.colors.colSecondaryContainer
-                                : (placeHover.containsMouse ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent")
-                            border.width: placeRow.kbdFocused ? 1 : 0
-                            border.color: Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+                            color: placeDropArea.containsDrag
+                                ? Qt.alpha(Boolean(placeRow.modelData.is_trash) ? Appearance.colors.colError : Appearance.colors.colPrimary, 0.22)
+                                : (activePlace
+                                    ? Appearance.colors.colSecondaryContainer
+                                    : (placeHover.containsMouse ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent"))
+                            border.width: placeDropArea.containsDrag ? 1.5 : (placeRow.kbdFocused ? 1 : 0)
+                            border.color: placeDropArea.containsDrag
+                                ? (Boolean(placeRow.modelData.is_trash) ? Appearance.colors.colError : Appearance.colors.colPrimary)
+                                : Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+
+                            DropArea {
+                                id: placeDropArea
+                                anchors.fill: parent
+                                keys: ["alis-files/paths", "text/uri-list"]
+                                onEntered: drag => {
+                                    const paths = root._extractDropPaths(drag);
+                                    if (paths.length === 0) {
+                                        drag.accepted = false;
+                                        return;
+                                    }
+                                    drag.accepted = true;
+                                    root.fileDragHoverTarget = Boolean(placeRow.modelData.is_trash) ? "trash" : "move";
+                                }
+                                onExited: {
+                                    if (root.fileDragHoverTarget === "trash" || root.fileDragHoverTarget === "move")
+                                        root.fileDragHoverTarget = "";
+                                }
+                                onDropped: drop => {
+                                    if (root.fileDragHoverTarget === "trash" || root.fileDragHoverTarget === "move")
+                                        root.fileDragHoverTarget = "";
+                                    drop.accept(Qt.MoveAction);
+                                    root.handleInternalDrop(drop, String(placeRow.modelData.path ?? ""), Boolean(placeRow.modelData.is_trash));
+                                }
+                            }
 
                             RowLayout {
                                 anchors.fill: parent
@@ -1707,11 +2486,37 @@ FocusScope {
                             Layout.fillWidth: true
                             height: 30
                             radius: 9
-                            color: activeBm
-                                ? Appearance.colors.colSecondaryContainer
-                                : ((bmRowHover.hovered || bmRemoveBtn.buttonHovered) ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent")
-                            border.width: bmRow.kbdFocused ? 1 : 0
-                            border.color: Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+                            color: bmDropArea.containsDrag
+                                ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                                : (activeBm
+                                    ? Appearance.colors.colSecondaryContainer
+                                    : ((bmRowHover.hovered || bmRemoveBtn.buttonHovered) ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent"))
+                            border.width: bmDropArea.containsDrag ? 1.5 : (bmRow.kbdFocused ? 1 : 0)
+                            border.color: bmDropArea.containsDrag ? Appearance.colors.colPrimary : Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+
+                            DropArea {
+                                id: bmDropArea
+                                anchors.fill: parent
+                                keys: ["alis-files/paths", "text/uri-list"]
+                                onEntered: drag => {
+                                    if (root._extractDropPaths(drag).length === 0) {
+                                        drag.accepted = false;
+                                        return;
+                                    }
+                                    drag.accepted = true;
+                                    root.fileDragHoverTarget = "move";
+                                }
+                                onExited: {
+                                    if (root.fileDragHoverTarget === "move")
+                                        root.fileDragHoverTarget = "";
+                                }
+                                onDropped: drop => {
+                                    if (root.fileDragHoverTarget === "move")
+                                        root.fileDragHoverTarget = "";
+                                    drop.accept(Qt.MoveAction);
+                                    root.handleInternalDrop(drop, String(bmRow.modelData.path ?? ""), false);
+                                }
+                            }
 
                             HoverHandler {
                                 id: bmRowHover
@@ -1805,25 +2610,82 @@ FocusScope {
                             required property int index
                             required property var modelData
                             readonly property string mp: String(drvRow.modelData.mount_point ?? "")
+                            readonly property string dev: String(drvRow.modelData.block_device ?? "")
+                            readonly property string busyKey: dev.length > 0 ? dev : mp
+                            readonly property bool busyThisDrive: busyKey.length > 0 && (root.files?.busyDriveDevice ?? "") === busyKey
                             readonly property bool activeDrv: mp.length > 0 && root.activePath === mp
                             readonly property bool kbdFocused: root.focusedRegion === "rail" && root.railFocusIndex === (railPanel.drvFlatOffset + drvRow.index)
                             Layout.fillWidth: true
                             spacing: 3
 
                             Rectangle {
+                                id: drvPill
                                 Layout.fillWidth: true
                                 height: 32
                                 radius: 9
-                                color: activeDrv
-                                    ? Appearance.colors.colSecondaryContainer
-                                    : (drvHover.containsMouse ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent")
-                                border.width: drvRow.kbdFocused ? 1 : 0
-                                border.color: Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+                                color: drvDropArea.containsDrag
+                                    ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                                    : (activeDrv
+                                        ? Appearance.colors.colSecondaryContainer
+                                        : ((drvHover.containsMouse || drvUnmountBtn.buttonHovered || drvMenuBtn.buttonHovered)
+                                            ? Qt.alpha(Appearance.colors.colLayer2, 0.7) : "transparent"))
+                                border.width: drvDropArea.containsDrag ? 1.5 : (drvRow.kbdFocused ? 1 : 0)
+                                border.color: drvDropArea.containsDrag ? Appearance.colors.colPrimary : Qt.alpha(Appearance.colors.colOnSurface, 0.18)
+
+                                DropArea {
+                                    id: drvDropArea
+                                    anchors.fill: parent
+                                    enabled: Boolean(drvRow.modelData.is_mounted) && drvRow.mp.length > 0
+                                    keys: ["alis-files/paths", "text/uri-list"]
+                                    onEntered: drag => {
+                                        if (root._extractDropPaths(drag).length === 0) {
+                                            drag.accepted = false;
+                                            return;
+                                        }
+                                        drag.accepted = true;
+                                        root.fileDragHoverTarget = "copy";
+                                    }
+                                    onExited: {
+                                        if (root.fileDragHoverTarget === "copy")
+                                            root.fileDragHoverTarget = "";
+                                    }
+                                    onDropped: drop => {
+                                        if (root.fileDragHoverTarget === "copy")
+                                            root.fileDragHoverTarget = "";
+                                        const paths = root._extractDropPaths(drop);
+                                        if (paths.length > 0 && drvRow.mp.length > 0 && root.files) {
+                                            drop.accept(Qt.CopyAction);
+                                            root.files.transferPaths(paths, drvRow.mp, false, false);
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: drvHover
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    hoverEnabled: true
+                                    cursorShape: drvRow.busyThisDrive ? Qt.BusyCursor : Qt.PointingHandCursor
+                                    onClicked: mouse => {
+                                        root.railFocusIndex = railPanel.drvFlatOffset + drvRow.index;
+                                        if (!root.files || drvRow.busyThisDrive) return;
+                                        if (mouse.button === Qt.RightButton && drvRow.dev.length > 0) {
+                                            const pos = drvHover.mapToItem(root, mouse.x, mouse.y);
+                                            root.openDriveMenu(drvRow.modelData, pos.x, pos.y);
+                                            return;
+                                        }
+                                        if (Boolean(drvRow.modelData.is_mounted) && drvRow.mp.length > 0)
+                                            root.files.navigate(drvRow.mp);
+                                        else if (drvRow.dev.length > 0)
+                                            root.files.mountDrive(drvRow.dev);
+                                    }
+                                }
+
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 6
-                                    spacing: 6
+                                    spacing: 4
                                     MaterialSymbol {
                                         text: String(drvRow.modelData.icon ?? "hard_drive")
                                         iconSize: 16
@@ -1837,41 +2699,71 @@ FocusScope {
                                         color: activeDrv ? Appearance.colors.colOnSecondaryContainer : Appearance.colors.colOnSurface
                                         elide: Text.ElideRight
                                     }
-                                    StyledText {
-                                        visible: !Boolean(drvRow.modelData.is_mounted)
-                                        text: Translation.tr("Mount")
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        color: Appearance.colors.colPrimary
-                                    }
-                                    RippleButton {
-                                        visible: Boolean(drvRow.modelData.can_eject) && Boolean(drvRow.modelData.is_mounted)
-                                        implicitWidth: 22
-                                        implicitHeight: 22
-                                        buttonRadius: 11
-                                        colBackground: "transparent"
-                                        colBackgroundHover: Qt.alpha(Appearance.colors.colOnSurface, 0.12)
-                                        contentItem: MaterialSymbol {
-                                            anchors.centerIn: parent
-                                            text: "eject"
-                                            iconSize: 14
-                                            color: Appearance.colors.colSubtext
+                                    Row {
+                                        id: drvTrailingRow
+                                        spacing: 2
+                                        StyledText {
+                                            visible: drvRow.busyThisDrive
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: {
+                                                const act = String(root.files?.busyDriveAction ?? "");
+                                                if (act === "mount") return Translation.tr("Mounting…");
+                                                if (act === "unmount") return Translation.tr("Unmounting…");
+                                                if (act === "eject") return Translation.tr("Ejecting…");
+                                                if (act === "check") return Translation.tr("Checking…");
+                                                return Translation.tr("Repairing…");
+                                            }
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: Appearance.colors.colPrimary
                                         }
-                                        onClicked: if (root.files) root.files.unmountDrive(drvRow.mp, String(drvRow.modelData.block_device ?? ""), Boolean(drvRow.modelData.is_removable))
-                                    }
-                                }
-                                MouseArea {
-                                    id: drvHover
-                                    anchors.fill: parent
-                                    anchors.rightMargin: Boolean(drvRow.modelData.can_eject) ? 28 : 0
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        root.railFocusIndex = railPanel.drvFlatOffset + drvRow.index;
-                                        if (!root.files) return;
-                                        if (Boolean(drvRow.modelData.is_mounted) && drvRow.mp.length > 0)
-                                            root.files.navigate(drvRow.mp);
-                                        else if (String(drvRow.modelData.block_device ?? "").length > 0)
-                                            root.files.mountDrive(String(drvRow.modelData.block_device));
+                                        StyledText {
+                                            visible: !drvRow.busyThisDrive && !Boolean(drvRow.modelData.is_mounted)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: Translation.tr("Mount")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: Appearance.colors.colPrimary
+                                        }
+                                        RippleButton {
+                                            id: drvUnmountBtn
+                                            visible: !drvRow.busyThisDrive && Boolean(drvRow.modelData.can_eject) && Boolean(drvRow.modelData.is_mounted)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            buttonRadius: 11
+                                            colBackground: "transparent"
+                                            colBackgroundHover: Qt.alpha(Appearance.colors.colOnSurface, 0.12)
+                                            contentItem: MaterialSymbol {
+                                                anchors.centerIn: parent
+                                                text: "eject"
+                                                iconSize: 14
+                                                color: Appearance.colors.colSubtext
+                                            }
+                                            StyledToolTip { text: Translation.tr("Unmount") }
+                                            onClicked: if (root.files) root.files.unmountDrive(drvRow.mp, drvRow.dev, Boolean(drvRow.modelData.is_removable))
+                                        }
+                                        RippleButton {
+                                            id: drvMenuBtn
+                                            visible: !drvRow.busyThisDrive && drvRow.dev.length > 0
+                                            opacity: (drvHover.containsMouse || drvUnmountBtn.buttonHovered || drvMenuBtn.buttonHovered
+                                                || (root.driveMenuOpen && String(root.driveMenuTarget?.block_device ?? "") === drvRow.dev))
+                                                ? 1.0
+                                                : 0.45
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            buttonRadius: 11
+                                            colBackground: "transparent"
+                                            colBackgroundHover: Qt.alpha(Appearance.colors.colOnSurface, 0.12)
+                                            contentItem: MaterialSymbol {
+                                                anchors.centerIn: parent
+                                                text: "more_vert"
+                                                iconSize: 14
+                                                color: Appearance.colors.colSubtext
+                                            }
+                                            StyledToolTip { text: Translation.tr("Partition options") }
+                                            onClicked: {
+                                                const pos = drvMenuBtn.mapToItem(root, 0, drvMenuBtn.height + 4);
+                                                root.openDriveMenu(drvRow.modelData, pos.x, pos.y);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1890,6 +2782,37 @@ FocusScope {
                                     width: parent.width * Math.max(0, Math.min(1, Number(drvRow.modelData.usage_fraction ?? 0)))
                                     color: Appearance.colors.colPrimary
                                 }
+                            }
+                        }
+                    }
+
+                    RippleButton {
+                        id: connectServerBtn
+                        objectName: "alisFilesConnectServerBtn"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        implicitHeight: 32
+                        buttonRadius: 9
+                        colBackground: Qt.alpha(Appearance.colors.colLayer2, 0.45)
+                        colBackgroundHover: Qt.alpha(Appearance.colors.colLayer2, 0.85)
+                        onClicked: root.beginPrompt("connectServer", "", "")
+                        contentItem: RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 8
+                            MaterialSymbol {
+                                text: "cloud"
+                                iconSize: 16
+                                color: Appearance.colors.colPrimary
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: Translation.tr("Connect to Server…")
+                                font.pixelSize: Appearance.font.pixelSize.small
+                                color: Appearance.colors.colOnSurface
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -2269,6 +3192,7 @@ FocusScope {
                     // Recessed Inset PathBar
                     Rectangle {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         height: 34
                         radius: 11
                         color: Appearance.colors.colLayer0
@@ -2339,7 +3263,7 @@ FocusScope {
                                     cursorShape: Qt.IBeamCursor
                                     onClicked: {
                                         root.pathEditActive = true;
-                                        Qt.callLater(() => { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); });
+                                        Qt.callLater(() => { if (!root._destroyed && pathField) { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); } });
                                     }
                                 }
                             }
@@ -2352,7 +3276,7 @@ FocusScope {
                                 btnIconSize: 15
                                 onClicked: {
                                     root.pathEditActive = true;
-                                    Qt.callLater(() => { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); });
+                                    Qt.callLater(() => { if (!root._destroyed && pathField) { pathField.text = root.activePath; pathField.forceActiveFocus(); pathField.selectAll(); } });
                                 }
                             }
                         }
@@ -2388,13 +3312,31 @@ FocusScope {
                         iconName: "search"
                         onClicked: {
                             root.filterBarOpen = !root.filterBarOpen;
-                            if (root.filterBarOpen) Qt.callLater(() => filterField.forceActiveFocus());
+                            if (root.filterBarOpen) Qt.callLater(() => { if (!root._destroyed && filterField) filterField.forceActiveFocus(); });
                             else if (root.files) root.files.setFilter("", false);
+                        }
+                    }
+
+                    // Compact cycling view button on narrow panes
+                    HeadToolButton {
+                        visible: root.width < 640
+                        iconName: {
+                            const m = String(root.files?.viewMode ?? "grid");
+                            return m === "list" ? "view_list" : (m === "gallery" ? "photo_library" : "grid_view");
+                        }
+                        StyledToolTip { text: Translation.tr("Switch View") }
+                        onClicked: {
+                            if (!root.files) return;
+                            const order = ["grid", "list", "gallery"];
+                            const cur = String(root.files.viewMode ?? "grid");
+                            const next = order[(order.indexOf(cur) + 1) % order.length];
+                            root.files.setViewMode(next);
                         }
                     }
 
                     // Segmented Pill View Switcher (Grid | List | Gallery)
                     Rectangle {
+                        visible: root.width >= 640
                         height: 32
                         radius: 10
                         color: Appearance.colors.colLayer0
@@ -2541,6 +3483,7 @@ FocusScope {
                                 : bodyArea.width
                             height: bodyArea.height
                             files: root.files
+                            paneDirPath: String(root.files?.currentPath ?? "")
                             isSecondary: false
                             splitOpen: root.files?.splitOpen ?? false
                             isActivePane: !root.activeIsSecondary
@@ -2560,6 +3503,7 @@ FocusScope {
                             sortOrder: root.files?.sortOrder ?? "asc"
                             filterText: root.files?.filterText ?? ""
                             errorMessage: root.files?.errorMessage ?? ""
+                            loadingDir: Boolean(root.files?.primaryLoadingDir ?? root.files?.loadingDir)
                             iconForEntryFn: root.iconForEntry
                             onPaneFocused: root.focusRegion("primary")
                             onSelectionRequested: (idx, toggle, range) => {
@@ -2584,6 +3528,17 @@ FocusScope {
                             onSortRequested: field => {
                                 root.focusRegion("primary");
                                 if (root.files) root.files.setSort(field);
+                            }
+                            onDragStarted: (entry, sourceItem, localX, localY) => root.beginOverlayFileDrag(false, entry, sourceItem, localX, localY)
+                            onDragMoved: (sourceItem, localX, localY) => root.updateOverlayFileDrag(sourceItem, localX, localY)
+                            onDragEnded: root.finishOverlayFileDrag()
+                            onDragCanceled: root.cancelOverlayFileDrag()
+                            onPathsDropped: (paths, destDir) => {
+                                if (root.files) root.files.transferPaths(paths, destDir, true, false);
+                            }
+                            onRubberBandSelected: paths => {
+                                root.focusRegion("primary");
+                                if (root.files) root.files.setPaneSelectedPaths(false, paths);
                             }
                         }
 
@@ -2643,6 +3598,7 @@ FocusScope {
                             width: visible ? Math.max(120, bodyArea.width - primaryPane.width - splitDivider.width) : 0
                             height: bodyArea.height
                             files: root.files
+                            paneDirPath: String(root.files?.secondaryPath ?? "")
                             isSecondary: true
                             splitOpen: root.files?.splitOpen ?? false
                             isActivePane: root.activeIsSecondary
@@ -2662,6 +3618,7 @@ FocusScope {
                             sortOrder: root.files?.sortOrder ?? "asc"
                             filterText: root.files?.filterText ?? ""
                             errorMessage: ""
+                            loadingDir: Boolean(root.files?.secondaryLoadingDir)
                             iconForEntryFn: root.iconForEntry
                             onPaneFocused: root.focusRegion("secondary")
                             onSelectionRequested: (idx, toggle, range) => {
@@ -2687,6 +3644,106 @@ FocusScope {
                                 root.focusRegion("secondary");
                                 if (root.files) root.files.setSort(field);
                             }
+                            onDragStarted: (entry, sourceItem, localX, localY) => root.beginOverlayFileDrag(true, entry, sourceItem, localX, localY)
+                            onDragMoved: (sourceItem, localX, localY) => root.updateOverlayFileDrag(sourceItem, localX, localY)
+                            onDragEnded: root.finishOverlayFileDrag()
+                            onDragCanceled: root.cancelOverlayFileDrag()
+                            onPathsDropped: (paths, destDir) => {
+                                if (root.files) root.files.transferPaths(paths, destDir, true, false);
+                            }
+                            onRubberBandSelected: paths => {
+                                root.focusRegion("secondary");
+                                if (root.files) root.files.setPaneSelectedPaths(true, paths);
+                            }
+                        }
+                    }
+
+                    // Non-Vim Type-Ahead floating jump pill
+                    Rectangle {
+                        visible: root.typeAheadBuffer.length > 0
+                        z: 28
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 12
+                        height: 28
+                        width: Math.max(54, typeAheadLbl.implicitWidth + 24)
+                        radius: 14
+                        color: Appearance.colors.colSecondaryContainer
+                        border.width: 1
+                        border.color: Appearance.colors.colPrimary
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 5
+                            MaterialSymbol { text: "search"; iconSize: 13; color: Appearance.colors.colOnSecondaryContainer }
+                            StyledText {
+                                id: typeAheadLbl
+                                text: root.typeAheadBuffer
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                font.weight: Font.DemiBold
+                                color: Appearance.colors.colOnSecondaryContainer
+                            }
+                        }
+                    }
+                }
+
+                // Live Transfer Progress Strip (auto-hidden when idle)
+                Rectangle {
+                    visible: Boolean(root.files?.transferActive)
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    color: Qt.alpha(Appearance.colors.colPrimaryContainer, 0.35)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 10
+
+                        MaterialSymbol {
+                            text: (root.files?.transferIsMove ?? false) ? "drive_file_move" : "file_copy"
+                            iconSize: 16
+                            color: Appearance.colors.colPrimary
+                        }
+                        StyledText {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideMiddle
+                            text: String(root.files?.transferLabel ?? Translation.tr("Transferring…"))
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            font.weight: Font.Medium
+                            color: Appearance.colors.colOnSurface
+                        }
+                        StyledText {
+                            text: String(root.files?.transferDetail ?? "")
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: Appearance.colors.colSubtext
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 110
+                            height: 6
+                            radius: 3
+                            color: Appearance.colors.colLayer2
+                            Rectangle {
+                                height: parent.height
+                                width: Math.max(6, Math.round(parent.width * Math.max(0, Math.min(1, Number(root.files?.transferFraction ?? 0)))))
+                                radius: 3
+                                color: Appearance.colors.colPrimary
+                            }
+                        }
+                        RippleButton {
+                            implicitHeight: 22
+                            implicitWidth: 58
+                            buttonRadius: 11
+                            colBackground: Appearance.colors.colLayer2
+                            colBackgroundHover: Qt.alpha(Appearance.colors.colError, 0.18)
+                            contentItem: StyledText {
+                                anchors.centerIn: parent
+                                text: Translation.tr("Cancel")
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                font.weight: Font.DemiBold
+                                color: Appearance.colors.colError
+                            }
+                            onClicked: if (root.files) root.files.cancelTransfer()
                         }
                     }
                 }
@@ -2913,862 +3970,25 @@ FocusScope {
             }
         }
 
-        // 3. Right Independent Preview Card (Top) + Live Properties Card (Bottom)
-        Item {
+        // 3. Externalized Right Inspector Pane (preview, properties, alisFilesCompanionTabDropArea, Companion aside)
+        Loader {
             id: inspectorPanel
-            visible: root.files?.inspectorOpen ?? false
+            active: Boolean(root.files?.inspectorOpen)
+            visible: active
+            asynchronous: false
             Layout.fillHeight: true
             Layout.preferredWidth: root.inspectorTargetWidth
             Layout.minimumWidth: root.inspectorTargetWidth
             Layout.maximumWidth: root.inspectorTargetWidth
-
-            onVisibleChanged: {
-                if (visible)
-                    propsLoadTimer.restart();
+            function _syncSource(): void {
+                if (active && status === Loader.Null)
+                    setSource(Qt.resolvedUrl("components/AlisFilesInspectorPane.qml"), { hostRoot: root });
+                else if (!active)
+                    source = "";
             }
-
-            Item {
-                id: inspSplitCol
-                anchors.fill: parent
-
-                // Top Independent Card: Preview Pane
-                Rectangle {
-                    id: previewHalf
-                    anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    radius: 16
-                    color: Appearance.colors.colLayer1
-                    border.width: 1
-                    border.color: root.focusedRegion === "preview"
-                        ? Qt.alpha(Appearance.colors.colOnSurface, 0.14)
-                        : "transparent"
-                    clip: true
-
-                    TapHandler {
-                        onTapped: root.focusRegion("preview")
-                    }
-                    readonly property int minTopH: 164
-                    readonly property int minBotH: 180
-                    readonly property int availH: Math.max(minTopH + minBotH, inspSplitCol.height - inspVertDivider.height)
-                    readonly property int maxTopH: Math.max(minTopH, availH - minBotH)
-                    height: Math.max(minTopH, Math.min(maxTopH, Math.round(availH * (root.files?.inspectorPreviewRatio ?? 0.38))))
-
-                    Flickable {
-                        id: previewFlick
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        contentHeight: previewCol.implicitHeight
-                        clip: true
-
-                        ColumnLayout {
-                            id: previewCol
-                            width: previewFlick.width
-                            spacing: 6
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: Math.max(72, Math.min(144, previewHalf.height - 108))
-                                radius: 12
-                                color: Appearance.colors.colLayer2
-                                clip: true
-                                readonly property string previewPath: root.activeEntry ? String(root.files?.thumbMap?.[String(root.activeEntry.path)] ?? "") : ""
-
-                                Image {
-                                    anchors.fill: parent
-                                    visible: parent.previewPath.length > 0
-                                    source: parent.previewPath.length > 0 ? ("file://" + parent.previewPath) : ""
-                                    sourceSize.width: 512
-                                    sourceSize.height: 512
-                                    fillMode: Image.PreserveAspectFit
-                                    asynchronous: true
-                                    cache: false
-                                }
-                                AlisFileArt {
-                                    anchors.centerIn: parent
-                                    visible: parent.previewPath.length === 0
-                                    entry: root.activeEntry ?? ({
-                                        is_dir: true,
-                                        is_broken_symlink: false,
-                                        name: root._tabTitleForInspector(),
-                                        path: root.activePath
-                                    })
-                                    artSize: Math.max(44, Math.min(92, Math.round(parent.height * 0.72)))
-                                    kindIcon: root.activeEntry ? root.iconForEntry(root.activeEntry) : "folder"
-                                }
-                            }
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: root.activeEntry ? String(root.activeEntry.name)
-                                    : (root.selectedPaths.length > 1 ? (root.selectedPaths.length + " items selected") : root._tabTitleForInspector())
-                                font.pixelSize: Appearance.font.pixelSize.normal
-                                font.weight: Font.DemiBold
-                                wrapMode: Text.Wrap
-                            }
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: root.activeEntry
-                                    ? (String(root.activeEntry.kind_label) + (root.activeEntry.is_dir ? "" : (" · " + String(root.activeEntry.size_label))))
-                                    : (root.selectedPaths.length > 1
-                                        ? (root.selectedPaths.length + " items selected")
-                                        : ("Folder  •  " + root.entries.length + (root.entries.length === 1 ? " item" : " items")))
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                color: Appearance.colors.colSubtext
-                                elide: Text.ElideRight
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                enabled: root.inspectEntry !== null
-
-                                Repeater {
-                                    model: [
-                                        { label: Translation.tr("Open"), action: "open" },
-                                        { label: Translation.tr("Preview"), action: "preview" }
-                                    ]
-                                    delegate: RippleButton {
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        implicitHeight: 28
-                                        buttonRadius: 14
-                                        colBackground: Appearance.colors.colLayer2
-                                        colBackgroundHover: Appearance.colors.colLayer2Hover
-                                        contentItem: Item {
-                                            anchors.fill: parent
-                                            StyledText {
-                                                anchors.centerIn: parent
-                                                width: parent.width - 8
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                                text: modelData.label
-                                                font.pixelSize: 12
-                                                font.weight: Font.Medium
-                                                color: Appearance.colors.colOnSurface
-                                                elide: Text.ElideRight
-                                            }
-                                        }
-                                        onClicked: {
-                                            if (!root.inspectEntry) return;
-                                            if (modelData.action === "open")
-                                                root.activateItem(root.inspectEntry);
-                                            else if (modelData.action === "preview" && root.files)
-                                                root.files.openQuickLook(root.inspectEntry);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Clean Card Gap & Vertical Drag Handle
-                Item {
-                    id: inspVertDivider
-                    anchors.top: previewHalf.bottom
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    height: 8
-                    z: 15
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 42
-                        height: 3
-                        radius: 2
-                        opacity: (inspVertMouse.containsMouse || inspVertMouse.pressed) ? 1.0 : 0.0
-                        Behavior on opacity { NumberAnimation { duration: 130 } }
-                        color: Appearance.colors.colPrimary
-                    }
-                    MouseArea {
-                        id: inspVertMouse
-                        anchors.fill: parent
-                        anchors.topMargin: -3
-                        anchors.bottomMargin: -3
-                        hoverEnabled: true
-                        cursorShape: Qt.SplitVCursor
-                        property real _startRatio: 0.38
-                        property real _startY: 0
-                        onPressed: mouse => {
-                            _startRatio = root.files?.inspectorPreviewRatio ?? 0.38;
-                            _startY = mapToItem(inspSplitCol, 0, mouse.y).y;
-                        }
-                        onPositionChanged: mouse => {
-                            if (!pressed || !root.files || inspSplitCol.height <= 120)
-                                return;
-                            const curY = mapToItem(inspSplitCol, 0, mouse.y).y;
-                            const avail = Math.max(120, inspSplitCol.height - inspVertDivider.height);
-                            root.files.setInspectorPreviewRatio(_startRatio + (curY - _startY) / avail);
-                        }
-                        onDoubleClicked: {
-                            if (root.files)
-                                root.files.setInspectorPreviewRatio(0.38);
-                        }
-                    }
-                }
-
-                // Bottom Independent Card: Always-Visible Live Properties Pane
-                Rectangle {
-                    id: propsHalf
-                    anchors.top: inspVertDivider.bottom
-                    anchors.bottom: parent.bottom
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    radius: 16
-                    color: Appearance.colors.colLayer1
-                    border.width: 1
-                    border.color: root.focusedRegion === "properties"
-                        ? Qt.alpha(Appearance.colors.colOnSurface, 0.14)
-                        : "transparent"
-                    clip: true
-
-                    TapHandler {
-                        onTapped: root.focusRegion("properties")
-                    }
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 8
-
-                        // Responsive 4-tab bar
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 30
-                            radius: 10
-                            color: Appearance.colors.colLayer0
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 3
-                                spacing: 2
-
-                                Repeater {
-                                    model: [
-                                        { id: "general", full: "General", short: "General", icon: "info" },
-                                        { id: "permissions", full: "Permissions", short: "Perms", icon: "lock" },
-                                        { id: "checksums", full: "Checksums", short: "Hash", icon: "fingerprint" },
-                                        { id: "details", full: "Details", short: "Details", icon: "list_alt" }
-                                    ]
-                                    delegate: Rectangle {
-                                        id: propsTabBtn
-                                        required property var modelData
-                                        readonly property bool isTabActive: root.activePropsTab === propsTabBtn.modelData.id
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        Layout.minimumWidth: 0
-                                        radius: 7
-                                        color: propsTabBtn.isTabActive
-                                            ? Appearance.colors.colLayer2
-                                            : (propsTabMouse.containsMouse ? Qt.alpha(Appearance.colors.colLayer2, 0.5) : "transparent")
-
-                                        MaterialSymbol {
-                                            visible: propsHalf.width < 245
-                                            anchors.centerIn: parent
-                                            text: propsTabBtn.modelData.icon
-                                            iconSize: 15
-                                            color: propsTabBtn.isTabActive ? Appearance.colors.colPrimary : Appearance.colors.colOnSurfaceVariant
-                                        }
-                                        StyledText {
-                                            visible: propsHalf.width >= 245
-                                            anchors.centerIn: parent
-                                            width: parent.width - 4
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: propsHalf.width >= 330 ? Translation.tr(propsTabBtn.modelData.full) : Translation.tr(propsTabBtn.modelData.short)
-                                            font.pixelSize: 11
-                                            font.weight: propsTabBtn.isTabActive ? Font.DemiBold : Font.Normal
-                                            elide: Text.ElideRight
-                                            color: propsTabBtn.isTabActive ? Appearance.colors.colOnSurface : Appearance.colors.colOnSurfaceVariant
-                                        }
-                                        MouseArea {
-                                            id: propsTabMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.activePropsTab = propsTabBtn.modelData.id
-                                        }
-                                        StyledToolTip {
-                                            useParentHover: false
-                                            externalHoverState: propsTabMouse.containsMouse
-                                            externalPressedState: propsTabMouse.pressed
-                                            text: Translation.tr(propsTabBtn.modelData.full)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Flickable {
-                            id: propsScroll
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            contentHeight: propsBodyCol.implicitHeight
-                            clip: true
-
-                            ColumnLayout {
-                                id: propsBodyCol
-                                width: propsScroll.width
-                                spacing: 8
-
-                                // Multi-selection fallback note for Perms / Checksums / Details
-                                StyledText {
-                                    visible: root.selectedPaths.length > 1 && root.activePropsTab !== "general"
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: Appearance.font.pixelSize.smaller
-                                    color: Appearance.colors.colSubtext
-                                    text: Translation.tr("Select a single item to view this tab.")
-                                }
-
-                                // Multi-selection summary in General
-                                ColumnLayout {
-                                    visible: root.selectedPaths.length > 1 && root.activePropsTab === "general"
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    StyledText {
-                                        text: Translation.tr("Selection")
-                                        font.pixelSize: 11
-                                        font.weight: Font.Bold
-                                        color: Appearance.colors.colSubtext
-                                    }
-                                    PropsRow {
-                                        labelText: Translation.tr("Items")
-                                        valueText: String(root.selectedPaths.length)
-                                    }
-                                }
-
-                                // ── GENERAL TAB ────────────────────────────────────
-                                ColumnLayout {
-                                    visible: root.selectedPaths.length <= 1 && root.activePropsTab === "general" && root.inspectEntry !== null
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    PropsRow {
-                                        labelText: Translation.tr("Type")
-                                        valueText: String(root.liveProps?.type_description ?? root.inspectEntry?.kind_label ?? "—")
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.mime_type)
-                                        labelText: Translation.tr("Content")
-                                        valueText: String(root.liveProps?.mime_type ?? "")
-                                    }
-
-                                    // Open with + inline Change... app picker
-                                    RowLayout {
-                                        visible: Boolean(root.liveProps) && !Boolean(root.liveProps?.is_dir) && !Boolean(root.liveProps?.is_broken_symlink)
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        StyledText {
-                                            Layout.preferredWidth: 58
-                                            text: Translation.tr("Open with")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            color: Appearance.colors.colSubtext
-                                            elide: Text.ElideRight
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            text: String(root.liveProps?.default_app_name ?? Translation.tr("Not set"))
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            elide: Text.ElideRight
-                                        }
-                                        RippleButton {
-                                            visible: (root.liveProps?.available_apps ?? []).length > 0
-                                            implicitHeight: 24
-                                            implicitWidth: changeLbl.implicitWidth + 14
-                                            buttonRadius: 12
-                                            toggled: root.openWithPickerOpen
-                                            colBackground: Appearance.colors.colLayer2
-                                            colBackgroundHover: Appearance.colors.colLayer2Hover
-                                            colBackgroundToggled: Appearance.colors.colSecondaryContainer
-                                            colBackgroundToggledHover: Qt.lighter(Appearance.colors.colSecondaryContainer, 1.12)
-                                            contentItem: Item {
-                                                anchors.fill: parent
-                                                StyledText {
-                                                    id: changeLbl
-                                                    anchors.centerIn: parent
-                                                    text: Translation.tr("Change…")
-                                                    font.pixelSize: 11
-                                                    font.weight: root.openWithPickerOpen ? Font.DemiBold : Font.Normal
-                                                    color: root.openWithPickerOpen ? Appearance.colors.colPrimary : Appearance.colors.colOnSurface
-                                                }
-                                            }
-                                            onClicked: root.openWithPickerOpen = !root.openWithPickerOpen
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        visible: root.openWithPickerOpen && (root.liveProps?.available_apps ?? []).length > 0
-                                        Layout.fillWidth: true
-                                        implicitHeight: appPickerCol.implicitHeight + 10
-                                        radius: 10
-                                        color: Appearance.colors.colLayer2
-                                        border.width: 1
-                                        border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.35)
-
-                                        ColumnLayout {
-                                            id: appPickerCol
-                                            anchors.fill: parent
-                                            anchors.margins: 5
-                                            spacing: 2
-                                            Repeater {
-                                                model: root.liveProps?.available_apps ?? []
-                                                delegate: RippleButton {
-                                                    id: appChoiceBtn
-                                                    required property var modelData
-                                                    readonly property bool isDefApp: String(root.liveProps?.default_app_id ?? "") === String(appChoiceBtn.modelData.id ?? "")
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: 26
-                                                    buttonRadius: 7
-                                                    toggled: appChoiceBtn.isDefApp
-                                                    colBackground: "transparent"
-                                                    colBackgroundHover: Appearance.colors.colLayer2Hover
-                                                    colBackgroundToggled: Appearance.colors.colSecondaryContainer
-                                                    colBackgroundToggledHover: Qt.lighter(Appearance.colors.colSecondaryContainer, 1.12)
-                                                    contentItem: StyledText {
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                        anchors.left: parent.left
-                                                        anchors.leftMargin: 8
-                                                        width: parent.width - 14
-                                                        elide: Text.ElideRight
-                                                        text: (appChoiceBtn.isDefApp ? "✓ " : "") + String(appChoiceBtn.modelData.name ?? "")
-                                                        font.pixelSize: 11
-                                                        font.weight: appChoiceBtn.isDefApp ? Font.DemiBold : Font.Normal
-                                                        color: appChoiceBtn.isDefApp ? Appearance.colors.colPrimary : Appearance.colors.colOnSurface
-                                                    }
-                                                    onClicked: {
-                                                        root.openWithPickerOpen = false;
-                                                        if (root.files && root.liveProps) {
-                                                            root.files.setDefaultApp(
-                                                                String(root.liveProps.mime_type ?? ""),
-                                                                String(appChoiceBtn.modelData.id ?? ""),
-                                                                String(appChoiceBtn.modelData.name ?? "")
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    PropsRow {
-                                        labelText: Translation.tr("Location")
-                                        valueText: String(root.liveProps?.location ?? root.activePath)
-                                        copyable: true
-                                        copyValue: root.inspectPath
-                                        filesRef: root.files
-                                    }
-                                    PropsRow {
-                                        labelText: Translation.tr("Size")
-                                        valueText: {
-                                            if (Boolean(root.inspectEntry?.is_dir)) {
-                                                if (root.files?.propsDirLoading)
-                                                    return Translation.tr("Calculating…");
-                                                const tot = root.files?.propsDirTotals;
-                                                if (tot)
-                                                    return String(tot.size_label ?? "—") + " (" + String(tot.item_count ?? 0) + " items)";
-                                                return Translation.tr("Calculating…");
-                                            }
-                                            const sLabel = String(root.liveProps?.size_label ?? root.inspectEntry?.size_label ?? "—");
-                                            const sBytes = Number(root.liveProps?.size ?? root.inspectEntry?.size ?? 0);
-                                            return sLabel + " (" + sBytes + " B)";
-                                        }
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps)
-                                        labelText: Translation.tr("On disk")
-                                        valueText: {
-                                            if (Boolean(root.inspectEntry?.is_dir)) {
-                                                if (root.files?.propsDirLoading)
-                                                    return Translation.tr("Calculating…");
-                                                const tot = root.files?.propsDirTotals;
-                                                if (tot)
-                                                    return String(tot.size_on_disk_label ?? "—") + " (" + String(tot.size_on_disk ?? 0) + " B)";
-                                                return "—";
-                                            }
-                                            return String(root.liveProps?.size_on_disk_label ?? "—") + " (" + String(root.liveProps?.size_on_disk ?? 0) + " B)";
-                                        }
-                                    }
-
-                                    StyledText {
-                                        Layout.topMargin: 4
-                                        text: Translation.tr("Dates")
-                                        font.pixelSize: 11
-                                        font.weight: Font.Bold
-                                        color: Appearance.colors.colSubtext
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.created_label)
-                                        labelText: Translation.tr("Created")
-                                        valueText: String(root.liveProps?.created_label ?? "—")
-                                    }
-                                    PropsRow {
-                                        labelText: Translation.tr("Modified")
-                                        valueText: String(root.liveProps?.modified_label ?? root.inspectEntry?.modified_label ?? "—")
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.accessed_label)
-                                        labelText: Translation.tr("Accessed")
-                                        valueText: String(root.liveProps?.accessed_label ?? "—")
-                                    }
-                                }
-
-                                // ── PERMISSIONS TAB ────────────────────────────────
-                                ColumnLayout {
-                                    visible: root.selectedPaths.length <= 1 && root.activePropsTab === "permissions" && root.inspectEntry !== null
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: permSummaryCol.implicitHeight + 14
-                                        radius: 10
-                                        color: Appearance.colors.colLayer2
-                                        ColumnLayout {
-                                            id: permSummaryCol
-                                            anchors.fill: parent
-                                            anchors.margins: 7
-                                            spacing: 4
-                                            PropsRow {
-                                                labelText: Translation.tr("Owner")
-                                                valueText: root.liveProps ? (String(root.liveProps.owner ?? "—") + ":" + String(root.liveProps.group ?? "—")) : "—"
-                                            }
-                                            PropsRow {
-                                                labelText: Translation.tr("Mode")
-                                                valueText: String(root.liveProps?.permissions_label ?? root.inspectEntry?.permissions ?? "—")
-                                            }
-                                        }
-                                    }
-
-                                    Repeater {
-                                        model: [
-                                            { name: "Owner", r: 256, w: 128, x: 64 },
-                                            { name: "Group", r: 32, w: 16, x: 8 },
-                                            { name: "Others", r: 4, w: 2, x: 1 }
-                                        ]
-                                        delegate: RowLayout {
-                                            id: permRoleRow
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            spacing: 4
-                                            StyledText {
-                                                Layout.preferredWidth: 46
-                                                text: Translation.tr(permRoleRow.modelData.name)
-                                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                                color: Appearance.colors.colSubtext
-                                                elide: Text.ElideRight
-                                            }
-                                            Repeater {
-                                                model: [
-                                                    { ch: "R", bit: permRoleRow.modelData.r, tip: "Read" },
-                                                    { ch: "W", bit: permRoleRow.modelData.w, tip: "Write" },
-                                                    { ch: "X", bit: permRoleRow.modelData.x, tip: "Execute" }
-                                                ]
-                                                delegate: RippleButton {
-                                                    id: permBitBtn
-                                                    required property var modelData
-                                                    readonly property int bitMask: Number(permBitBtn.modelData.bit)
-                                                    readonly property int curMode: Number(root.liveProps?.mode ?? 0) & 511
-                                                    readonly property bool bitOn: (curMode & bitMask) !== 0
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    implicitHeight: 26
-                                                    buttonRadius: 7
-                                                    enabled: Boolean(root.liveProps?.can_chmod)
-                                                    toggled: permBitBtn.bitOn
-                                                    colBackground: Appearance.colors.colLayer2
-                                                    colBackgroundHover: Appearance.colors.colLayer2Hover
-                                                    colBackgroundToggled: Appearance.colors.colSecondaryContainer
-                                                    colBackgroundToggledHover: Qt.lighter(Appearance.colors.colSecondaryContainer, 1.15)
-                                                    contentItem: Item {
-                                                        anchors.fill: parent
-                                                        StyledText {
-                                                            anchors.centerIn: parent
-                                                            horizontalAlignment: Text.AlignHCenter
-                                                            verticalAlignment: Text.AlignVCenter
-                                                            text: String(permBitBtn.modelData.ch)
-                                                            font.pixelSize: 11
-                                                            font.weight: Font.DemiBold
-                                                            color: permBitBtn.bitOn ? Appearance.colors.colPrimary : Appearance.colors.colOnSurfaceVariant
-                                                        }
-                                                    }
-                                                    StyledToolTip { text: Translation.tr(permBitBtn.modelData.tip) }
-                                                    onClicked: {
-                                                        if (!root.files || !root.liveProps) return;
-                                                        const nextMode = permBitBtn.bitOn
-                                                            ? (permBitBtn.curMode & ~permBitBtn.bitMask)
-                                                            : (permBitBtn.curMode | permBitBtn.bitMask);
-                                                        root.files.setItemPermissions(String(root.liveProps.path), nextMode);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    RippleButton {
-                                        id: execToggleBtn
-                                        visible: Boolean(root.liveProps) && !Boolean(root.liveProps?.is_dir)
-                                        Layout.fillWidth: true
-                                        implicitHeight: 30
-                                        buttonRadius: 8
-                                        enabled: Boolean(root.liveProps?.can_chmod)
-                                        toggled: Boolean(root.liveProps?.is_executable)
-                                        colBackground: Appearance.colors.colLayer2
-                                        colBackgroundHover: Appearance.colors.colLayer2Hover
-                                        colBackgroundToggled: Appearance.colors.colSecondaryContainer
-                                        colBackgroundToggledHover: Qt.lighter(Appearance.colors.colSecondaryContainer, 1.15)
-                                        contentItem: Item {
-                                            anchors.fill: parent
-                                            Row {
-                                                anchors.centerIn: parent
-                                                spacing: 6
-                                                MaterialSymbol {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: "terminal"
-                                                    iconSize: 15
-                                                    color: execToggleBtn.toggled ? Appearance.colors.colPrimary : Appearance.colors.colOnSurface
-                                                }
-                                                StyledText {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: Translation.tr("Executable")
-                                                    font.pixelSize: 12
-                                                    font.weight: Font.Medium
-                                                    color: execToggleBtn.toggled ? Appearance.colors.colPrimary : Appearance.colors.colOnSurface
-                                                }
-                                            }
-                                        }
-                                        onClicked: {
-                                            if (!root.files || !root.liveProps) return;
-                                            const cur = Number(root.liveProps.mode ?? 0) & 511;
-                                            const next = Boolean(root.liveProps.is_executable) ? (cur & ~73) : (cur | 73);
-                                            root.files.setItemPermissions(String(root.liveProps.path), next);
-                                        }
-                                    }
-
-                                    StyledText {
-                                        visible: Boolean(root.liveProps) && !Boolean(root.liveProps?.can_chmod)
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        font.pixelSize: 11
-                                        color: Appearance.colors.colSubtext
-                                        text: Boolean(root.liveProps?.is_symlink)
-                                            ? Translation.tr("Permissions are managed on the link target.")
-                                            : Translation.tr("Only the file owner can modify permissions.")
-                                    }
-                                }
-
-                                // ── CHECKSUMS TAB ──────────────────────────────────
-                                ColumnLayout {
-                                    visible: root.selectedPaths.length <= 1 && root.activePropsTab === "checksums" && root.inspectEntry !== null
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    StyledText {
-                                        visible: Boolean(root.inspectEntry?.is_dir) || Boolean(root.inspectEntry?.is_broken_symlink)
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        color: Appearance.colors.colSubtext
-                                        text: Translation.tr("Checksums are available for regular files.")
-                                    }
-
-                                    Repeater {
-                                        model: (!Boolean(root.inspectEntry?.is_dir) && !Boolean(root.inspectEntry?.is_broken_symlink)) ? [
-                                            { label: "MD5", algo: "md5" },
-                                            { label: "SHA-1", algo: "sha1" },
-                                            { label: "SHA-256", algo: "sha256" },
-                                            { label: "SHA-512", algo: "sha512" }
-                                        ] : []
-                                        delegate: Rectangle {
-                                            id: sumCard
-                                            required property var modelData
-                                            readonly property string digest: String(root.files?.propsChecksums?.[sumCard.modelData.algo] ?? "")
-                                            readonly property bool busy: Boolean(root.files?.propsChecksumBusy?.[sumCard.modelData.algo])
-                                            Layout.fillWidth: true
-                                            implicitHeight: sumCol.implicitHeight + 12
-                                            radius: 10
-                                            color: Appearance.colors.colLayer2
-
-                                            ColumnLayout {
-                                                id: sumCol
-                                                anchors.fill: parent
-                                                anchors.margins: 6
-                                                spacing: 4
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 4
-                                                    StyledText {
-                                                        Layout.fillWidth: true
-                                                        text: sumCard.modelData.label
-                                                        font.pixelSize: 11
-                                                        font.weight: Font.DemiBold
-                                                    }
-                                                    HeadToolButton {
-                                                        visible: sumCard.digest.length > 0
-                                                        implicitWidth: 22
-                                                        implicitHeight: 22
-                                                        buttonRadius: 6
-                                                        iconName: "content_copy"
-                                                        btnIconSize: 13
-                                                        onClicked: {
-                                                            Quickshell.clipboardText = sumCard.digest;
-                                                            if (root.files) root.files.showToast("Copied " + sumCard.modelData.label + " checksum", false);
-                                                        }
-                                                    }
-                                                    RippleButton {
-                                                        implicitHeight: 24
-                                                        implicitWidth: calcTxt.implicitWidth + 14
-                                                        buttonRadius: 12
-                                                        enabled: !sumCard.busy
-                                                        colBackground: Appearance.colors.colLayer1
-                                                        colBackgroundHover: Appearance.colors.colLayer1Hover
-                                                        contentItem: Item {
-                                                            anchors.fill: parent
-                                                            StyledText {
-                                                                id: calcTxt
-                                                                anchors.centerIn: parent
-                                                                text: sumCard.busy ? "…" : (sumCard.digest.length > 0 ? Translation.tr("Re-calc") : Translation.tr("Calculate"))
-                                                                font.pixelSize: 11
-                                                                color: Appearance.colors.colOnSurface
-                                                            }
-                                                        }
-                                                        onClicked: if (root.files && root.inspectPath.length > 0) root.files.computeChecksum(root.inspectPath, sumCard.modelData.algo)
-                                                    }
-                                                }
-
-                                                StyledText {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    wrapMode: Text.WrapAnywhere
-                                                    font.family: Appearance.font.family.monospace
-                                                    font.pixelSize: 10
-                                                    color: sumCard.digest.length > 0 ? Appearance.colors.colOnSurface : Appearance.colors.colSubtext
-                                                    text: sumCard.busy ? Translation.tr("Calculating…") : (sumCard.digest.length > 0 ? sumCard.digest : Translation.tr("Not calculated"))
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        visible: !Boolean(root.inspectEntry?.is_dir) && !Boolean(root.inspectEntry?.is_broken_symlink)
-                                        Layout.fillWidth: true
-                                        height: 30
-                                        radius: 8
-                                        color: Appearance.colors.colLayer0
-                                        border.width: 1
-                                        border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.35)
-                                        TextField {
-                                            id: verifyHashField
-                                            objectName: "alisFilesVerifyHashInput"
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 8
-                                            anchors.rightMargin: 8
-                                            background: null
-                                            placeholderText: Translation.tr("Verify hash…")
-                                            color: Appearance.colors.colOnSurface
-                                            font.pixelSize: 11
-                                            text: root.verifyHashInput
-                                            Keys.onEscapePressed: event => {
-                                                if (root.handleEscape())
-                                                    event.accepted = true;
-                                            }
-                                            onTextChanged: root.verifyHashInput = text
-                                        }
-                                    }
-
-                                    StyledText {
-                                        id: verifyResultText
-                                        readonly property string needle: root.verifyHashInput.trim().toLowerCase()
-                                        readonly property string matchedAlgo: {
-                                            if (verifyResultText.needle.length === 0 || !root.files) return "";
-                                            const map = root.files.propsChecksums ?? ({});
-                                            for (const k in map) {
-                                                if (String(map[k]).toLowerCase() === verifyResultText.needle)
-                                                    return k.toUpperCase();
-                                            }
-                                            return "";
-                                        }
-                                        readonly property bool hasAnySum: {
-                                            const map = root.files?.propsChecksums ?? ({});
-                                            return Object.keys(map).length > 0;
-                                        }
-                                        visible: verifyResultText.needle.length > 0 && !Boolean(root.inspectEntry?.is_dir)
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        font.pixelSize: 11
-                                        font.weight: Font.DemiBold
-                                        color: verifyResultText.matchedAlgo.length > 0 ? Appearance.colors.colPrimary : (verifyResultText.hasAnySum ? Appearance.colors.colError : Appearance.colors.colSubtext)
-                                        text: verifyResultText.matchedAlgo.length > 0
-                                            ? Translation.tr("Matches %1").arg(verifyResultText.matchedAlgo)
-                                            : (verifyResultText.hasAnySum ? Translation.tr("No computed hash matches") : Translation.tr("Calculate a checksum first"))
-                                    }
-                                }
-
-                                // ── DETAILS TAB ────────────────────────────────────
-                                ColumnLayout {
-                                    visible: root.selectedPaths.length <= 1 && root.activePropsTab === "details" && root.inspectEntry !== null
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    PropsRow {
-                                        labelText: Translation.tr("MIME")
-                                        valueText: String(root.liveProps?.mime_type ?? root.inspectEntry?.kind_label ?? "—")
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.image_dimensions)
-                                        labelText: Translation.tr("Dims")
-                                        valueText: String(root.liveProps?.image_dimensions ?? "")
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.trash_original_path)
-                                        labelText: Translation.tr("From")
-                                        valueText: String(root.liveProps?.trash_original_path ?? "")
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps?.symlink_target)
-                                        labelText: Translation.tr("Target")
-                                        valueText: String(root.liveProps?.symlink_target ?? "")
-                                    }
-                                    PropsRow {
-                                        id: gitDetailRow
-                                        readonly property var gb: root.inspectEntry ? (root.files?.activeGitBadges?.[String(root.inspectEntry.path)] ?? null) : null
-                                        visible: gitDetailRow.gb !== null || Boolean(root.liveProps?.git_status)
-                                        labelText: Translation.tr("Git")
-                                        valueText: String(root.liveProps?.git_status ?? gitDetailRow.gb?.desc ?? "")
-                                    }
-                                    PropsRow {
-                                        visible: root.liveProps?.direct_children !== null && root.liveProps?.direct_children !== undefined
-                                        labelText: Translation.tr("Direct")
-                                        valueText: String(root.liveProps?.direct_children ?? 0) + " items"
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps)
-                                        labelText: Translation.tr("Inode")
-                                        valueText: String(root.liveProps?.inode ?? 0) + " (" + String(root.liveProps?.hard_links ?? 1) + " links)"
-                                    }
-                                    PropsRow {
-                                        visible: Boolean(root.liveProps)
-                                        labelText: Translation.tr("Device")
-                                        valueText: String(root.liveProps?.device_id ?? 0)
-                                    }
-                                    PropsRow {
-                                        labelText: Translation.tr("Path")
-                                        valueText: root.inspectPath
-                                        copyable: true
-                                        copyValue: root.inspectPath
-                                        filesRef: root.files
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            onActiveChanged: _syncSource()
+            Component.onCompleted: _syncSource()
+            onLoaded: propsLoadTimer.restart()
         }
     }
 
@@ -3778,440 +3998,458 @@ FocusScope {
         return parts.length > 0 ? parts[parts.length - 1] : "/";
     }
 
-    // ── Sort Menu Popover ───────────────────────────────────────────────────
-    Rectangle {
-        visible: root.sortMenuOpen
+    // ── Externalized Popover Menus (Sort / Context / Drive) ────────────────
+    Loader {
+        id: contextMenusLoader
+        anchors.fill: parent
         z: 50
-        x: Math.max(8, root.width - 240 - (root.files?.inspectorOpen ? (inspectorPanel.width + 8) : 0))
-        y: 52
-        width: 204
-        height: sortCol.implicitHeight + 12
-        radius: 14
-        color: Appearance.colors.colLayer2
-        border.width: 1
-        border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.4)
-
-        ColumnLayout {
-            id: sortCol
-            anchors.fill: parent
-            anchors.margins: 6
-            spacing: 2
-            Repeater {
-                model: [
-                    { label: "Name", field: "name" },
-                    { label: "Modified", field: "modified" },
-                    { label: "Size", field: "size" },
-                    { label: "Kind", field: "kind" }
-                ]
-                delegate: MenuActionRow {
-                    required property var modelData
-                    labelText: ((root.files?.sortField ?? "name") === modelData.field ? "✓  " : "    ") + Translation.tr(modelData.label)
-                    onClicked: {
-                        root.sortMenuOpen = false;
-                        if (root.files) root.files.setSort(modelData.field);
-                    }
-                }
-            }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.25) }
-            MenuActionRow {
-                labelText: ((root.files?.dirsFirst ?? true) ? "✓  " : "    ") + Translation.tr("Folders first")
-                onClicked: { root.sortMenuOpen = false; if (root.files) root.files.toggleDirsFirst(); }
-            }
+        active: root.sortMenuOpen || root.contextMenuOpen || (root.driveMenuOpen && root.driveMenuTarget !== null)
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesContextMenus.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+        onLoaded: {
+            if (item)
+                item.inspectorWidth = Qt.binding(() => inspectorPanel.visible ? inspectorPanel.width : 0);
         }
     }
 
-    // ── Context Menu Popup (Standard + Archive + 4 Alis Actions) ────────────
+    // ── Externalized Prompt / Confirmation Modal ───────────────────────────
+    // Kept warm via Loader so `alisFilesPromptInput` is ready for instant 'a'/F2/Delete
+    // focus handoff and test-qml.py's a -> Esc recovery check.
+    Loader {
+        id: promptModalLoader
+        anchors.fill: parent
+        z: 60
+        active: true
+        visible: root.promptMode.length > 0
+        asynchronous: false
+        Component.onCompleted: setSource(Qt.resolvedUrl("components/AlisFilesPromptModal.qml"), { hostRoot: root })
+    }
+
+    // ── Externalized Quick Look Overlay (imports QtMultimedia lazily) ──────
+    Loader {
+        id: quickLookLoader
+        anchors.fill: parent
+        z: 70
+        active: root.files?.quickLookEntry !== null && root.files?.quickLookEntry !== undefined
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesQuickLook.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
+
+
+    // ── Floating Companion Quick-Drop Dock (visible while dragging files when Companion aside isn't active) ──
     Rectangle {
-        visible: root.contextMenuOpen
-        z: 50
-        x: root.contextMenuX
-        y: root.contextMenuY
-        width: 232
-        height: Math.min(root.height - 24, ctxCol.implicitHeight + 12)
-        radius: 14
-        color: Appearance.colors.colLayer2
+        id: companionDropDock
+        objectName: "alisFilesCompanionDropDock"
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 24
+        anchors.bottomMargin: 56
+        z: 85
+        visible: root.fileDragActive
+            && Boolean(AlisCompanion?.available)
+            && (!Boolean(root.files?.inspectorOpen) || root.activePropsTab !== "companion")
+        width: dockRow.implicitWidth + 16
+        height: dockRow.implicitHeight + 16
+        radius: 16
+        color: Qt.alpha(Appearance.colors.colLayer1, 0.96)
         border.width: 1
         border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.45)
 
-        Flickable {
-            anchors.fill: parent
-            anchors.margins: 6
-            contentHeight: ctxCol.implicitHeight
-            clip: true
-
-            ColumnLayout {
-                id: ctxCol
-                width: parent.width
-                spacing: 2
-
-                // Background actions
-                MenuActionRow {
-                    visible: !root.contextEntry && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("New Folder")
-                    onClicked: root.beginPrompt("mkdir", "", "New Folder")
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("New File")
-                    onClicked: root.beginPrompt("mkfile", "", "untitled.txt")
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry && !(root.files?.activeIsTrash ?? false) && (root.files?.clipboardPaths ?? []).length > 0
-                    labelText: Translation.tr("Paste Here")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.paste(); }
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Open Terminal Here")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("terminal", [root.activePath]); }
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Add Folder to Bookmarks")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.addBookmark(root.activePath); }
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry
-                    labelText: Translation.tr("Properties (Alt+Enter)")
-                    onClicked: root.openPropertiesForSelection()
-                }
-                MenuActionRow {
-                    visible: !root.contextEntry && (root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Empty Trash")
-                    textColor: Appearance.colors.colError
-                    onClicked: root.beginPrompt("confirmEmptyTrash", "", "")
-                }
-
-                // Item actions
-                MenuActionRow {
-                    visible: root.contextEntry !== null
-                    labelText: (root.contextEntry?.is_dir ?? false) ? Translation.tr("Open") : Translation.tr("Open with Default App")
-                    onClicked: { root.contextMenuOpen = false; root.activateItem(root.contextEntry); }
-                }
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.is_dir)
-                    labelText: Translation.tr("Open in New Tab")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.newTab(String(root.contextEntry.path)); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !Boolean(root.contextEntry?.is_dir)
-                    labelText: Translation.tr("Quick Look (Alt+Space)")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.openQuickLook(root.contextEntry); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null
-                    labelText: Translation.tr("Properties (Alt+Enter)")
-                    onClicked: root.openPropertiesForSelection()
-                }
-
-                // Exclusive Alis Actions
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.supports_wallpaper)
-                    labelText: Translation.tr("Set as Alis Wallpaper")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("wallpaper", [String(root.contextEntry.path)]); }
-                }
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.supports_local_music)
-                    labelText: Translation.tr("Play in Alis Local Music")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("local_music", root.selectedPaths); }
-                }
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.is_dir)
-                    labelText: Translation.tr("Open Terminal Here")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("terminal", [String(root.contextEntry.path)]); }
-                }
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.supports_nexus)
-                    labelText: Translation.tr("Open / Send to Nexus")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("nexus", [String(root.contextEntry.path)]); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !Boolean(root.contextEntry?.is_dir)
-                    labelText: Translation.tr("Send to Alis Companion")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.runAlisAction("companion", root.selectedPaths); }
-                }
-
-                // File ops
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Cut")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.cutPaths(root.selectedPaths); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Copy")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.copyPaths(root.selectedPaths); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Rename (F2)")
-                    onClicked: root.beginPrompt("rename", String(root.contextEntry.path), String(root.contextEntry.name))
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Compress…")
-                    onClicked: root.beginPrompt("compress", "", String(root.contextEntry.name || "archive"))
-                }
-                MenuActionRow {
-                    visible: Boolean(root.contextEntry?.is_extractable) && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Extract Here")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.extractArchive(String(root.contextEntry.path), true); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && !(root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Move to Trash")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.trashPaths(root.selectedPaths); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null && (root.files?.activeIsTrash ?? false)
-                    labelText: Translation.tr("Restore from Trash")
-                    onClicked: { root.contextMenuOpen = false; if (root.files) root.files.restorePaths(root.selectedPaths); }
-                }
-                MenuActionRow {
-                    visible: root.contextEntry !== null
-                    labelText: Translation.tr("Delete Permanently")
-                    textColor: Appearance.colors.colError
-                    onClicked: {
-                        if (root.files?.confirmPermanentDelete ?? true)
-                            root.beginPrompt("confirmDelete", "", "");
-                        else {
-                            root.contextMenuOpen = false;
-                            if (root.files) root.files.deletePaths(root.selectedPaths);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ── Inline Prompt / Confirmation Sheet ─────────────────────────────────
-    Item {
-        visible: root.promptMode.length > 0
-        anchors.fill: parent
-        z: 60
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                root.promptMode = "";
-                root.focusPrimarySurface();
-            }
-        }
-
-        Rectangle {
-            anchors.fill: promptCard
-            anchors.margins: -3
-            anchors.topMargin: -1
-            anchors.bottomMargin: -6
-            radius: 19
-            color: Qt.alpha("#000000", 0.22)
-        }
-
-        Rectangle {
-            id: promptCard
+        RowLayout {
+            id: dockRow
             anchors.centerIn: parent
-            width: Math.min(420, parent.width - 40)
-            height: promptCol.implicitHeight + 32
-            radius: 16
-            color: Appearance.colors.colLayer2
-            border.width: 1
-            border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.65)
+            spacing: 8
 
-            MouseArea { anchors.fill: parent }
-
-            ColumnLayout {
-                id: promptCol
-                anchors.fill: parent
-                anchors.margins: 16
-                spacing: 12
-
-                StyledText {
-                    font.pixelSize: Appearance.font.pixelSize.normal
-                    font.weight: Font.DemiBold
-                    text: {
-                        if (root.promptMode === "mkdir") return Translation.tr("New Folder");
-                        if (root.promptMode === "mkfile") return Translation.tr("New File");
-                        if (root.promptMode === "create") return Translation.tr("Create (end with / for folder)");
-                        if (root.promptMode === "rename") return Translation.tr("Rename");
-                        if (root.promptMode === "compress") return Translation.tr("Compress");
-                        if (root.promptMode === "confirmEmptyTrash") return Translation.tr("Empty Trash");
-                        return Translation.tr("Delete Permanently");
-                    }
-                }
-
-                StyledText {
-                    visible: root.promptMode === "confirmDelete" || root.promptMode === "confirmEmptyTrash"
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: root.promptMode === "confirmEmptyTrash"
-                        ? Translation.tr("Permanently delete every item in the Trash?")
-                        : Translation.tr("Permanently delete %1 selected item(s)? This cannot be undone.").arg(root.actionPaths().length)
-                }
-
-                Rectangle {
-                    visible: root.promptMode !== "confirmDelete" && root.promptMode !== "confirmEmptyTrash"
-                    Layout.fillWidth: true
-                    height: 36
-                    radius: 10
-                    color: Appearance.colors.colLayer0
-                    border.width: 1
-                    border.color: Appearance.colors.colPrimary
-                    TextField {
-                        id: promptField
-                        objectName: "alisFilesPromptInput"
-                        anchors.fill: parent
-                        anchors.leftMargin: 8; anchors.rightMargin: 8
-                        background: null
-                        color: Appearance.colors.colOnSurface
-                        placeholderText: root.promptMode === "create" ? Translation.tr("notes.txt or folder/") : ""
-                        placeholderTextColor: Appearance.colors.colSubtext
-                        text: root.promptInputText
-                        Keys.onEscapePressed: event => {
-                            if (root.handleEscape())
-                                event.accepted = true;
-                        }
-                        onTextChanged: root.promptInputText = text
-                        onAccepted: root.submitPrompt()
-                    }
-                }
+            Rectangle {
+                id: dropToChatZone
+                objectName: "alisFilesDropToChatZone"
+                implicitWidth: 158
+                implicitHeight: 54
+                radius: 12
+                color: chatZoneDropArea.containsDrag
+                    ? Qt.alpha(Appearance.colors.colPrimaryContainer, 0.92)
+                    : Appearance.colors.colLayer2
+                border.width: chatZoneDropArea.containsDrag ? 2 : 1
+                border.color: chatZoneDropArea.containsDrag
+                    ? Appearance.colors.colPrimary
+                    : Qt.alpha(Appearance.colors.colOutlineVariant, 0.35)
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    Item { Layout.fillWidth: true }
-                    DialogButton {
-                        buttonText: Translation.tr("Cancel")
-                        onClicked: { root.promptMode = ""; root.focusPrimarySurface(); }
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    MaterialSymbol {
+                        text: "auto_awesome"
+                        iconSize: 18
+                        color: Appearance.colors.colPrimary
                     }
-                    DialogButton {
-                        buttonText: (root.promptMode === "confirmDelete" || root.promptMode === "confirmEmptyTrash")
-                            ? Translation.tr("Delete") : Translation.tr("Confirm")
-                        onClicked: root.submitPrompt()
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        StyledText {
+                            text: Translation.tr("Companion Chat")
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: Appearance.colors.colOnSurface
+                            elide: Text.ElideRight
+                        }
+                        StyledText {
+                            text: Translation.tr("Attach to conversation")
+                            font.pixelSize: 10
+                            color: Appearance.colors.colSubtext
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                DropArea {
+                    id: chatZoneDropArea
+                    anchors.fill: parent
+                    onEntered: drag => {
+                        drag.accepted = false;
+                        if (root._extractDropPaths(drag).length > 0 && (drag.supportedActions & Qt.CopyAction) !== 0) {
+                            drag.accept(Qt.CopyAction);
+                            root.fileDragHoverTarget = "chat";
+                        }
+                    }
+                    onPositionChanged: drag => {
+                        drag.accepted = false;
+                        if (root._extractDropPaths(drag).length > 0 && (drag.supportedActions & Qt.CopyAction) !== 0)
+                            drag.accept(Qt.CopyAction);
+                    }
+                    onExited: {
+                        if (root.fileDragHoverTarget === "chat")
+                            root.fileDragHoverTarget = "";
+                    }
+                    onDropped: drop => {
+                        drop.accepted = false;
+                        root.fileDragHoverTarget = "";
+                        const ps = root._extractDropPaths(drop);
+                        if (ps.length > 0 && root.files) {
+                            root.files.attachFilesToCompanionChat(ps, false);
+                            root.openCompanionAside(false, false);
+                            drop.accept(Qt.CopyAction);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: dropToPocketZone
+                objectName: "alisFilesDropToPocketZone"
+                readonly property bool hasRegularFiles: root.fileDragFilePaths.length > 0
+                implicitWidth: 162
+                implicitHeight: 54
+                radius: 12
+                opacity: hasRegularFiles ? 1.0 : 0.62
+                color: pocketZoneDropArea.containsDrag
+                    ? Qt.alpha(Appearance.colors.colSecondaryContainer, 0.92)
+                    : Appearance.colors.colLayer2
+                border.width: pocketZoneDropArea.containsDrag ? 2 : 1
+                border.color: pocketZoneDropArea.containsDrag
+                    ? Appearance.colors.colSecondary
+                    : Qt.alpha(Appearance.colors.colOutlineVariant, 0.35)
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    MaterialSymbol {
+                        text: "inventory_2"
+                        iconSize: 18
+                        color: dropToPocketZone.hasRegularFiles ? Appearance.colors.colSecondary : Appearance.colors.colSubtext
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        StyledText {
+                            text: Translation.tr("Companion Pocket")
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: Appearance.colors.colOnSurface
+                            elide: Text.ElideRight
+                        }
+                        StyledText {
+                            text: dropToPocketZone.hasRegularFiles
+                                ? Translation.tr("Save file reference")
+                                : Translation.tr("Regular files only")
+                            font.pixelSize: 10
+                            color: Appearance.colors.colSubtext
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                DropArea {
+                    id: pocketZoneDropArea
+                    anchors.fill: parent
+                    enabled: dropToPocketZone.hasRegularFiles
+                    onEntered: drag => {
+                        drag.accepted = false;
+                        if (root._extractDropFilePaths(drag).length > 0 && (drag.supportedActions & Qt.CopyAction) !== 0) {
+                            drag.accept(Qt.CopyAction);
+                            root.fileDragHoverTarget = "pocket";
+                        }
+                    }
+                    onPositionChanged: drag => {
+                        drag.accepted = false;
+                        if (root._extractDropFilePaths(drag).length > 0 && (drag.supportedActions & Qt.CopyAction) !== 0)
+                            drag.accept(Qt.CopyAction);
+                    }
+                    onExited: {
+                        if (root.fileDragHoverTarget === "pocket")
+                            root.fileDragHoverTarget = "";
+                    }
+                    onDropped: drop => {
+                        drop.accepted = false;
+                        root.fileDragHoverTarget = "";
+                        const filePs = root._extractDropFilePaths(drop);
+                        if (filePs.length > 0 && root.files) {
+                            root.files.sendFilesToCompanionPocket(filePs, false);
+                            root.openCompanionAside(false, true);
+                            drop.accept(Qt.CopyAction);
+                        }
                     }
                 }
             }
         }
     }
 
-    // ── Instant Quick Look Dark #0b0b0d Cinema Overlay (Space) ───────────────
-    Rectangle {
-        visible: root.files?.quickLookEntry !== null
+    // ── Externalized Tool Modals (lazy-loaded on demand, sync on open) ─────
+    Loader {
+        id: conflictModalLoader
+        objectName: "alisFilesConflictModalLoader"
         anchors.fill: parent
-        z: 70
-        radius: 18
-        color: "#f20b0b0d"
+        z: 75
+        active: Boolean(root.files?.conflictRequest)
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesConflictModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
 
-        MouseArea { anchors.fill: parent }
+    Loader {
+        id: paletteModalLoader
+        objectName: "alisFilesCommandPaletteLoader"
+        anchors.fill: parent
+        z: 72
+        active: root.paletteOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesCommandPalette.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
 
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 12
+    Loader {
+        id: bulkRenameModalLoader
+        objectName: "alisFilesBulkRenameModalLoader"
+        anchors.fill: parent
+        z: 72
+        active: root.bulkRenameOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesBulkRenameModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    StyledText {
-                        text: String(root.files?.quickLookEntry?.name ?? "")
-                        font.pixelSize: Appearance.font.pixelSize.normal
-                        font.weight: Font.DemiBold
-                        color: "#f4f5f7"
-                        elide: Text.ElideMiddle
-                    }
-                    StyledText {
-                        text: String(root.files?.quickLookEntry?.kind_label ?? "") + "  •  " + String(root.files?.quickLookEntry?.size_label ?? "")
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: "#b8bac2"
-                    }
-                }
-                DialogButton {
-                    buttonText: Translation.tr("Open")
-                    onClicked: {
-                        const p = String(root.files?.quickLookEntry?.path ?? "");
-                        if (root.files) {
-                            root.files.closeQuickLook();
-                            root.files.openExternal(p);
-                        }
-                    }
-                }
-                RippleButton {
-                    implicitWidth: 32; implicitHeight: 32; buttonRadius: 16
-                    colBackground: Qt.alpha("#ffffff", 0.08)
-                    colBackgroundHover: Qt.alpha("#ffffff", 0.16)
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 18; color: "#f4f5f7" }
-                    onClicked: if (root.files) root.files.closeQuickLook()
+    Loader {
+        id: diskUsageModalLoader
+        objectName: "alisFilesDiskUsageModalLoader"
+        anchors.fill: parent
+        z: 72
+        active: root.diskUsageOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesDiskUsageModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
+
+    Loader {
+        id: dupFinderModalLoader
+        objectName: "alisFilesDuplicateFinderModalLoader"
+        anchors.fill: parent
+        z: 72
+        active: root.dupFinderOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesDuplicateFinderModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
+
+    Loader {
+        id: ocrResultModalLoader
+        objectName: "alisFilesOcrModalLoader"
+        anchors.fill: parent
+        z: 72
+        active: Boolean(root.files?.ocrResultOpen)
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesOcrModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
+
+    Loader {
+        id: openWithModalLoader
+        objectName: "alisFilesOpenWithModalLoader"
+        anchors.fill: parent
+        z: 72
+        active: root.openWithModalOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/AlisFilesOpenWithModal.qml"), { hostRoot: root });
+            else if (!active)
+                source = "";
+        }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
+    }
+
+
+    // ── Hidden QML Drag.Internal carrier + floating drag ghost ──
+    Item {
+        id: fileDragProxy
+        objectName: "alisFilesDragProxy"
+        x: root.fileDragX
+        y: root.fileDragY
+        width: 2
+        height: 2
+        property var dragPaths: root.fileDragPaths
+        property var dragUrls: root.fileDragUrls
+        property var dragFilePaths: root.fileDragFilePaths
+        property var dragFileUrls: root.fileDragFileUrls
+        Drag.active: root.fileDragActive
+        Drag.dragType: Drag.Internal
+        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
+        Drag.keys: ["alis-files/paths", "text/uri-list"]
+        Drag.hotSpot.x: 1
+        Drag.hotSpot.y: 1
+    }
+
+    Rectangle {
+        id: fileDragGhost
+        objectName: "alisFilesDragGhost"
+        visible: root.fileDragActive
+        z: 100
+        x: Math.max(8, Math.min(root.width - width - 8, root.fileDragX + 14))
+        y: Math.max(8, Math.min(root.height - height - 8, root.fileDragY + 14))
+        width: Math.min(260, dragGhostRow.implicitWidth + 20)
+        height: 32
+        radius: 16
+        color: Qt.alpha(Appearance.colors.colLayer1, 0.96)
+        border.width: 1
+        border.color: root.fileDragHoverTarget === "trash" ? Appearance.colors.colError : Appearance.colors.colPrimary
+
+        RowLayout {
+            id: dragGhostRow
+            anchors.centerIn: parent
+            spacing: 6
+
+            MaterialSymbol {
+                text: root.fileDragHoverTarget === "trash" ? "delete" : root.fileDragIcon
+                iconSize: 15
+                color: root.fileDragHoverTarget === "trash" ? Appearance.colors.colError : Appearance.colors.colPrimary
+            }
+            StyledText {
+                Layout.maximumWidth: 160
+                text: root.fileDragLabel
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                color: Appearance.colors.colOnSurface
+                elide: Text.ElideMiddle
+            }
+            Rectangle {
+                visible: root.fileDragPaths.length > 1
+                height: 18
+                width: Math.max(18, dragCountLbl.implicitWidth + 8)
+                radius: 9
+                color: Appearance.colors.colPrimary
+                StyledText {
+                    id: dragCountLbl
+                    anchors.centerIn: parent
+                    text: String(root.fileDragPaths.length)
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Appearance.colors.colOnPrimary
                 }
             }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                readonly property string qlPath: String(root.files?.quickLookEntry?.path ?? "")
-                readonly property string qlKind: String(root.files?.quickLookEntry?.kind ?? "")
-                readonly property string qlThumb: String(root.files?.thumbMap?.[qlPath] ?? "")
-
-                Image {
-                    anchors.fill: parent
-                    anchors.margins: 28
-                    visible: parent.qlKind === "Image" || parent.qlThumb.length > 0
-                    source: parent.qlKind === "Image" ? ("file://" + parent.qlPath)
-                        : (parent.qlThumb.length > 0 ? ("file://" + parent.qlThumb) : "")
-                    sourceSize.width: 1600
-                    sourceSize.height: 1200
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
-                    cache: false
-                }
-
-                ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: 24
-                    visible: parent.qlKind === "Text" || parent.qlKind === "Code" || parent.qlKind === "Markdown"
-                    TextArea {
-                        id: quickLookTextArea
-                        readOnly: true
-                        text: String(root.files?.quickLookText ?? "")
-                        color: "#f4f5f7"
-                        font.family: Appearance.font.family.monospace
-                        font.pixelSize: 13
-                        wrapMode: TextArea.Wrap
-                        background: Rectangle { radius: 12; color: "#15161a" }
-                    }
-                }
-
-                ColumnLayout {
+            Rectangle {
+                visible: root.fileDragHoverTarget.length > 0
+                height: 18
+                width: dragHintLbl.implicitWidth + 10
+                radius: 9
+                color: root.fileDragHoverTarget === "trash"
+                    ? Qt.alpha(Appearance.colors.colError, 0.22)
+                    : Appearance.colors.colSecondaryContainer
+                StyledText {
+                    id: dragHintLbl
                     anchors.centerIn: parent
-                    visible: parent.qlKind !== "Image" && parent.qlKind !== "Text" && parent.qlKind !== "Code" && parent.qlKind !== "Markdown" && parent.qlThumb.length === 0
-                    spacing: 10
-                    AlisFileArt {
-                        Layout.alignment: Qt.AlignHCenter
-                        entry: root.files?.quickLookEntry
-                        artSize: 88
-                        kindIcon: root.iconForEntry(root.files?.quickLookEntry)
+                    text: {
+                        const t = root.fileDragHoverTarget;
+                        if (t === "pocket") return Translation.tr("Pocket");
+                        if (t === "trash") return Translation.tr("Trash");
+                        if (t === "move") return Translation.tr("Move");
+                        if (t === "copy") return Translation.tr("Copy");
+                        return Translation.tr("Chat");
                     }
-                    StyledText { Layout.alignment: Qt.AlignHCenter; text: String(root.files?.quickLookEntry?.name ?? ""); color: "#f4f5f7"; font.weight: Font.DemiBold }
-                }
-
-                RippleButton {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 18
-                    colBackground: Qt.alpha("#ffffff", 0.08)
-                    colBackgroundHover: Qt.alpha("#ffffff", 0.16)
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_left"; iconSize: 22; color: "#f4f5f7" }
-                    onClicked: if (root.files) root.files.stepQuickLook(-1)
-                }
-                RippleButton {
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 18
-                    colBackground: Qt.alpha("#ffffff", 0.08)
-                    colBackgroundHover: Qt.alpha("#ffffff", 0.16)
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_right"; iconSize: 22; color: "#f4f5f7" }
-                    onClicked: if (root.files) root.files.stepQuickLook(1)
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    color: root.fileDragHoverTarget === "trash"
+                        ? Appearance.colors.colError
+                        : Appearance.colors.colOnSecondaryContainer
                 }
             }
         }

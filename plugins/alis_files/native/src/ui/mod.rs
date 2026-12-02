@@ -14,9 +14,10 @@ use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardOp {
@@ -32,7 +33,9 @@ pub struct FileClipboard {
 
 pub struct SharedState {
     pub config: AppConfig,
-    pub undo: UndoManager,
+    /// Shared thread-safe undo stack so background undo/redo never swaps out via `std::mem::take`.
+    pub undo: Arc<Mutex<UndoManager>>,
+    pub undo_busy: Rc<Cell<bool>>,
     pub clipboard: FileClipboard,
     pub thumb_cache: LruCache<ThumbCacheKey, gdk::Texture>,
 }
@@ -43,10 +46,26 @@ impl SharedState {
     pub fn new(config: AppConfig) -> SharedStateRc {
         Rc::new(RefCell::new(Self {
             config,
-            undo: UndoManager::default(),
+            undo: Arc::new(Mutex::new(UndoManager::default())),
+            undo_busy: Rc::new(Cell::new(false)),
             clipboard: FileClipboard::default(),
             thumb_cache: LruCache::new(TEXTURE_LRU_CAPACITY),
         }))
+    }
+
+    pub fn push_undo(&self, action: crate::fs_ops::UndoAction) {
+        if let Ok(mut u) = self.undo.lock() {
+            u.push(action);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_busy.get() && self.undo.try_lock().is_ok_and(|u| u.can_undo())
+    }
+
+    #[allow(dead_code)]
+    pub fn can_redo(&self) -> bool {
+        !self.undo_busy.get() && self.undo.try_lock().is_ok_and(|u| u.can_redo())
     }
 
     pub fn is_cut_path(&self, path: &Path) -> bool {
@@ -107,6 +126,20 @@ pub fn set_system_clipboard_files(
     }
 }
 
+pub fn clear_system_clipboard(state: &SharedStateRc) {
+    {
+        let mut st = state.borrow_mut();
+        st.clipboard.paths.clear();
+        st.clipboard.op = None;
+    }
+    if let Some(display) = gdk::Display::default() {
+        let _ = display.clipboard().set_content(gdk::ContentProvider::NONE);
+    }
+    std::thread::spawn(|| {
+        let _ = crate::alis_actions::clipboard_clear();
+    });
+}
+
 pub fn set_system_clipboard_text(text: &str) {
     if let Some(display) = gdk::Display::default() {
         display.clipboard().set_text(text);
@@ -159,30 +192,68 @@ where
                 callback(Vec::new(), ClipboardOp::Copy);
                 return;
             };
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            while let Ok(n) = stream.read(&mut chunk, gio::Cancellable::NONE) {
-                if n == 0 {
-                    break;
+            read_clipboard_stream_async(stream, mime, Vec::new(), Box::new(callback));
+        },
+    );
+}
+
+fn parse_clipboard_bytes(mime: &str, text: &str) -> (Vec<PathBuf>, ClipboardOp) {
+    if mime == "x-special/gnome-copied-files" {
+        let mut lines = text.lines();
+        let op = match lines.next().unwrap_or("copy").trim() {
+            "cut" => ClipboardOp::Cut,
+            _ => ClipboardOp::Copy,
+        };
+        let rest: String = lines.collect::<Vec<_>>().join("\n");
+        let paths = crate::dbus::parse_uri_list(&rest);
+        (paths, op)
+    } else {
+        let paths = crate::dbus::parse_uri_list(text);
+        (paths, ClipboardOp::Copy)
+    }
+}
+
+fn read_clipboard_stream_async(
+    stream: gio::InputStream,
+    mime: glib::GString,
+    mut buf: Vec<u8>,
+    on_done: Box<dyn FnOnce(Vec<PathBuf>, ClipboardOp) + 'static>,
+) {
+    const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+    if buf.len() >= MAX_CLIPBOARD_BYTES {
+        let text = String::from_utf8_lossy(&buf);
+        let (paths, op) = parse_clipboard_bytes(&mime, &text);
+        on_done(paths, op);
+        return;
+    }
+    let chunk_size = (MAX_CLIPBOARD_BYTES - buf.len()).min(65536);
+    let stream_next = stream.clone();
+    let mime_next = mime.clone();
+    let mut on_done_cell = Some(on_done);
+    stream.read_bytes_async(
+        chunk_size,
+        glib::Priority::DEFAULT,
+        gio::Cancellable::NONE,
+        move |res| {
+            let Some(cb) = on_done_cell.take() else {
+                return;
+            };
+            match res {
+                Ok(bytes) if !bytes.is_empty() => {
+                    buf.extend_from_slice(&bytes);
+                    if buf.len() >= MAX_CLIPBOARD_BYTES {
+                        let text = String::from_utf8_lossy(&buf);
+                        let (paths, op) = parse_clipboard_bytes(&mime_next, &text);
+                        cb(paths, op);
+                    } else {
+                        read_clipboard_stream_async(stream_next, mime_next, buf, cb);
+                    }
                 }
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > 2 * 1024 * 1024 {
-                    break;
+                _ => {
+                    let text = String::from_utf8_lossy(&buf);
+                    let (paths, op) = parse_clipboard_bytes(&mime_next, &text);
+                    cb(paths, op);
                 }
-            }
-            let text = String::from_utf8_lossy(&buf);
-            if mime == "x-special/gnome-copied-files" {
-                let mut lines = text.lines();
-                let op = match lines.next().unwrap_or("copy").trim() {
-                    "cut" => ClipboardOp::Cut,
-                    _ => ClipboardOp::Copy,
-                };
-                let rest: String = lines.collect::<Vec<_>>().join("\n");
-                let paths = crate::dbus::parse_uri_list(&rest);
-                callback(paths, op);
-            } else {
-                let paths = crate::dbus::parse_uri_list(&text);
-                callback(paths, ClipboardOp::Copy);
             }
         },
     );

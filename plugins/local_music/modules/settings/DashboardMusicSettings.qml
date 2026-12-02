@@ -14,6 +14,13 @@ SettingsCardSection {
     icon: "library_music"
     title: Translation.tr("Local Music (MPD)")
 
+    function _demandWorker(): void {
+        if (visible && typeof AlisIntergration !== "undefined" && AlisIntergration && typeof AlisIntergration.demandLocalMusic === "function")
+            AlisIntergration.demandLocalMusic()
+    }
+    Component.onCompleted: _demandWorker()
+    onVisibleChanged: _demandWorker()
+
     function ensureMusicInPageOrder(): void {
         const current = Array.from(Config.options?.dashboard?.pageOrder ?? ["dashboard", "music", "weeklyPlanner"])
         if (!current.includes("music")) {

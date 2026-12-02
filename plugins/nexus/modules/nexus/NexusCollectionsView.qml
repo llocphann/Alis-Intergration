@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs
@@ -896,11 +897,32 @@ ColumnLayout {
                     id: baseCardHover
                 }
 
+                Loader {
+                    id: cardVariantLoader
+                    anchors.fill: parent
+                    asynchronous: false
+                    sourceComponent: {
+                        if (baseCardDelegate.isMovieCard) return movieCardComp;
+                        if (baseCardDelegate.isTvCard) return tvCardComp;
+                        if (baseCardDelegate.isGameCard) return gameCardComp;
+                        if (baseCardDelegate.isBookCard) return bookCardComp;
+                        if (baseCardDelegate.isRecipeCard) return recipeCardComp;
+                        if (baseCardDelegate.isExerciseCard) return exerciseCardComp;
+                        if (baseCardDelegate.isPlaceCard) return placeCardComp;
+                        if (baseCardDelegate.isCornellCard) return cornellCardComp;
+                        if (baseCardDelegate.isZettelCard) return zettelCardComp;
+                        if (baseCardDelegate.isFinanceCard) return financeCardComp;
+                        return genericCardComp;
+                    }
+                }
+
+                Component {
+                    id: movieCardComp
+
                     // ── 1. MOVIES: "CINEMA TICKET" CARD (Die-Cut Ticket Silhouette Larger Than Inner Border + Non-Overlapping Stub) ──
                     Item {
                         id: cinemaTicketCard
                         objectName: "nexusCinemaTicketCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isMovieCard
                         anchors.fill: parent
                         readonly property color outerCanvasBg: Qt.color(root.ccStop(0))
                         readonly property color ticketBg: Qt.darker(Qt.color(root.ccStop(1)), 1.28)
@@ -911,104 +933,121 @@ ColumnLayout {
                         readonly property color ticketStubInk: settledColors.colOnLayer1
                         clip: false
 
-                        // Die-Cut Ticket Background Silhouette Canvas (same concave-corner + notch shape as inner border, slightly larger; transparent outside)
-                        Canvas {
+                        // Die-Cut Ticket Background Silhouette (QtQuick.Shapes concave corners + top notch + punched edges)
+                        Item {
                             id: cinemaTicketSilhouetteCanvas
                             objectName: "nexusCinemaTicketSilhouette_" + String(baseCardDelegate.index)
                             anchors.fill: parent
                             z: 0
-                            readonly property color _bg: cinemaTicketCard.ticketBg
-                            readonly property color _stubBg: cinemaTicketCard.ticketStubBg
-                            readonly property color _keyline: cinemaTicketCard.ticketKeyline
-                            readonly property bool _showBack: baseCardDelegate.showBack
-                            readonly property string _themeSig: root.themeSignature
-                            on_BgChanged: if (visible) requestPaint()
-                            on_StubBgChanged: if (visible) requestPaint()
-                            on_KeylineChanged: if (visible) requestPaint()
-                            on_ShowBackChanged: if (visible) requestPaint()
-                            on_ThemeSigChanged: if (visible) requestPaint()
-                            onVisibleChanged: if (visible) requestPaint()
-                            onWidthChanged: if (visible) requestPaint()
-                            onHeightChanged: if (visible) requestPaint()
-                            onPaint: {
-                                const ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-                                const w = width;
-                                const h = height;
-                                if (w < 40 || h < 40) return;
+                            readonly property real ticketW: width
+                            readonly property real ticketH: height
+                            readonly property real stubTopY: baseCardDelegate.showBack ? Math.max(20, ticketH - 52) : Math.max(20, ticketH - 68)
+                            readonly property int sideNotchCount: ticketH >= 48 ? Math.max(0, Math.floor((ticketH - 38) / 13) + 1) : 0
+                            visible: ticketW >= 40 && ticketH >= 40
 
-                                // Outer die-cut ticket path: mirrors the inner border (pad=10, cr=8, nr=9)
-                                // expanded cleanly outward (outerPad=3, outerCr=10, outerNr=9) with side perforations.
-                                const p = 3;
-                                const cr = 10;
-                                const nr = 9;
-                                const cx = w * 0.5;
-
-                                function traceTicketSilhouette() {
-                                    ctx.beginPath();
-                                    // Top edge: top-left concave corner -> top-center semicircular notch -> top-right concave corner
-                                    ctx.moveTo(p + cr, p);
-                                    ctx.lineTo(cx - nr, p);
-                                    ctx.arc(cx, p, nr, Math.PI, 0, true);
-                                    ctx.lineTo(w - p - cr, p);
-                                    ctx.arc(w - p, p, cr, Math.PI, Math.PI * 0.5, true);
-                                    // Right edge -> bottom-right concave corner
-                                    ctx.lineTo(w - p, h - p - cr);
-                                    ctx.arc(w - p, h - p, cr, Math.PI * 1.5, Math.PI, true);
-                                    // Straight bottom edge -> bottom-left concave corner (matches unmodified inner border shape 1:1)
-                                    ctx.lineTo(p + cr, h - p);
-                                    ctx.arc(p, h - p, cr, 0, Math.PI * 1.5, true);
-                                    // Left edge -> top-left concave corner
-                                    ctx.lineTo(p, p + cr);
-                                    ctx.arc(p, p, cr, Math.PI * 0.5, 0, true);
-                                    ctx.closePath();
+                            Shape {
+                                anchors.fill: parent
+                                ShapePath {
+                                    fillColor: cinemaTicketCard.ticketBg
+                                    strokeColor: Qt.alpha(cinemaTicketCard.ticketAccent, baseCardHover.hovered ? 0.34 : 0.16)
+                                    strokeWidth: 1
+                                    PathMove { x: 13; y: 3 }
+                                    PathLine { x: cinemaTicketSilhouetteCanvas.ticketW * 0.5 - 9; y: 3 }
+                                    PathArc {
+                                        x: cinemaTicketSilhouetteCanvas.ticketW * 0.5 + 9; y: 3
+                                        radiusX: 9; radiusY: 9
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: cinemaTicketSilhouetteCanvas.ticketW - 13; y: 3 }
+                                    PathArc {
+                                        x: cinemaTicketSilhouetteCanvas.ticketW - 3; y: 13
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: cinemaTicketSilhouetteCanvas.ticketW - 3; y: cinemaTicketSilhouetteCanvas.ticketH - 13 }
+                                    PathArc {
+                                        x: cinemaTicketSilhouetteCanvas.ticketW - 13; y: cinemaTicketSilhouetteCanvas.ticketH - 3
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: 13; y: cinemaTicketSilhouetteCanvas.ticketH - 3 }
+                                    PathArc {
+                                        x: 3; y: cinemaTicketSilhouetteCanvas.ticketH - 13
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: 3; y: 13 }
+                                    PathArc {
+                                        x: 13; y: 3
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
                                 }
+                            }
 
-                                // Fill ticket body + tinted bottom stub clipped cleanly inside the ticket silhouette
-                                ctx.save();
-                                traceTicketSilhouette();
-                                ctx.fillStyle = cinemaTicketCard.ticketBg;
-                                ctx.fill();
-                                ctx.clip();
-
-                                const stubTopY = baseCardDelegate.showBack ? (h - 52) : (h - 68);
-                                ctx.fillStyle = cinemaTicketCard.ticketStubBg;
-                                ctx.fillRect(p, stubTopY, w - p * 2, h - stubTopY);
-
-                                // Subtle perforated tear-line separating ticket body from stub
-                                ctx.strokeStyle = cinemaTicketCard.ticketKeyline;
-                                ctx.lineWidth = 1;
-                                if (typeof ctx.setLineDash === "function")
-                                    ctx.setLineDash([4, 3]);
-                                ctx.beginPath();
-                                ctx.moveTo(12, stubTopY);
-                                ctx.lineTo(w - 12, stubTopY);
-                                ctx.stroke();
-                                if (typeof ctx.setLineDash === "function")
-                                    ctx.setLineDash([]);
-                                ctx.restore();
-
-                                // Punch crisp real side perforation scallops along left & right outer edges (true alpha transparency)
-                                ctx.save();
-                                ctx.globalCompositeOperation = "destination-out";
-                                ctx.fillStyle = "#000000";
-                                for (let py = 20; py < h - 18; py += 13) {
-                                    ctx.beginPath();
-                                    ctx.arc(p, py, 2.2, 0, Math.PI * 2);
-                                    ctx.fill();
-                                    ctx.beginPath();
-                                    ctx.arc(w - p, py, 2.2, 0, Math.PI * 2);
-                                    ctx.fill();
+                            // Tinted bottom ticket stub matching bottom concave corners
+                            Shape {
+                                anchors.fill: parent
+                                ShapePath {
+                                    fillColor: cinemaTicketCard.ticketStubBg
+                                    strokeWidth: 0
+                                    PathMove { x: 3; y: cinemaTicketSilhouetteCanvas.stubTopY }
+                                    PathLine { x: cinemaTicketSilhouetteCanvas.ticketW - 3; y: cinemaTicketSilhouetteCanvas.stubTopY }
+                                    PathLine { x: cinemaTicketSilhouetteCanvas.ticketW - 3; y: cinemaTicketSilhouetteCanvas.ticketH - 13 }
+                                    PathArc {
+                                        x: cinemaTicketSilhouetteCanvas.ticketW - 13; y: cinemaTicketSilhouetteCanvas.ticketH - 3
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: 13; y: cinemaTicketSilhouetteCanvas.ticketH - 3 }
+                                    PathArc {
+                                        x: 3; y: cinemaTicketSilhouetteCanvas.ticketH - 13
+                                        radiusX: 10; radiusY: 10
+                                        direction: PathArc.Counterclockwise
+                                    }
+                                    PathLine { x: 3; y: cinemaTicketSilhouetteCanvas.stubTopY }
                                 }
-                                ctx.restore();
+                            }
 
-                                // Subtle outer die-cut hairline rim for tangible ticket edge contrast
-                                ctx.save();
-                                traceTicketSilhouette();
-                                ctx.strokeStyle = Qt.alpha(cinemaTicketCard.ticketAccent, baseCardHover.hovered ? 0.34 : 0.16);
-                                ctx.lineWidth = 1;
-                                ctx.stroke();
-                                ctx.restore();
+                            // Perforated tear-line separating ticket body from stub
+                            Row {
+                                x: 12
+                                y: cinemaTicketSilhouetteCanvas.stubTopY
+                                width: Math.max(0, cinemaTicketSilhouetteCanvas.ticketW - 24)
+                                height: 1
+                                spacing: 3
+                                clip: true
+                                Repeater {
+                                    model: Math.max(0, Math.floor((cinemaTicketSilhouetteCanvas.ticketW - 24) / 7))
+                                    Rectangle {
+                                        width: 4
+                                        height: 1
+                                        color: cinemaTicketCard.ticketKeyline
+                                    }
+                                }
+                            }
+
+                            // Side perforation scallops along left & right outer edges
+                            Repeater {
+                                model: cinemaTicketSilhouetteCanvas.sideNotchCount
+                                Item {
+                                    required property int index
+                                    readonly property real py: 20 + index * 13
+                                    x: 0
+                                    y: py - 2.2
+                                    width: cinemaTicketSilhouetteCanvas.ticketW
+                                    height: 4.4
+                                    Rectangle {
+                                        x: 0.8
+                                        width: 4.4; height: 4.4; radius: 2.2
+                                        color: cinemaTicketCard.outerCanvasBg
+                                    }
+                                    Rectangle {
+                                        x: cinemaTicketSilhouetteCanvas.ticketW - 5.2
+                                        width: 4.4; height: 4.4; radius: 2.2
+                                        color: cinemaTicketCard.outerCanvasBg
+                                    }
+                                }
                             }
                         }
 
@@ -1300,61 +1339,59 @@ ColumnLayout {
                             }
                         }
 
-                        // UNMODIFIED Inner Keyline Border (exact pad=10, cr=8, nr=9 geometry preserved intact)
-                        Canvas {
+                        // Inner Keyline Border (pad=10, cr=8, nr=9 geometry via QtQuick.Shapes)
+                        Shape {
                             id: cinemaTicketFrameCanvas
                             anchors.fill: parent
                             z: 9
-                            readonly property color _keyline: cinemaTicketCard.ticketKeyline
-                            readonly property string _themeSig: root.themeSignature
-                            on_KeylineChanged: if (visible) requestPaint()
-                            on_ThemeSigChanged: if (visible) requestPaint()
-                            onVisibleChanged: {
-                                if (visible)
-                                    requestPaint();
-                            }
-                            onWidthChanged: if (visible) requestPaint()
-                            onHeightChanged: if (visible) requestPaint()
-                            onPaint: {
-                                const ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-                                const w = width;
-                                const h = height;
-                                if (w < 40 || h < 40) return;
-
-                                // Exact inner keyline border with concave corner arcs (r=8) and top-center notch arc (r=9)
-                                const pad = 10;
-                                const cr = 8;
-                                const nr = 9;
-                                const cx = w * 0.5;
-                                ctx.strokeStyle = cinemaTicketCard.ticketKeyline;
-                                ctx.lineWidth = 1;
-                                ctx.beginPath();
-                                // Top edge: left corner arc -> top notch arc -> right corner arc
-                                ctx.moveTo(pad + cr, pad);
-                                ctx.lineTo(cx - nr, pad);
-                                ctx.arc(cx, pad, nr, Math.PI, 0, true);
-                                ctx.lineTo(w - pad - cr, pad);
-                                ctx.arc(w - pad, pad, cr, Math.PI, Math.PI * 0.5, true);
-                                // Right edge -> bottom-right corner arc
-                                ctx.lineTo(w - pad, h - pad - cr);
-                                ctx.arc(w - pad, h - pad, cr, Math.PI * 1.5, Math.PI, true);
-                                // Bottom edge -> bottom-left corner arc
-                                ctx.lineTo(pad + cr, h - pad);
-                                ctx.arc(pad, h - pad, cr, 0, Math.PI * 1.5, true);
-                                // Left edge -> top-left corner arc
-                                ctx.lineTo(pad, pad + cr);
-                                ctx.arc(pad, pad, cr, Math.PI * 0.5, 0, true);
-                                ctx.stroke();
+                            visible: width >= 40 && height >= 40
+                            ShapePath {
+                                fillColor: "transparent"
+                                strokeColor: cinemaTicketCard.ticketKeyline
+                                strokeWidth: 1
+                                PathMove { x: 18; y: 10 }
+                                PathLine { x: cinemaTicketFrameCanvas.width * 0.5 - 9; y: 10 }
+                                PathArc {
+                                    x: cinemaTicketFrameCanvas.width * 0.5 + 9; y: 10
+                                    radiusX: 9; radiusY: 9
+                                    direction: PathArc.Counterclockwise
+                                }
+                                PathLine { x: cinemaTicketFrameCanvas.width - 18; y: 10 }
+                                PathArc {
+                                    x: cinemaTicketFrameCanvas.width - 10; y: 18
+                                    radiusX: 8; radiusY: 8
+                                    direction: PathArc.Counterclockwise
+                                }
+                                PathLine { x: cinemaTicketFrameCanvas.width - 10; y: cinemaTicketFrameCanvas.height - 18 }
+                                PathArc {
+                                    x: cinemaTicketFrameCanvas.width - 18; y: cinemaTicketFrameCanvas.height - 10
+                                    radiusX: 8; radiusY: 8
+                                    direction: PathArc.Counterclockwise
+                                }
+                                PathLine { x: 18; y: cinemaTicketFrameCanvas.height - 10 }
+                                PathArc {
+                                    x: 10; y: cinemaTicketFrameCanvas.height - 18
+                                    radiusX: 8; radiusY: 8
+                                    direction: PathArc.Counterclockwise
+                                }
+                                PathLine { x: 10; y: 18 }
+                                PathArc {
+                                    x: 18; y: 10
+                                    radiusX: 8; radiusY: 8
+                                    direction: PathArc.Counterclockwise
+                                }
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: tvCardComp
 
                     // ── 2. TV SERIES: FULL-BLEED COVER + FILM-STRIP SPROCKET CARD (Media_Tracker.base packed_tv + 02_Components.css) ──
                     Rectangle {
                         id: tvSeriesCard
                         objectName: "nexusTvSeriesCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isTvCard && !baseCardDelegate.isMovieCard
                         anchors.fill: parent
                         radius: 6
                         color: Qt.darker(Qt.color(root.ccStop(1)), 1.15)
@@ -1534,12 +1571,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: gameCardComp
 
                     // ── 3. GAMES: ABYSSAL DOSSIER CARD (Game_Collection.base packed_game + 02_Components.css lines 621–915) ──
                     Rectangle {
                         id: gameBaseCard
                         objectName: "nexusGameBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isGameCard
                         anchors.fill: parent
                         radius: 8
                         color: Qt.darker(Qt.color(root.ccStop(1)), 1.15)
@@ -1844,12 +1884,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: bookCardComp
 
                     // ── 4. BOOKS: 3D SPINE + CHEVRON BOOKMARK RIBBON + LINED NOTEBOOK BACK (Book_Tracker.base + 02_Components.css lines 1659–2498) ──
                     Rectangle {
                         id: bookBaseCard
                         objectName: "nexusBookBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isBookCard
                         anchors.fill: parent
                         radius: 5
                         color: baseCardDelegate.showBack
@@ -1940,60 +1983,38 @@ ColumnLayout {
                                     return "TO READ";
                                 }
 
-                                Canvas {
+                                Shape {
                                     id: bookRibbonCanvas
                                     anchors.fill: parent
-                                    readonly property string _st: bookRibbon.statusNorm
-                                    readonly property string _themeSig: root.themeSignature
-                                    on_StChanged: if (visible) requestPaint()
-                                    on_ThemeSigChanged: if (visible) requestPaint()
-                                    onVisibleChanged: {
-                                        if (visible)
-                                            requestPaint();
-                                    }
-                                    onWidthChanged: if (visible) requestPaint()
-                                    onHeightChanged: if (visible) requestPaint()
-                                    onPaint: {
-                                        const ctx = getContext("2d");
-                                        ctx.clearRect(0, 0, width, height);
-                                        const w = width;
-                                        const h = height;
-                                        const tipH = 10;
-
-                                        // Pointed ribbon polygon: (0,0) -> (w,0) -> (w, h-tipH) -> (w/2, h) -> (0, h-tipH)
-                                        ctx.beginPath();
-                                        ctx.moveTo(0.5, 0);
-                                        ctx.lineTo(w - 0.5, 0);
-                                        ctx.lineTo(w - 0.5, h - tipH);
-                                        ctx.lineTo(w * 0.5, h - 0.5);
-                                        ctx.lineTo(0.5, h - tipH);
-                                        ctx.closePath();
-
-                                        const acc = settledColors.colPrimary;
-                                        const l2 = Qt.color(root.ccStop(2));
-                                        const l3 = Qt.color(root.ccStop(3));
-                                        let topCol = l3;
-                                        let botCol = l2;
-                                        if (bookRibbon.statusNorm === "FINISHED") {
-                                            topCol = Qt.tint(l3, Qt.rgba(acc.r, acc.g, acc.b, 0.34));
-                                            botCol = Qt.tint(l2, Qt.rgba(acc.r, acc.g, acc.b, 0.22));
-                                        } else if (bookRibbon.statusNorm === "READING") {
-                                            topCol = Qt.tint(l3, Qt.rgba(acc.r, acc.g, acc.b, 0.50));
-                                            botCol = Qt.tint(l2, Qt.rgba(acc.r, acc.g, acc.b, 0.36));
-                                        } else {
-                                            topCol = Qt.darker(l3, 1.05);
-                                            botCol = Qt.darker(l2, 1.12);
+                                    readonly property string statusNorm: bookRibbon.statusNorm
+                                    readonly property color acc: settledColors.colPrimary
+                                    readonly property color l2: Qt.color(root.ccStop(2))
+                                    readonly property color l3: Qt.color(root.ccStop(3))
+                                    readonly property color topCol: statusNorm === "FINISHED"
+                                        ? Qt.tint(l3, Qt.rgba(acc.r, acc.g, acc.b, 0.34))
+                                        : statusNorm === "READING"
+                                        ? Qt.tint(l3, Qt.rgba(acc.r, acc.g, acc.b, 0.50))
+                                        : Qt.darker(l3, 1.05)
+                                    readonly property color botCol: statusNorm === "FINISHED"
+                                        ? Qt.tint(l2, Qt.rgba(acc.r, acc.g, acc.b, 0.22))
+                                        : statusNorm === "READING"
+                                        ? Qt.tint(l2, Qt.rgba(acc.r, acc.g, acc.b, 0.36))
+                                        : Qt.darker(l2, 1.12)
+                                    ShapePath {
+                                        strokeColor: Qt.rgba(bookRibbonCanvas.acc.r, bookRibbonCanvas.acc.g, bookRibbonCanvas.acc.b, 0.38)
+                                        strokeWidth: 1
+                                        fillGradient: LinearGradient {
+                                            x1: 0; y1: 0
+                                            x2: 0; y2: bookRibbonCanvas.height
+                                            GradientStop { position: 0.0; color: bookRibbonCanvas.topCol }
+                                            GradientStop { position: 1.0; color: bookRibbonCanvas.botCol }
                                         }
-
-                                        const grad = ctx.createLinearGradient(0, 0, 0, h);
-                                        grad.addColorStop(0.0, topCol.toString());
-                                        grad.addColorStop(1.0, botCol.toString());
-                                        ctx.fillStyle = grad;
-                                        ctx.fill();
-
-                                        ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.38);
-                                        ctx.lineWidth = 1;
-                                        ctx.stroke();
+                                        PathMove { x: 0.5; y: 0 }
+                                        PathLine { x: bookRibbonCanvas.width - 0.5; y: 0 }
+                                        PathLine { x: bookRibbonCanvas.width - 0.5; y: bookRibbonCanvas.height - 10 }
+                                        PathLine { x: bookRibbonCanvas.width * 0.5; y: bookRibbonCanvas.height - 0.5 }
+                                        PathLine { x: 0.5; y: bookRibbonCanvas.height - 10 }
+                                        PathLine { x: 0.5; y: 0 }
                                     }
                                 }
 
@@ -2073,30 +2094,19 @@ ColumnLayout {
                             }
 
                             // Top-right folded dog-ear corner (`.book-back::after`)
-                            Canvas {
+                            Shape {
                                 id: bookDogEarCanvas
                                 anchors.top: parent.top
                                 anchors.right: parent.right
                                 width: 22
                                 height: 22
-                                readonly property color _foldCol: Qt.color(root.ccStop(4))
-                                readonly property string _themeSig: root.themeSignature
-                                on_FoldColChanged: if (visible) requestPaint()
-                                on_ThemeSigChanged: if (visible) requestPaint()
-                                onVisibleChanged: {
-                                    if (visible)
-                                        requestPaint();
-                                }
-                                onPaint: {
-                                    const ctx = getContext("2d");
-                                    ctx.clearRect(0, 0, width, height);
-                                    ctx.beginPath();
-                                    ctx.moveTo(0, 0);
-                                    ctx.lineTo(width, height);
-                                    ctx.lineTo(0, height);
-                                    ctx.closePath();
-                                    ctx.fillStyle = root.ccStop(4);
-                                    ctx.fill();
+                                ShapePath {
+                                    strokeWidth: 0
+                                    fillColor: root.ccStop(4)
+                                    PathMove { x: 0; y: 0 }
+                                    PathLine { x: 22; y: 22 }
+                                    PathLine { x: 0; y: 22 }
+                                    PathLine { x: 0; y: 0 }
                                 }
                             }
 
@@ -2130,31 +2140,28 @@ ColumnLayout {
                                 }
 
                                 // Hand-drawn wavy underline under book title (`.book-back-title`)
-                                Canvas {
+                                Item {
                                     id: bookWavyUnderline
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 5
-                                    readonly property color _waveCol: settledColors.colPrimary
-                                    readonly property string _themeSig: root.themeSignature
-                                    on_WaveColChanged: if (visible) requestPaint()
-                                    on_ThemeSigChanged: if (visible) requestPaint()
-                                    onVisibleChanged: {
-                                        if (visible)
-                                            requestPaint();
-                                    }
-                                    onWidthChanged: if (visible) requestPaint()
-                                    onPaint: {
-                                        const ctx = getContext("2d");
-                                        ctx.clearRect(0, 0, width, height);
-                                        ctx.strokeStyle = Qt.alpha(settledColors.colPrimary, 0.58);
-                                        ctx.lineWidth = 1.1;
-                                        ctx.beginPath();
-                                        for (let wx = 0; wx <= width; wx += 2) {
-                                            const wy = 2.5 + Math.sin(wx * 0.45) * 1.2;
-                                            if (wx === 0) ctx.moveTo(wx, wy);
-                                            else ctx.lineTo(wx, wy);
+                                    clip: true
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        Repeater {
+                                            model: Math.max(0, Math.ceil(bookWavyUnderline.width / 14))
+                                            Shape {
+                                                width: 14
+                                                height: 5
+                                                ShapePath {
+                                                    fillColor: "transparent"
+                                                    strokeColor: Qt.alpha(settledColors.colPrimary, 0.58)
+                                                    strokeWidth: 1.1
+                                                    PathMove { x: 0; y: 2.5 }
+                                                    PathQuad { x: 7; y: 2.5; controlX: 3.5; controlY: 0.2 }
+                                                    PathQuad { x: 14; y: 2.5; controlX: 10.5; controlY: 4.8 }
+                                                }
+                                            }
                                         }
-                                        ctx.stroke();
                                     }
                                 }
 
@@ -2245,34 +2252,26 @@ ColumnLayout {
                                         border.color: Qt.alpha(settledColors.colPrimary, 0.42)
                                         clip: true
 
-                                        Canvas {
+                                        Rectangle {
+                                            id: bookProgressFillBar
                                             anchors.left: parent.left
                                             anchors.top: parent.top
                                             anchors.bottom: parent.bottom
                                             width: parent.width * (parent.parent.pct / 100.0)
-                                            readonly property color _barCol: settledColors.colPrimary
-                                            readonly property string _themeSig: root.themeSignature
-                                            on_BarColChanged: if (visible) requestPaint()
-                                            on_ThemeSigChanged: if (visible) requestPaint()
-                                            onVisibleChanged: {
-                                                if (visible)
-                                                    requestPaint();
-                                            }
-                                            onWidthChanged: if (visible) requestPaint()
-                                            onPaint: {
-                                                const ctx = getContext("2d");
-                                                ctx.clearRect(0, 0, width, height);
-                                                if (width <= 0) return;
-                                                ctx.fillStyle = Qt.alpha(settledColors.colPrimary, 0.35);
-                                                ctx.fillRect(0, 0, width, height);
-                                                ctx.strokeStyle = settledColors.colPrimary;
-                                                ctx.lineWidth = 1.5;
-                                                ctx.beginPath();
-                                                for (let hx = -height; hx < width + height; hx += 5) {
-                                                    ctx.moveTo(hx, height);
-                                                    ctx.lineTo(hx + height, 0);
+                                            color: Qt.alpha(settledColors.colPrimary, 0.35)
+                                            clip: true
+
+                                            Repeater {
+                                                model: width > 0 ? Math.max(0, Math.ceil((width + height) / 5) + 1) : 0
+                                                Rectangle {
+                                                    required property int index
+                                                    x: -bookProgressFillBar.height + index * 5 + bookProgressFillBar.height * 0.5
+                                                    y: -bookProgressFillBar.height * 0.5
+                                                    width: 1.5
+                                                    height: bookProgressFillBar.height * 2
+                                                    rotation: 45
+                                                    color: settledColors.colPrimary
                                                 }
-                                                ctx.stroke();
                                             }
                                         }
                                     }
@@ -2328,12 +2327,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: recipeCardComp
 
                     // ── 5. RECIPES: RIBBON & INGREDIENTS CARD (`FoodnDrinks.base` & `02_Components.css` L319–1075 `.rc-card`) ──
                     Rectangle {
                         id: rcBaseCard
                         objectName: "nexusRecipeBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isRecipeCard
                         anchors.fill: parent
                         radius: 12
                         color: Qt.color(root.ccStop(2))
@@ -3067,12 +3069,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: exerciseCardComp
 
                     // ── 6. EXERCISES: BODYBUILDING ATLAS CARD (`Bodybuilding.base` & `02_Components.css` L1332–1620 `.ex-card`) ──
                     Rectangle {
                         id: exBaseCard
                         objectName: "nexusExerciseBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isExerciseCard
                         anchors.fill: parent
                         radius: 14
                         color: "#0b0f14"
@@ -3248,18 +3253,10 @@ ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 5
 
-                                        Canvas {
-                                            Layout.preferredWidth: 13
-                                            Layout.preferredHeight: 13
-                                            property string muscleName: exBaseCard.primaryMuscleText
-                                            property color iconColor: settledColors.colPrimary
-                                            onMuscleNameChanged: if (visible) requestPaint()
-                                            onIconColorChanged: if (visible) requestPaint()
-                                            onVisibleChanged: if (visible) requestPaint()
-                                            onPaint: {
-                                                var ctx = getContext("2d");
-                                                ExerciseAnatomyData.paintMiniMuscleIcon(ctx, width, height, muscleName, "rgba(210, 224, 230, 0.42)", iconColor.toString());
-                                            }
+                                        MaterialSymbol {
+                                            iconSize: 13
+                                            text: "accessibility_new"
+                                            color: settledColors.colPrimary
                                         }
 
                                         StyledText {
@@ -3276,18 +3273,10 @@ ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 5
 
-                                        Canvas {
-                                            Layout.preferredWidth: 13
-                                            Layout.preferredHeight: 13
-                                            property string equipName: exBaseCard.equipmentText
-                                            property color iconColor: settledColors.colPrimary
-                                            onEquipNameChanged: if (visible) requestPaint()
-                                            onIconColorChanged: if (visible) requestPaint()
-                                            onVisibleChanged: if (visible) requestPaint()
-                                            onPaint: {
-                                                var ctx = getContext("2d");
-                                                ExerciseAnatomyData.paintEquipmentIcon(ctx, width, height, equipName, iconColor.toString());
-                                            }
+                                        MaterialSymbol {
+                                            iconSize: 13
+                                            text: "fitness_center"
+                                            color: settledColors.colPrimary
                                         }
 
                                         StyledText {
@@ -3351,11 +3340,14 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: placeCardComp
 
                     // ── 7. PLACES: MAP & PLACE DOSSIER CARD (`Map.base`, `Places.base` & `02_Components.css` L1899–2269) ──
                     Rectangle {
                         objectName: "nexusPlaceBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isPlaceCard
                         anchors.fill: parent
                         radius: 10
                         color: settledColors.colLayer1
@@ -3525,12 +3517,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: cornellCardComp
 
                     // ── 8A. CORNELL STUDY NOTE SHEET CARD (Two-Column Cue | Notes Layout + Summary Footer Band) ──
                     Rectangle {
                         id: cornellBaseCard
                         objectName: "nexusCornellBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isCornellCard
                         anchors.fill: parent
                         radius: 11
                         color: baseCardHover.hovered ? settledColors.colLayer2Hover : settledColors.colLayer1
@@ -3782,12 +3777,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: zettelCardComp
 
                     // ── 8B. ZETTELKASTEN SLIP-BOX INDEX CARD (Luhmann Zettel ID Stamp + Type Spine + Links & Tags) ──
                     Rectangle {
                         id: zettelBaseCard
                         objectName: "nexusZettelBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isZettelCard
                         anchors.fill: parent
                         radius: 10
                         color: baseCardHover.hovered ? settledColors.colLayer2Hover : settledColors.colLayer1
@@ -3976,12 +3974,15 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: financeCardComp
 
                     // ── 8C. FINANCE LEDGER CARD (Transactions / Accounts / Subscriptions with Semantic Direction & Tabular Amounts) ──
                     Rectangle {
                         id: financeBaseCard
                         objectName: "nexusFinanceBaseCard_" + String(baseCardDelegate.index)
-                        visible: baseCardDelegate.isFinanceCard
                         anchors.fill: parent
                         radius: 11
                         color: baseCardHover.hovered ? settledColors.colLayer2Hover : settledColors.colLayer1
@@ -4203,10 +4204,13 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
+
+                    Component {
+                        id: genericCardComp
 
                     // ── 8D. CONTACTS / WEBSITES / CLIPPINGS GENERIC CARDS ──
                     Rectangle {
-                        visible: !baseCardDelegate.isMovieCard && !baseCardDelegate.isTvCard && !baseCardDelegate.isGameCard && !baseCardDelegate.isBookCard && !baseCardDelegate.isRecipeCard && !baseCardDelegate.isExerciseCard && !baseCardDelegate.isPlaceCard && !baseCardDelegate.isCornellCard && !baseCardDelegate.isZettelCard && !baseCardDelegate.isFinanceCard
                         anchors.fill: parent
                         radius: 10
                         color: baseCardHover.hovered ? settledColors.colLayer2Hover : settledColors.colLayer0
@@ -4284,6 +4288,7 @@ ColumnLayout {
                             }
                         }
                     }
+                    }
 
                     MouseArea {
                         id: collEntryMouse
@@ -4303,10 +4308,11 @@ ColumnLayout {
                                 });
                                 return;
                             }
-                            if (baseCardDelegate.isExerciseCard && exBaseCard.animUrl.length > 0 && !baseCardDelegate.flipped) {
+                            const loadedCard = cardVariantLoader.item;
+                            if (baseCardDelegate.isExerciseCard && loadedCard && String(loadedCard.animUrl ?? "").length > 0 && !baseCardDelegate.flipped) {
                                 // Check if top-right circular Play button was clicked
                                 if (mouse.x >= baseCardDelegate.width - 44 && mouse.y <= 44) {
-                                    exBaseCard.exDemoPlaying = !exBaseCard.exDemoPlaying;
+                                    loadedCard.exDemoPlaying = !loadedCard.exDemoPlaying;
                                     return;
                                 }
                             }

@@ -4,15 +4,18 @@ use crate::config::{
     xdg_config_home,
 };
 use crate::fs_ops::{
-    UndoAction, create_entry_yazi, create_file, create_folder, empty_trash,
-    remove_permanent_batch, rename_single, restore_from_trash, transfer_batch, trash_batch,
-    unique_destination,
+    ConflictPolicy, PlannedTransfer, TransferProgress, UndoAction, create_entry_yazi, create_file,
+    create_folder, create_symlink, detect_transfer_conflicts, empty_trash, estimate_transfer_bytes,
+    execute_planned_transfers, plan_transfers, remove_permanent_batch, rename_single,
+    resolve_symlink_target, restore_from_trash, trash_batch,
 };
-use crate::model::{FileEntry, format_size, is_trash_dir, trash_files_dir};
+use crate::model::{
+    FileEntry, format_size, is_in_any_trash, is_trash_dir, trash_files_dir, trash_info_path_for,
+};
 use crate::ui::dialogs::{
     PaletteEntry, open_bulk_rename_dialog, open_command_palette, open_compress_dialog,
-    open_confirm_dialog, open_disk_analyzer_dialog, open_name_prompt,
-    open_name_prompt_with_selection,
+    open_confirm_dialog, open_conflict_dialog, open_disk_analyzer_dialog,
+    open_duplicate_finder_dialog, open_name_prompt, open_name_prompt_with_selection,
 };
 use crate::ui::inspector::InspectorPanel;
 use crate::ui::keys::{GotoTarget, KeyCommand, attach_window_keys};
@@ -28,10 +31,21 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const GRID_ZOOM_SIZES: [i32; 7] = [40, 56, 72, 96, 128, 176, 240];
+
+#[derive(Debug, Clone)]
+struct QueuedTransfer {
+    is_move: bool,
+    planned: Vec<PlannedTransfer>,
+    clear_clipboard: bool,
+}
 
 #[derive(Debug, Clone)]
 struct WindowTab {
@@ -117,6 +131,13 @@ pub struct AlisFilesWindow {
     toast_label: gtk4::Label,
     toast_undo_btn: gtk4::Button,
     toast_gen: Rc<Cell<u64>>,
+    transfer_bar: gtk4::Box,
+    transfer_label: gtk4::Label,
+    transfer_progress: gtk4::ProgressBar,
+    transfer_cancel_btn: gtk4::Button,
+    transfer_queue: Rc<RefCell<VecDeque<QueuedTransfer>>>,
+    transfer_active_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    fs_space_gen: Rc<Cell<u64>>,
     session_save_scheduled: Rc<Cell<bool>>,
     _cfg_monitor: Rc<RefCell<Option<gio::FileMonitor>>>,
 }
@@ -165,7 +186,7 @@ impl AlisFilesWindow {
             let wc1 = win_cell.clone();
             let wc2 = win_cell.clone();
             let wc3 = win_cell.clone();
-            SidebarPanel::new(
+            let sb = SidebarPanel::new(
                 Rc::new(move |p| {
                     if let Some(ref w) = *wc1.borrow() {
                         w.active_pane().navigate_to(p);
@@ -184,7 +205,26 @@ impl AlisFilesWindow {
                         }
                     }
                 }),
-            )
+            );
+            let wc4 = win_cell.clone();
+            sb.set_on_evacuate(Rc::new(move |mp| {
+                if let Some(ref w) = *wc4.borrow() {
+                    let home = home_dir();
+                    for pane in [&w.primary_pane, &w.secondary_pane] {
+                        let cur = pane.current_dir();
+                        if cur == mp || cur.starts_with(mp) {
+                            pane.navigate_to(home.clone());
+                        }
+                    }
+                }
+            }));
+            let wc5 = win_cell.clone();
+            sb.set_on_drop(Rc::new(move |paths, dest, action| {
+                if let Some(ref w) = *wc5.borrow() {
+                    w.handle_drop(paths, dest, action);
+                }
+            }));
+            sb
         };
         sidebar.root.set_width_request(init_rail_w);
         sidebar.root.set_visible(init_rail);
@@ -319,6 +359,7 @@ impl AlisFilesWindow {
             let wc_ctx = win_cell.clone();
             let wc_drop = win_cell.clone();
             let wc_open = win_cell.clone();
+            let wc_tab = win_cell.clone();
             PaneCallbacks {
                 on_focus: Rc::new(move || {
                     if let Some(ref w) = *wc_f.borrow() {
@@ -355,6 +396,11 @@ impl AlisFilesWindow {
                         w.open_file_entry(&entry);
                     }
                 }),
+                on_open_new_tab: Rc::new(move |path| {
+                    if let Some(ref w) = *wc_tab.borrow() {
+                        w.open_new_tab(path);
+                    }
+                }),
             }
         };
 
@@ -378,6 +424,27 @@ impl AlisFilesWindow {
         split_paned.set_end_child(Some(&secondary_pane.root));
         secondary_pane.root.set_visible(init_split);
         canvas_card.append(&split_paned);
+
+        // Live Transfer Job Queue Progress Strip (auto-hidden when idle)
+        let transfer_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        transfer_bar.add_css_class("alis-statusbar");
+        transfer_bar.set_visible(false);
+        let transfer_label = gtk4::Label::new(Some("Transferring…"));
+        transfer_label.set_xalign(0.0);
+        transfer_label.set_hexpand(true);
+        transfer_label.set_width_chars(1);
+        transfer_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let transfer_progress = gtk4::ProgressBar::new();
+        transfer_progress.add_css_class("alis-drive-bar");
+        transfer_progress.set_width_request(150);
+        transfer_progress.set_valign(gtk4::Align::Center);
+        let transfer_cancel_btn = gtk4::Button::with_label("Cancel");
+        transfer_cancel_btn.add_css_class("alis-status-undo-btn");
+        transfer_cancel_btn.set_focus_on_click(false);
+        transfer_bar.append(&transfer_label);
+        transfer_bar.append(&transfer_progress);
+        transfer_bar.append(&transfer_cancel_btn);
+        canvas_card.append(&transfer_bar);
 
         // Status bar inside Canvas bottom (`Status.qml`, 36px height; transient status inline in status_left slot)
         let statusbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -569,6 +636,13 @@ impl AlisFilesWindow {
             toast_label,
             toast_undo_btn,
             toast_gen: Rc::new(Cell::new(0)),
+            transfer_bar,
+            transfer_label,
+            transfer_progress,
+            transfer_cancel_btn,
+            transfer_queue: Rc::new(RefCell::new(VecDeque::new())),
+            transfer_active_cancel: Rc::new(RefCell::new(None)),
+            fs_space_gen: Rc::new(Cell::new(0)),
             session_save_scheduled: Rc::new(Cell::new(false)),
             _cfg_monitor: Rc::new(RefCell::new(None)),
         };
@@ -675,6 +749,17 @@ impl AlisFilesWindow {
         {
             let w = this.clone();
             this.toast_undo_btn.connect_clicked(move |_| w.perform_undo());
+        }
+        {
+            let w = this.clone();
+            this.transfer_cancel_btn.connect_clicked(move |btn| {
+                btn.set_sensitive(false);
+                w.transfer_queue.borrow_mut().clear();
+                if let Some(flag) = w.transfer_active_cancel.borrow().as_ref() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                w.transfer_label.set_text("Cancelling transfer…");
+            });
         }
         {
             let w = this.clone();
@@ -1034,12 +1119,15 @@ impl AlisFilesWindow {
 
         if let Some(sec_tab) = right {
             self.secondary_pane.apply_tab_state(sec_tab, true);
+            self.secondary_pane.resume_watching();
             if !was_split {
                 let w = self.window.width();
                 if w > 400 {
                     self.split_paned.set_position((w - 240) / 2);
                 }
             }
+        } else {
+            self.secondary_pane.pause_watching();
         }
 
         let target_sec = is_split && focus_secondary;
@@ -1054,7 +1142,7 @@ impl AlisFilesWindow {
         self.sync_chrome();
     }
 
-    fn open_new_tab(&self, path: PathBuf) {
+    pub fn open_new_tab(&self, path: PathBuf) {
         self.sync_active_window_tab_from_panes();
         let next_idx = {
             let mut tabs = self.window_tabs.borrow_mut();
@@ -1207,17 +1295,62 @@ impl AlisFilesWindow {
     }
 
     pub fn show_item(&self, item: PathBuf) {
-        if let Some(parent) = item.parent().filter(|p| !p.as_os_str().is_empty()) {
-            self.active_pane().navigate_to(parent.to_path_buf());
-            self.active_pane().select_path(&item);
-        } else if item.is_dir() {
-            self.active_pane().navigate_to(item);
+        self.show_items(vec![item]);
+    }
+
+    pub fn show_items(&self, items: Vec<PathBuf>) {
+        if items.is_empty() {
+            self.window.present();
+            return;
+        }
+        // If revealing any dotfile while hidden files are off, enable show_hidden so it is visible.
+        let needs_hidden = items.iter().any(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with('.'))
+                .unwrap_or(false)
+        });
+        if needs_hidden && !self.state.borrow().config.show_hidden {
+            self.set_show_hidden(true);
+        }
+
+        // Group items by parent directory preserving first-seen parent order.
+        let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for item in items {
+            let parent = if let Some(p) = item.parent().filter(|p| !p.as_os_str().is_empty()) {
+                p.to_path_buf()
+            } else if item.is_dir() {
+                item.clone()
+            } else {
+                home_dir()
+            };
+            if let Some((_, list)) = groups.iter_mut().find(|(dir, _)| *dir == parent) {
+                list.push(item);
+            } else {
+                groups.push((parent, vec![item]));
+            }
+        }
+
+        let mut iter = groups.into_iter();
+        if let Some((first_dir, first_targets)) = iter.next() {
+            let pane = self.active_pane();
+            if pane.current_dir() != first_dir {
+                pane.navigate_to(first_dir);
+            }
+            pane.reload_and_select_many(first_targets);
+        }
+        for (extra_dir, extra_targets) in iter {
+            self.open_new_tab(extra_dir);
+            self.active_pane().reload_and_select_many(extra_targets);
         }
         self.window.present();
     }
 
     pub fn show_item_properties(&self, item: PathBuf) {
-        self.show_item(item);
+        self.show_items_properties(vec![item]);
+    }
+
+    pub fn show_items_properties(&self, items: Vec<PathBuf>) {
+        self.show_items(items);
         if !self.inspector_open.get() {
             self.set_inspector_open(true);
         }
@@ -1270,22 +1403,107 @@ impl AlisFilesWindow {
         self.status_vim
             .set_visible(self.state.borrow().config.vim_keybindings);
 
-        let (fs_total, fs_used) = crate::mounts::filesystem_space(&cur);
-        if fs_total > 0 {
-            let free = fs_total.saturating_sub(fs_used);
-            self.disk_meter
-                .set_fraction((fs_used as f64 / fs_total as f64).clamp(0.0, 1.0));
-            self.disk_meter.set_visible(true);
-            self.status_right.set_text(&format!("{} free", format_size(free)));
-        } else {
-            self.disk_meter.set_visible(false);
-            self.status_right.set_text("");
+        // Compute filesystem space off-thread so slow FUSE/NFS/SSHFS statvfs never blocks UI.
+        {
+            let seq = self.fs_space_gen.get().wrapping_add(1);
+            self.fs_space_gen.set(seq);
+            let cur_bg = cur.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::mounts::filesystem_space(&cur_bg));
+            });
+            let meter = self.disk_meter.clone();
+            let lbl = self.status_right.clone();
+            let gen_cell = self.fs_space_gen.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+                if gen_cell.get() != seq {
+                    return glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok((fs_total, fs_used)) => {
+                        if fs_total > 0 {
+                            let free = fs_total.saturating_sub(fs_used);
+                            meter.set_fraction((fs_used as f64 / fs_total as f64).clamp(0.0, 1.0));
+                            meter.set_visible(true);
+                            lbl.set_text(&format!("{} free", format_size(free)));
+                        } else {
+                            meter.set_visible(false);
+                            lbl.set_text("");
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                }
+            });
         }
 
         if self.inspector_open.get() && sel.is_empty() {
             self.inspector.inspect_folder(&cur, total);
         }
+        self.export_window_state();
         self.schedule_session_save();
+    }
+
+    fn export_window_state(&self) {
+        let pane = self.active_pane();
+        let cwd = pane.current_dir().to_string_lossy().to_string();
+        let selected: Vec<String> = pane
+            .selected_entries()
+            .into_iter()
+            .take(64)
+            .map(|e| e.path.to_string_lossy().to_string())
+            .collect();
+        let split_dir: Option<String> = {
+            let tabs = self.window_tabs.borrow();
+            let idx = self.active_tab_idx.get();
+            tabs.get(idx)
+                .and_then(|t| t.right.as_ref())
+                .map(|r| r.path.to_string_lossy().to_string())
+        };
+        let rt_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let target = rt_dir.join("alis-files-window-current.json");
+        let pid = std::process::id();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let payload = serde_json::json!({
+            "pid": pid,
+            "cwd": cwd,
+            "selected": selected,
+            "splitDir": split_dir,
+            "updatedAtMs": now_ms,
+        });
+        let tmp = rt_dir.join(format!("alis-files-window-current.{pid}.tmp"));
+        if let Ok(text) = serde_json::to_string(&payload) {
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&tmp)
+                {
+                    if f.write_all(text.as_bytes()).is_ok() {
+                        let _ = std::fs::rename(&tmp, &target);
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if std::fs::write(&tmp, text.as_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &target);
+                }
+            }
+        }
     }
 
     fn rebuild_tab_strip(&self) {
@@ -1343,6 +1561,7 @@ impl AlisFilesWindow {
                         let w = self.clone();
                         btn.connect_clicked(move |_| w.switch_to_window_tab(i, close_right));
                     }
+                    self.attach_button_drop_target(&btn, t.path.clone());
 
                     let close = gtk4::Button::from_icon_name("window-close-symbolic");
                     close.add_css_class("alis-tab-close");
@@ -1404,6 +1623,7 @@ impl AlisFilesWindow {
                     let w = self.clone();
                     tab_btn.connect_clicked(move |_| w.switch_to_window_tab(i, false));
                 }
+                self.attach_button_drop_target(&tab_btn, tab.left.path.clone());
                 holder.append(&tab_btn);
                 holder.append(&close);
                 strip_row.append(&holder);
@@ -1462,9 +1682,60 @@ impl AlisFilesWindow {
                 btn.add_css_class("crumb-current");
             }
             let w = self.clone();
-            btn.connect_clicked(move |_| w.active_pane().navigate_to(target.clone()));
+            let target_click = target.clone();
+            btn.connect_clicked(move |_| w.active_pane().navigate_to(target_click.clone()));
+            self.attach_button_drop_target(&btn, target);
             self.breadcrumb_box.append(&btn);
         }
+    }
+
+    fn attach_button_drop_target(&self, btn: &gtk4::Button, dest: PathBuf) {
+        let drop_target = gtk4::DropTarget::new(
+            glib::Type::INVALID,
+            gdk::DragAction::COPY | gdk::DragAction::MOVE,
+        );
+        drop_target.set_types(&[gdk::FileList::static_type(), String::static_type()]);
+        let b_enter = btn.clone();
+        drop_target.connect_enter(move |dt, _, _| {
+            b_enter.add_css_class("alis-drop-target");
+            let offered = dt
+                .current_drop()
+                .map(|d| d.actions())
+                .unwrap_or(gdk::DragAction::COPY);
+            if offered.contains(gdk::DragAction::COPY) && !offered.contains(gdk::DragAction::MOVE) {
+                gdk::DragAction::COPY
+            } else if offered.contains(gdk::DragAction::MOVE) {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::COPY
+            }
+        });
+        let b_leave = btn.clone();
+        drop_target.connect_leave(move |_| {
+            b_leave.remove_css_class("alis-drop-target");
+        });
+        let b_drop = btn.clone();
+        let w = self.clone();
+        drop_target.connect_drop(move |dt, val, _, _| {
+            b_drop.remove_css_class("alis-drop-target");
+            let paths: Vec<PathBuf> = if let Ok(fl) = val.get::<gdk::FileList>() {
+                fl.files().into_iter().filter_map(|f| f.path()).collect()
+            } else if let Ok(s) = val.get::<String>() {
+                crate::dbus::parse_uri_list(&s)
+            } else {
+                Vec::new()
+            };
+            if paths.is_empty() {
+                return false;
+            }
+            let offered = dt
+                .current_drop()
+                .map(|d| d.actions())
+                .unwrap_or(gdk::DragAction::COPY | gdk::DragAction::MOVE);
+            w.handle_drop(paths, dest.clone(), offered);
+            true
+        });
+        btn.add_controller(drop_target);
     }
 
     fn enter_path_edit(&self) {
@@ -1776,6 +2047,22 @@ impl AlisFilesWindow {
         {
             let w = self.clone();
             add(
+                "Find Duplicates…",
+                "edit-find-symbolic",
+                Box::new(move || w.open_duplicate_finder()),
+            );
+        }
+        {
+            let w = self.clone();
+            add(
+                "Paste Clipboard as File (Ctrl+Shift+V)",
+                "document-save-symbolic",
+                Box::new(move || w.paste_clipboard_as_file_into_active()),
+            );
+        }
+        {
+            let w = self.clone();
+            add(
                 "Disk Space Analyzer",
                 "drive-harddisk-symbolic",
                 Box::new(move || w.open_disk_analyzer()),
@@ -1849,6 +2136,15 @@ impl AlisFilesWindow {
             self.show_toast(&format!("Broken symbolic link: {}", entry.name), false);
             return;
         }
+        let in_trash = is_trash_dir(&self.active_pane().current_dir())
+            || entry.path.parent().is_some_and(is_trash_dir);
+        if entry.is_executable() && !in_trash {
+            match crate::alis_actions::execute_file(&entry.path) {
+                Ok(msg) => self.show_toast(&msg, false),
+                Err(e) => self.show_toast(&e, false),
+            }
+            return;
+        }
         if let Err(e) = crate::alis_actions::open_with_default_app(&entry.path) {
             self.show_toast(&e, false);
         }
@@ -1871,7 +2167,7 @@ impl AlisFilesWindow {
             self.toast_label.remove_css_class("alis-status-toast-error");
         }
         self.toast_undo_btn
-            .set_visible(with_undo && self.state.borrow().undo.can_undo());
+            .set_visible(with_undo && self.state.borrow().can_undo());
         self.status_left.set_visible(false);
         self.toast_box.set_visible(true);
         let tbox = self.toast_box.clone();
@@ -1932,7 +2228,33 @@ impl AlisFilesWindow {
     }
 
     fn handle_drop(&self, paths: Vec<PathBuf>, dest_dir: PathBuf, action: gdk::DragAction) {
-        let op = if action == gdk::DragAction::MOVE {
+        if paths.is_empty() {
+            return;
+        }
+        // Dropping onto Trash moves items to Trash cleanly with Undo.
+        if is_trash_dir(&dest_dir) {
+            self.trash_paths(paths);
+            return;
+        }
+        let is_move = if action.contains(gdk::DragAction::MOVE)
+            && !action.contains(gdk::DragAction::COPY)
+        {
+            true
+        } else if action.contains(gdk::DragAction::COPY)
+            && !action.contains(gdk::DragAction::MOVE)
+        {
+            false
+        } else {
+            // Standard desktop behavior for unmodified drags (`COPY | MOVE`):
+            // same filesystem -> Move, different filesystem -> Copy.
+            let src_dev = std::fs::symlink_metadata(&paths[0]).ok().map(|m| m.dev());
+            let dst_dev = std::fs::metadata(&dest_dir).ok().map(|m| m.dev());
+            match (src_dev, dst_dev) {
+                (Some(s), Some(d)) => s == d,
+                _ => false,
+            }
+        };
+        let op = if is_move {
             ClipboardOp::Cut
         } else {
             ClipboardOp::Copy
@@ -1941,61 +2263,221 @@ impl AlisFilesWindow {
     }
 
     fn execute_transfer(&self, paths: Vec<PathBuf>, dest_dir: PathBuf, op: ClipboardOp) {
+        if paths.is_empty() {
+            return;
+        }
+        enum TransferPrep {
+            Conflicts(Vec<crate::fs_ops::ConflictEntry>),
+            Planned(Vec<crate::fs_ops::PlannedTransfer>),
+            Err(String),
+        }
         let is_move = op == ClipboardOp::Cut;
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel::<TransferPrep>();
+        let paths_bg = paths.clone();
+        let dest_bg = dest_dir.clone();
         std::thread::spawn(move || {
-            let mut pairs = Vec::with_capacity(paths.len());
-            for src in paths {
-                let Some(name) = src.file_name() else {
-                    continue;
-                };
-                let desired = dest_dir.join(name);
-                if is_move && desired == src {
-                    continue;
+            let msg = match detect_transfer_conflicts(is_move, &paths_bg, &dest_bg) {
+                Ok(conflicts) if !conflicts.is_empty() => TransferPrep::Conflicts(conflicts),
+                Ok(_) => match plan_transfers(
+                    is_move,
+                    &paths_bg,
+                    &dest_bg,
+                    ConflictPolicy::KeepBoth,
+                    &HashMap::new(),
+                ) {
+                    Ok(planned) => TransferPrep::Planned(planned),
+                    Err(err) => TransferPrep::Err(err),
+                },
+                Err(err) => TransferPrep::Err(err),
+            };
+            let _ = tx.send(msg);
+        });
+        let w = self.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            match rx.try_recv() {
+                Ok(TransferPrep::Err(err)) => {
+                    w.show_toast(&err, false);
+                    glib::ControlFlow::Break
                 }
-                if src.is_dir() && crate::fs_ops::is_same_or_descendant(&src, &dest_dir) {
-                    let _ = tx.send(Err("Cannot move or copy a folder inside itself".into()));
-                    return;
+                Ok(TransferPrep::Planned(planned)) => {
+                    if !planned.is_empty() {
+                        w.enqueue_transfer(QueuedTransfer {
+                            is_move,
+                            planned,
+                            clear_clipboard: is_move,
+                        });
+                    }
+                    glib::ControlFlow::Break
                 }
-                let target = unique_destination(&desired);
-                pairs.push((src, target));
+                Ok(TransferPrep::Conflicts(conflicts)) => {
+                    let w_dlg = w.clone();
+                    let paths_c = paths.clone();
+                    let dest_c = dest_dir.clone();
+                    open_conflict_dialog(&w.window, conflicts, is_move, move |choice| {
+                        let Some((default_policy, per_source)) = choice else {
+                            return;
+                        };
+                        let (ptx, prx) = std::sync::mpsc::channel();
+                        let paths_p = paths_c.clone();
+                        let dest_p = dest_c.clone();
+                        std::thread::spawn(move || {
+                            let res =
+                                plan_transfers(is_move, &paths_p, &dest_p, default_policy, &per_source);
+                            let _ = ptx.send(res);
+                        });
+                        let w_done = w_dlg.clone();
+                        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+                            match prx.try_recv() {
+                                Ok(Ok(planned)) if planned.is_empty() => {
+                                    w_done.show_toast("Skipped conflicting item(s)", false);
+                                    glib::ControlFlow::Break
+                                }
+                                Ok(Ok(planned)) => {
+                                    w_done.enqueue_transfer(QueuedTransfer {
+                                        is_move,
+                                        planned,
+                                        clear_clipboard: is_move,
+                                    });
+                                    glib::ControlFlow::Break
+                                }
+                                Ok(Err(err)) => {
+                                    w_done.show_toast(&err, false);
+                                    glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    glib::ControlFlow::Break
+                                }
+                            }
+                        });
+                    });
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
             }
-            let _ = tx.send(transfer_batch(is_move, &pairs));
+        });
+    }
+
+    fn enqueue_transfer(&self, job: QueuedTransfer) {
+        self.transfer_queue.borrow_mut().push_back(job);
+        if self.transfer_active_cancel.borrow().is_none() {
+            self.pump_transfer_queue();
+        } else {
+            let queued = self.transfer_queue.borrow().len();
+            self.show_toast(&format!("Queued transfer ({queued} pending)"), false);
+        }
+    }
+
+    fn pump_transfer_queue(&self) {
+        let Some(job) = self.transfer_queue.borrow_mut().pop_front() else {
+            self.transfer_bar.set_visible(false);
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.transfer_active_cancel.borrow_mut() = Some(cancel.clone());
+        self.transfer_cancel_btn.set_sensitive(true);
+        self.transfer_progress.set_fraction(0.0);
+        let verb = if job.is_move { "Moving" } else { "Copying" };
+        self.transfer_label
+            .set_text(&format!("{verb} {} item(s)…", job.planned.len()));
+        self.transfer_bar.set_visible(true);
+
+        let planned = job.planned;
+        let is_move = job.is_move;
+        let clear_clipboard = job.clear_clipboard;
+        let items_total = planned.len() as u64;
+        let progress = TransferProgress::new(items_total, 0, cancel.clone(), None);
+        let progress_bg = progress.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let srcs: Vec<PathBuf> = planned.iter().map(|p| p.source.clone()).collect();
+            let est = estimate_transfer_bytes(&srcs);
+            progress_bg.bytes_total.store(est, Ordering::Relaxed);
+            let res = execute_planned_transfers(is_move, &planned, Some(&progress_bg));
+            let _ = tx.send(res);
         });
 
         let w = self.clone();
-        glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+        glib::timeout_add_local(std::time::Duration::from_millis(55), move || {
+            let done_items = progress.items_done.load(Ordering::Relaxed);
+            let tot_items = progress.items_total.load(Ordering::Relaxed).max(1);
+            let done_bytes = progress.bytes_done.load(Ordering::Relaxed);
+            let tot_bytes = progress.bytes_total.load(Ordering::Relaxed);
+            let frac = if tot_bytes > 0 && done_bytes > 0 {
+                (done_bytes as f64 / tot_bytes as f64).clamp(0.0, 1.0)
+            } else {
+                (done_items as f64 / tot_items as f64).clamp(0.0, 1.0)
+            };
+            w.transfer_progress.set_fraction(frac);
+            let cur_name = progress
+                .current_item
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let pending_extra = w.transfer_queue.borrow().len();
+            let queue_suffix = if pending_extra > 0 {
+                format!(" (+{pending_extra} queued)")
+            } else {
+                String::new()
+            };
+            if cur_name.is_empty() {
+                w.transfer_label.set_text(&format!(
+                    "{verb} {done_items}/{tot_items}…{queue_suffix}"
+                ));
+            } else {
+                w.transfer_label.set_text(&format!(
+                    "{verb} {cur_name} ({done_items}/{tot_items}){queue_suffix}"
+                ));
+            }
+
             match rx.try_recv() {
-                Ok(Ok((created, moved))) => {
-                    if !created.is_empty() {
-                        let n = created.len();
-                        w.state.borrow_mut().undo.push(UndoAction::Created {
-                            label: format!("Copy {n} item(s)"),
-                            paths: created,
-                        });
-                        w.show_toast(&format!("Copied {n} item(s)"), true);
-                    } else if !moved.is_empty() {
-                        let n = moved.len();
-                        {
-                            let mut st = w.state.borrow_mut();
-                            st.clipboard.paths.clear();
-                            st.clipboard.op = None;
-                            st.undo.push(UndoAction::Moved {
-                                label: format!("Move {n} item(s)"),
-                                pairs: moved,
+                Ok(Ok(outcome)) => {
+                    *w.transfer_active_cancel.borrow_mut() = None;
+                    if !is_move {
+                        if !outcome.created.is_empty() {
+                            let n = outcome.created.len();
+                            w.state.borrow().push_undo(UndoAction::Created {
+                                label: format!("Copy {n} item(s)"),
+                                paths: outcome.created,
                             });
+                            w.show_toast(&format!("Copied {} item(s)", outcome.count), true);
+                        } else if outcome.count > 0 {
+                            // Merged into pre-existing folder(s): do not push undo that would trash target dir
+                            w.show_toast(&format!("Merged {} item(s)", outcome.count), false);
                         }
-                        w.show_toast(&format!("Moved {n} item(s)"), true);
+                    } else if outcome.count > 0 {
+                        if clear_clipboard {
+                            crate::ui::clear_system_clipboard(&w.state);
+                        }
+                        if !outcome.moved.is_empty() {
+                            let n = outcome.moved.len();
+                            w.state.borrow().push_undo(UndoAction::Moved {
+                                label: format!("Move {n} item(s)"),
+                                pairs: outcome.moved,
+                            });
+                            w.show_toast(&format!("Moved {} item(s)", outcome.count), true);
+                        } else {
+                            w.show_toast(&format!("Merged {} item(s)", outcome.count), false);
+                        }
                     }
                     w.reload_all_panes();
+                    w.pump_transfer_queue();
                     glib::ControlFlow::Break
                 }
                 Ok(Err(err)) => {
+                    *w.transfer_active_cancel.borrow_mut() = None;
                     w.show_toast(&err, false);
                     w.reload_all_panes();
+                    w.pump_transfer_queue();
                     glib::ControlFlow::Break
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    *w.transfer_active_cancel.borrow_mut() = None;
+                    w.pump_transfer_queue();
+                    glib::ControlFlow::Break
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
             }
         });
@@ -2008,6 +2490,10 @@ impl AlisFilesWindow {
             return;
         }
         let paths = self.active_pane().action_paths();
+        self.trash_paths(paths);
+    }
+
+    fn trash_paths(&self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
         }
@@ -2020,13 +2506,21 @@ impl AlisFilesWindow {
             Ok(Ok(records)) => {
                 if !records.is_empty() {
                     let n = records.len();
-                    w.state.borrow_mut().undo.push(UndoAction::Trashed {
-                        label: format!("Trash {n} item(s)"),
-                        items: records,
-                    });
+                    let undo_items: Vec<_> = records
+                        .into_iter()
+                        .filter(|r| !r.trash_file.as_os_str().is_empty())
+                        .collect();
+                    let can_undo_trash = !undo_items.is_empty();
+                    if can_undo_trash {
+                        let un = undo_items.len();
+                        w.state.borrow().push_undo(UndoAction::Trashed {
+                            label: format!("Trash {un} item(s)"),
+                            items: undo_items,
+                        });
+                    }
                     w.sidebar.rebuild_places();
                     w.reload_all_panes();
-                    w.show_toast(&format!("Moved {n} item(s) to Trash"), true);
+                    w.show_toast(&format!("Moved {n} item(s) to Trash"), can_undo_trash);
                 }
                 glib::ControlFlow::Break
             }
@@ -2060,16 +2554,11 @@ impl AlisFilesWindow {
                         let _ = tx.send(Err(err));
                         return;
                     }
-                    if in_trash {
-                        for p in &ps {
-                            if let Some(name) =
-                                p.file_name().map(|n| n.to_string_lossy().to_string())
-                            {
-                                let _ = std::fs::remove_file(
-                                    crate::model::trash_info_dir()
-                                        .join(format!("{name}.trashinfo")),
-                                );
-                            }
+                    for p in &ps {
+                        if (in_trash || is_in_any_trash(p))
+                            && let Some(info_p) = trash_info_path_for(p)
+                        {
+                            let _ = std::fs::remove_file(info_p);
                         }
                     }
                     let _ = tx.send(Ok(()));
@@ -2115,53 +2604,55 @@ impl AlisFilesWindow {
     }
 
     fn perform_undo(&self) {
-        let mut mgr = std::mem::take(&mut self.state.borrow_mut().undo);
-        let w = self.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let res = mgr.undo();
-            let _ = tx.send((mgr, res));
-        });
-        glib::timeout_add_local(std::time::Duration::from_millis(25), move || match rx.try_recv() {
-            Ok((mgr, res)) => {
-                w.state.borrow_mut().undo = mgr;
-                match res {
-                    Ok(Some(msg)) => {
-                        w.sidebar.rebuild_places();
-                        w.reload_all_panes();
-                        w.show_toast(&msg, false);
-                    }
-                    Ok(None) => w.show_toast("Nothing to undo", false),
-                    Err(e) => {
-                        w.reload_all_panes();
-                        w.show_toast(&e, false);
-                    }
-                }
-                glib::ControlFlow::Break
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
-            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-        });
+        self.run_undo_or_redo(true);
     }
 
     fn perform_redo(&self) {
-        let mut mgr = std::mem::take(&mut self.state.borrow_mut().undo);
+        self.run_undo_or_redo(false);
+    }
+
+    fn run_undo_or_redo(&self, is_undo: bool) {
+        let (undo_arc, busy_cell) = {
+            let st = self.state.borrow();
+            (st.undo.clone(), st.undo_busy.clone())
+        };
+        if busy_cell.get() {
+            self.show_toast("An undo/redo operation is already in progress", false);
+            return;
+        }
+        busy_cell.set(true);
         let w = self.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let res = mgr.redo();
-            let _ = tx.send((mgr, res));
+            let res = match undo_arc.lock() {
+                Ok(mut u) => {
+                    if is_undo {
+                        u.undo()
+                    } else {
+                        u.redo()
+                    }
+                }
+                Err(_) => Err("Undo history lock poisoned".into()),
+            };
+            let _ = tx.send(res);
         });
         glib::timeout_add_local(std::time::Duration::from_millis(25), move || match rx.try_recv() {
-            Ok((mgr, res)) => {
-                w.state.borrow_mut().undo = mgr;
+            Ok(res) => {
+                busy_cell.set(false);
                 match res {
                     Ok(Some(msg)) => {
                         w.sidebar.rebuild_places();
                         w.reload_all_panes();
-                        w.show_toast(&msg, true);
+                        w.show_toast(&msg, !is_undo);
                     }
-                    Ok(None) => w.show_toast("Nothing to redo", false),
+                    Ok(None) => w.show_toast(
+                        if is_undo {
+                            "Nothing to undo"
+                        } else {
+                            "Nothing to redo"
+                        },
+                        false,
+                    ),
                     Err(e) => {
                         w.reload_all_panes();
                         w.show_toast(&e, false);
@@ -2169,7 +2660,10 @@ impl AlisFilesWindow {
                 }
                 glib::ControlFlow::Break
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                busy_cell.set(false);
+                glib::ControlFlow::Break
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
         });
     }
@@ -2195,7 +2689,7 @@ impl AlisFilesWindow {
                     .try_recv()
                 {
                     Ok(Ok(created)) => {
-                        w_ui.state.borrow_mut().undo.push(UndoAction::Created {
+                        w_ui.state.borrow().push_undo(UndoAction::Created {
                             label: format!("Create folder '{name}'"),
                             paths: vec![created.clone()],
                         });
@@ -2235,7 +2729,7 @@ impl AlisFilesWindow {
                     .try_recv()
                 {
                     Ok(Ok(created)) => {
-                        w_ui.state.borrow_mut().undo.push(UndoAction::Created {
+                        w_ui.state.borrow().push_undo(UndoAction::Created {
                             label: format!("Create file '{name}'"),
                             paths: vec![created.clone()],
                         });
@@ -2282,7 +2776,7 @@ impl AlisFilesWindow {
                         } else {
                             format!("Created '{clean}'")
                         };
-                        w_ui.state.borrow_mut().undo.push(UndoAction::Created {
+                        w_ui.state.borrow().push_undo(UndoAction::Created {
                             label: msg.clone(),
                             paths: vec![created.clone()],
                         });
@@ -2343,7 +2837,7 @@ impl AlisFilesWindow {
                 {
                     Ok(Ok(dest)) => {
                         if dest != orig_path {
-                            w_ui.state.borrow_mut().undo.push(UndoAction::Moved {
+                            w_ui.state.borrow().push_undo(UndoAction::Moved {
                                 label: format!("Rename '{tname}'"),
                                 pairs: vec![(orig_path.clone(), dest.clone())],
                             });
@@ -2371,7 +2865,7 @@ impl AlisFilesWindow {
         open_bulk_rename_dialog(&self.window, paths, move |pairs| {
             let n = pairs.len();
             if n > 0 {
-                w.state.borrow_mut().undo.push(UndoAction::Moved {
+                w.state.borrow().push_undo(UndoAction::Moved {
                     label: format!("Bulk rename {n} item(s)"),
                     pairs,
                 });
@@ -2408,7 +2902,7 @@ impl AlisFilesWindow {
             glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
                 match rx.try_recv() {
                     Ok(Ok(archive_path)) => {
-                        w_ui.state.borrow_mut().undo.push(UndoAction::Created {
+                        w_ui.state.borrow().push_undo(UndoAction::Created {
                             label: "Create archive".into(),
                             paths: vec![archive_path.clone()],
                         });
@@ -2439,7 +2933,7 @@ impl AlisFilesWindow {
             match rx.try_recv() {
                 Ok(Ok(out_dir)) => {
                     if into_subfolder {
-                        w.state.borrow_mut().undo.push(UndoAction::Created {
+                        w.state.borrow().push_undo(UndoAction::Created {
                             label: "Extract archive".into(),
                             paths: vec![out_dir.clone()],
                         });
@@ -2459,6 +2953,113 @@ impl AlisFilesWindow {
                 Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
             }
         });
+    }
+
+    fn paste_clipboard_as_file_into_active(&self) {
+        let dir = self.active_pane().current_dir();
+        if is_trash_dir(&dir) {
+            self.show_toast("Cannot paste a new file inside Trash", false);
+            return;
+        }
+        let w = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::alis_actions::paste_clipboard_as_file(&dir));
+        });
+        glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+            match rx.try_recv() {
+                Ok(Ok((created, msg))) => {
+                    w.state.borrow().push_undo(UndoAction::Created {
+                        label: msg.clone(),
+                        paths: vec![created.clone()],
+                    });
+                    w.active_pane().reload_and_select(Some(created));
+                    w.show_toast(&msg, true);
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(err)) => {
+                    w.show_toast(&err, false);
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            }
+        });
+    }
+
+    fn open_duplicate_finder(&self) {
+        let dir = self.active_pane().current_dir();
+        if is_trash_dir(&dir) {
+            self.show_toast("Duplicate Finder is unavailable inside Trash", false);
+            return;
+        }
+        let w1 = self.clone();
+        let w2 = self.clone();
+        open_duplicate_finder_dialog(
+            &self.window,
+            dir,
+            Rc::new(move |p| w1.show_item(p)),
+            Rc::new(move |ps| w2.trash_paths(ps)),
+        );
+    }
+
+    fn prompt_create_symlink(&self, target: PathBuf, dest_dir: PathBuf) {
+        let base_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "link".into());
+        let default_name = format!("Link to {base_name}");
+        let w = self.clone();
+        open_name_prompt(
+            &self.window,
+            "Create Symbolic Link",
+            "Symlink name:",
+            &default_name,
+            "Create Link",
+            move |name| {
+                let tgt = target.clone();
+                let dd = dest_dir.clone();
+                let nm = name.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(create_symlink(&tgt, &dd, Some(&nm)));
+                });
+                let w_ui = w.clone();
+                glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+                    match rx.try_recv() {
+                        Ok(Ok(created)) => {
+                            let msg = format!("Created symlink '{name}'");
+                            w_ui.state.borrow().push_undo(UndoAction::Created {
+                                label: msg.clone(),
+                                paths: vec![created.clone()],
+                            });
+                            w_ui.active_pane().reload_and_select(Some(created));
+                            w_ui.show_toast(&msg, true);
+                            glib::ControlFlow::Break
+                        }
+                        Ok(Err(e)) => {
+                            w_ui.show_toast(&e, false);
+                            glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    }
+                });
+            },
+        );
+    }
+
+    fn follow_symlink(&self, path: PathBuf) {
+        match resolve_symlink_target(&path) {
+            Ok(resolved) => {
+                if resolved.is_dir() {
+                    self.active_pane().navigate_to(resolved);
+                } else {
+                    self.show_item(resolved);
+                }
+            }
+            Err(e) => self.show_toast(&e, false),
+        }
     }
 
     fn open_disk_analyzer(&self) {
@@ -2560,6 +3161,14 @@ impl AlisFilesWindow {
                     let w = self.clone();
                     add_item("Paste", "edit-paste-symbolic", Box::new(move || w.paste_into_active()));
                 }
+                {
+                    let w = self.clone();
+                    add_item(
+                        "Paste Clipboard as File",
+                        "document-save-symbolic",
+                        Box::new(move || w.paste_clipboard_as_file_into_active()),
+                    );
+                }
                 add_sep();
                 {
                     let dir = current_dir.clone();
@@ -2587,6 +3196,14 @@ impl AlisFilesWindow {
                                 Rc::new(move |t| w2.active_pane().navigate_to(t)),
                             );
                         }),
+                    );
+                }
+                {
+                    let w = self.clone();
+                    add_item(
+                        "Find Duplicates…",
+                        "edit-find-symbolic",
+                        Box::new(move || w.open_duplicate_finder()),
                     );
                 }
                 {
@@ -2665,12 +3282,23 @@ impl AlisFilesWindow {
             let all_paths: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
 
             if selected.len() == 1 {
+                let is_exec = first.is_executable() && !in_trash;
                 {
                     let e = first.clone();
                     let w = self.clone();
                     add_item(
-                        if e.is_dir { "Open" } else { "Open with Default App" },
-                        "document-open-symbolic",
+                        if e.is_dir {
+                            "Open"
+                        } else if is_exec {
+                            "Execute"
+                        } else {
+                            "Open with Default App"
+                        },
+                        if is_exec {
+                            "media-playback-start-symbolic"
+                        } else {
+                            "document-open-symbolic"
+                        },
                         Box::new(move || {
                             if e.is_dir {
                                 w.active_pane().navigate_to(e.path.clone());
@@ -2680,13 +3308,40 @@ impl AlisFilesWindow {
                         }),
                     );
                 }
+                if is_exec {
+                    {
+                        let p = first.path.clone();
+                        let w = self.clone();
+                        add_item(
+                            "Execute in Terminal",
+                            "utilities-terminal-symbolic",
+                            Box::new(move || match crate::alis_actions::execute_in_terminal(&p) {
+                                Ok(msg) => w.show_toast(&msg, false),
+                                Err(e) => w.show_toast(&e, false),
+                            }),
+                        );
+                    }
+                    {
+                        let p = first.path.clone();
+                        let w = self.clone();
+                        add_item(
+                            "Open with Default App",
+                            "document-open-symbolic",
+                            Box::new(move || {
+                                if let Err(e) = crate::alis_actions::open_with_default_app(&p) {
+                                    w.show_toast(&e, false);
+                                }
+                            }),
+                        );
+                    }
+                }
                 if first.is_dir {
                     let p = first.path.clone();
                     let w = self.clone();
                     add_item(
                         "Open in New Tab",
                         "tab-new-symbolic",
-                        Box::new(move || w.active_pane().open_new_tab(p.clone())),
+                        Box::new(move || w.open_new_tab(p.clone())),
                     );
                 } else {
                     let p = first.path.clone();
@@ -2697,9 +3352,62 @@ impl AlisFilesWindow {
                         Box::new(move || w.open_quicklook_for(&p)),
                     );
                 }
+                if !first.is_broken_symlink {
+                    let apps = crate::properties::list_apps_for_path(&first.path);
+                    if !apps.is_empty() {
+                        let open_with_btn = gtk4::MenuButton::new();
+                        let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let img = gtk4::Image::from_icon_name("system-run-symbolic");
+                        img.set_pixel_size(15);
+                        let lbl = gtk4::Label::new(Some("Open With…"));
+                        lbl.set_xalign(0.0);
+                        lbl.set_hexpand(true);
+                        hbox.append(&img);
+                        hbox.append(&lbl);
+                        open_with_btn.set_child(Some(&hbox));
+                        open_with_btn.set_has_frame(false);
+                        open_with_btn.set_focus_on_click(false);
+                        open_with_btn.add_css_class("alis-sidebar-row");
+
+                        let sub_pop = gtk4::Popover::new();
+                        let sub_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                        for app in apps.into_iter().take(12) {
+                            let ab = gtk4::Button::with_label(&app.name);
+                            ab.set_has_frame(false);
+                            ab.set_focus_on_click(false);
+                            ab.add_css_class("alis-sidebar-row");
+                            let p_open = first.path.clone();
+                            let app_id = app.id.clone();
+                            let w_open = self.clone();
+                            let sp = sub_pop.clone();
+                            let parent_pop = popover.clone();
+                            ab.connect_clicked(move |_| {
+                                sp.popdown();
+                                parent_pop.popdown();
+                                match crate::properties::launch_with_app(&p_open, &app_id) {
+                                    Ok(msg) => w_open.show_toast(&msg, false),
+                                    Err(e) => w_open.show_toast(&e, false),
+                                }
+                            });
+                            sub_box.append(&ab);
+                        }
+                        sub_pop.set_child(Some(&sub_box));
+                        open_with_btn.set_popover(Some(&sub_pop));
+                        menu_box.append(&open_with_btn);
+                    }
+                }
+                if first.is_symlink && !first.is_broken_symlink {
+                    let p = first.path.clone();
+                    let w = self.clone();
+                    add_item(
+                        "Follow Symlink Target",
+                        "go-jump-symbolic",
+                        Box::new(move || w.follow_symlink(p.clone())),
+                    );
+                }
             }
 
-            // Exclusive Alis Actions (A4)
+            // Exclusive Alis Actions (A4 + Ecosystem Upgrades)
             let mut has_alis_action = false;
             if selected.len() == 1 && first.supports_wallpaper() {
                 add_sep();
@@ -2714,6 +3422,82 @@ impl AlisFilesWindow {
                         w.run_bg_action(move || crate::alis_actions::set_as_alis_wallpaper(&p2));
                     }),
                 );
+            }
+            if selected.len() == 1 && first.supports_image_tools() {
+                if !has_alis_action {
+                    add_sep();
+                    has_alis_action = true;
+                }
+                {
+                    let p = first.path.clone();
+                    let w = self.clone();
+                    add_item(
+                        "Recolor to Alis Theme",
+                        "applications-graphics-symbolic",
+                        Box::new(move || {
+                            w.show_toast("Recoloring image to Alis theme…", false);
+                            let p2 = p.clone();
+                            let w_ui = w.clone();
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(crate::alis_actions::recolor_to_alis_theme(&p2));
+                            });
+                            glib::timeout_add_local(
+                                std::time::Duration::from_millis(60),
+                                move || match rx.try_recv() {
+                                    Ok(Ok((created, msg))) => {
+                                        w_ui.state.borrow().push_undo(UndoAction::Created {
+                                            label: msg.clone(),
+                                            paths: vec![created.clone()],
+                                        });
+                                        w_ui.active_pane().reload_and_select(Some(created));
+                                        w_ui.show_toast(&msg, true);
+                                        glib::ControlFlow::Break
+                                    }
+                                    Ok(Err(err)) => {
+                                        w_ui.show_toast(&err, false);
+                                        glib::ControlFlow::Break
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                        glib::ControlFlow::Break
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                        glib::ControlFlow::Continue
+                                    }
+                                },
+                            );
+                        }),
+                    );
+                }
+                {
+                    let p = first.path.clone();
+                    let w = self.clone();
+                    add_item(
+                        "Quick-Annotate",
+                        "document-edit-symbolic",
+                        Box::new(move || {
+                            let p2 = p.clone();
+                            w.run_bg_action(move || {
+                                crate::alis_actions::quick_annotate_image(&p2)
+                            });
+                        }),
+                    );
+                }
+                {
+                    let p = first.path.clone();
+                    let w = self.clone();
+                    add_item(
+                        "Extract Text (OCR)",
+                        "edit-find-symbolic",
+                        Box::new(move || {
+                            w.show_toast("Running OCR…", false);
+                            let p2 = p.clone();
+                            w.run_bg_action(move || {
+                                crate::alis_actions::ocr_image(&p2).map(|(_, msg)| msg)
+                            });
+                        }),
+                    );
+                }
             }
             let audio_paths: Vec<PathBuf> = selected
                 .iter()
@@ -2767,6 +3551,22 @@ impl AlisFilesWindow {
                     }),
                 );
             }
+            if !in_trash {
+                if !has_alis_action {
+                    add_sep();
+                    has_alis_action = true;
+                }
+                let ps_pin = all_paths.clone();
+                let w = self.clone();
+                add_item(
+                    "Pin to Desktop",
+                    "view-pin-symbolic",
+                    Box::new(move || {
+                        let ps = ps_pin.clone();
+                        w.run_bg_action(move || crate::alis_actions::pin_to_desktop(&ps));
+                    }),
+                );
+            }
             let file_paths: Vec<PathBuf> = selected
                 .iter()
                 .filter(|e| !e.is_dir)
@@ -2777,12 +3577,23 @@ impl AlisFilesWindow {
                     add_sep();
                 }
                 let w = self.clone();
+                let ps_send = file_paths.clone();
                 add_item(
                     "Send to Alis Companion",
                     "mail-send-symbolic",
                     Box::new(move || {
-                        let ps = file_paths.clone();
+                        let ps = ps_send.clone();
                         w.run_bg_action(move || crate::alis_actions::send_to_alis_companion(&ps));
+                    }),
+                );
+                let w2 = self.clone();
+                let ps_ask = file_paths.clone();
+                add_item(
+                    "Ask Alis Companion",
+                    "chat-bubble-text-symbolic",
+                    Box::new(move || {
+                        let ps = ps_ask.clone();
+                        w2.run_bg_action(move || crate::alis_actions::ask_alis_companion(&ps, ""));
                     }),
                 );
             }
@@ -2800,21 +3611,46 @@ impl AlisFilesWindow {
                         let ps2 = ps.clone();
                         let (tx, rx) = std::sync::mpsc::channel();
                         std::thread::spawn(move || {
-                            let mut ok_count = 0usize;
+                            let mut restored = Vec::new();
+                            let mut errors = Vec::new();
                             for p in &ps2 {
-                                if restore_from_trash(p).is_ok() {
-                                    ok_count += 1;
+                                match restore_from_trash(p) {
+                                    Ok(target) => restored.push(target),
+                                    Err(err) => errors.push(err),
                                 }
                             }
-                            let _ = tx.send(ok_count);
+                            let _ = tx.send((restored, errors));
                         });
                         glib::timeout_add_local(
                             std::time::Duration::from_millis(30),
                             move || match rx.try_recv() {
-                                Ok(ok_count) => {
+                                Ok((restored, errors)) => {
+                                    let ok_count = restored.len();
+                                    if !restored.is_empty() {
+                                        w2.state.borrow().push_undo(UndoAction::Created {
+                                            label: format!("Restore {ok_count} item(s)"),
+                                            paths: restored,
+                                        });
+                                    }
                                     w2.sidebar.rebuild_places();
                                     w2.reload_all_panes();
-                                    w2.show_toast(&format!("Restored {ok_count} item(s)"), false);
+                                    if ok_count == 0 && !errors.is_empty() {
+                                        w2.show_toast(&errors[0], false);
+                                    } else if !errors.is_empty() {
+                                        w2.show_toast(
+                                            &format!(
+                                                "Restored {ok_count} item(s) ({} failed: {})",
+                                                errors.len(),
+                                                errors[0]
+                                            ),
+                                            true,
+                                        );
+                                    } else {
+                                        w2.show_toast(
+                                            &format!("Restored {ok_count} item(s)"),
+                                            true,
+                                        );
+                                    }
                                     glib::ControlFlow::Break
                                 }
                                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2841,6 +3677,16 @@ impl AlisFilesWindow {
                 {
                     let w = self.clone();
                     add_item("Copy", "edit-copy-symbolic", Box::new(move || w.copy_selected()));
+                }
+                if selected.len() == 1 {
+                    let target = first.path.clone();
+                    let dir = current_dir.clone();
+                    let w = self.clone();
+                    add_item(
+                        "Create Symlink…",
+                        "insert-link-symbolic",
+                        Box::new(move || w.prompt_create_symlink(target.clone(), dir.clone())),
+                    );
                 }
                 {
                     let w = self.clone();
@@ -3036,6 +3882,25 @@ impl AlisFilesWindow {
         }
         {
             let w = w.clone();
+            add_cmd("Find Duplicate Files…", "Scan current folder for exact content duplicates", "edit-find-symbolic", Rc::new(move || w.open_duplicate_finder()));
+        }
+        {
+            let w = w.clone();
+            add_cmd("Paste Clipboard as File", "Save clipboard image or text to a timestamped file (Ctrl+Shift+V)", "document-save-symbolic", Rc::new(move || w.paste_clipboard_as_file_into_active()));
+        }
+        {
+            let w = w.clone();
+            add_cmd("Pin Selected to Desktop", "Create Alis desktop shortcut(s) for selected items", "view-pin-symbolic", Rc::new(move || {
+                let ps = w.active_pane().action_paths();
+                if ps.is_empty() {
+                    w.show_toast("Select item(s) to pin to Desktop", false);
+                } else {
+                    w.run_bg_action(move || crate::alis_actions::pin_to_desktop(&ps));
+                }
+            }));
+        }
+        {
+            let w = w.clone();
             add_cmd("Bulk Rename Selected", "Batch rename with find/replace & numbering", "document-edit-symbolic", Rc::new(move || {
                 let ps = w.active_pane().selected_paths();
                 w.open_bulk_rename(ps);
@@ -3215,6 +4080,7 @@ impl AlisFilesWindow {
             KeyCommand::Copy => self.copy_selected(),
             KeyCommand::Cut => self.cut_selected(),
             KeyCommand::Paste => self.paste_into_active(),
+            KeyCommand::PasteAsFile => self.paste_clipboard_as_file_into_active(),
             KeyCommand::Undo => self.perform_undo(),
             KeyCommand::Redo => self.perform_redo(),
             KeyCommand::Trash => self.trash_selected(),

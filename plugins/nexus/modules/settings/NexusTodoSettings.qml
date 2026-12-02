@@ -290,7 +290,7 @@ SettingsCardSection {
                     from: 1
                     to: 6
                     stepSize: 1
-                    onValueChanged:
+                    onValueModified: value =>
                         Config.setNestedValue("todo.nexus.dailyNote.plannerHeadingLevel", value)
                 }
 
@@ -303,7 +303,7 @@ SettingsCardSection {
                     from: 5
                     to: 240
                     stepSize: 5
-                    onValueChanged:
+                    onValueModified: value =>
                         Config.setNestedValue("todo.nexus.dailyNote.defaultDurationMinutes", value)
                 }
             }

@@ -326,15 +326,26 @@ fn update_badge_label(lbl: &gtk4::Label, badge: Option<GitBadge>) {
     }
 }
 
-fn drag_action_from_drop(drop: Option<gdk::Drop>) -> gdk::DragAction {
+/// Single-bit action returned to GTK4 during `enter`/`motion` hover feedback.
+fn drag_action_for_hover(drop: Option<gdk::Drop>) -> gdk::DragAction {
     let action = drop
         .map(|d| d.actions())
         .unwrap_or(gdk::DragAction::COPY);
-    if action.contains(gdk::DragAction::MOVE) && !action.contains(gdk::DragAction::COPY) {
+    if action.contains(gdk::DragAction::COPY) && !action.contains(gdk::DragAction::MOVE) {
+        gdk::DragAction::COPY
+    } else if action.contains(gdk::DragAction::MOVE) {
         gdk::DragAction::MOVE
     } else {
         gdk::DragAction::COPY
     }
+}
+
+/// Offered drag actions forwarded to `handle_drop` so unmodified drags (`COPY | MOVE`)
+/// can resolve same-FS -> Move vs cross-FS -> Copy, while explicit modifiers win.
+fn drag_actions_from_drop(drop: Option<gdk::Drop>) -> gdk::DragAction {
+    drop.map(|d| d.actions())
+        .filter(|a| !a.is_empty())
+        .unwrap_or(gdk::DragAction::COPY | gdk::DragAction::MOVE)
 }
 
 fn point_in_root(widget: &impl IsA<gtk4::Widget>, root: &gtk4::Box, x: f64, y: f64) -> (f64, f64) {
@@ -391,6 +402,7 @@ pub struct PaneCallbacks {
     pub on_context_menu: ContextMenuCallback,
     pub on_drop_files: Rc<dyn Fn(Vec<PathBuf>, PathBuf, gdk::DragAction)>,
     pub on_open_file: Rc<dyn Fn(FileEntry)>,
+    pub on_open_new_tab: Rc<dyn Fn(PathBuf)>,
 }
 
 #[derive(Clone)]
@@ -751,7 +763,7 @@ impl BrowserPane {
                     if paths.is_empty() {
                         return false;
                     }
-                    let chosen = drag_action_from_drop(target.current_drop());
+                    let chosen = drag_actions_from_drop(target.current_drop());
                     (p.callbacks.on_drop_files)(paths, p.current_dir(), chosen);
                     true
                 });
@@ -797,7 +809,7 @@ impl BrowserPane {
                 if paths.is_empty() {
                     return false;
                 }
-                let chosen = drag_action_from_drop(target.current_drop());
+                let chosen = drag_actions_from_drop(target.current_drop());
                 (p.callbacks.on_drop_files)(paths, p.current_dir(), chosen);
                 true
             });
@@ -840,6 +852,29 @@ impl BrowserPane {
             item_widget.add_controller(rc);
         }
 
+        // Middle-click on a folder opens it in a new tab
+        {
+            let p = self.clone();
+            let li_weak = list_item.downgrade();
+            let mc = gtk4::GestureClick::new();
+            mc.set_button(gdk::BUTTON_MIDDLE);
+            mc.connect_pressed(move |gesture, _, _, _| {
+                if let Some(dir) = li_weak
+                    .upgrade()
+                    .and_then(|li| li.item())
+                    .and_downcast::<FileEntryObject>()
+                    .and_then(|o| o.entry())
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.path)
+                {
+                    (p.callbacks.on_focus)();
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    p.open_new_tab(dir);
+                }
+            });
+            item_widget.add_controller(mc);
+        }
+
         // Wayland Cross-App DragSource (dragging selected or hovered unselected item)
         {
             let p = self.clone();
@@ -867,6 +902,42 @@ impl BrowserPane {
                     &glib::Bytes::from_owned(uri_list.into_bytes()),
                 );
                 Some(gdk::ContentProvider::new_union(&[p_files, p_uri]))
+            });
+            let p_begin = self.clone();
+            drag.connect_drag_begin(move |_, gdk_drag| {
+                let sel = p_begin.selected_paths();
+                if sel.is_empty() {
+                    return;
+                }
+                let text = if sel.len() == 1 {
+                    sel[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "1 item".to_string())
+                } else {
+                    format!("{} items", sel.len())
+                };
+                let badge = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                badge.add_css_class("alis-drag-pill");
+                let icon_name = if sel.len() == 1 && sel[0].is_dir() {
+                    "folder-symbolic"
+                } else if sel.len() == 1 {
+                    "text-x-generic-symbolic"
+                } else {
+                    "edit-copy-symbolic"
+                };
+                let img = gtk4::Image::from_icon_name(icon_name);
+                let lbl = gtk4::Label::new(Some(&text));
+                lbl.set_max_width_chars(28);
+                lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                badge.append(&img);
+                badge.append(&lbl);
+                badge.set_margin_start(8);
+                badge.set_margin_end(8);
+                badge.set_margin_top(4);
+                badge.set_margin_bottom(4);
+                let drag_icon = gtk4::DragIcon::for_drag(gdk_drag);
+                drag_icon.set_child(Some(&badge));
             });
             item_widget.add_controller(drag);
         }
@@ -910,7 +981,7 @@ impl BrowserPane {
                     .unwrap_or(false);
                 if is_dir {
                     iw_enter.add_css_class("alis-drop-target");
-                    drag_action_from_drop(target.current_drop())
+                    drag_action_for_hover(target.current_drop())
                 } else {
                     target.reject();
                     gdk::DragAction::empty()
@@ -924,7 +995,7 @@ impl BrowserPane {
                     .map(|o| o.is_dir())
                     .unwrap_or(false);
                 if is_dir {
-                    drag_action_from_drop(target.current_drop())
+                    drag_action_for_hover(target.current_drop())
                 } else {
                     target.reject();
                     gdk::DragAction::empty()
@@ -956,7 +1027,7 @@ impl BrowserPane {
                 else {
                     return false;
                 };
-                let chosen = drag_action_from_drop(target.current_drop());
+                let chosen = drag_actions_from_drop(target.current_drop());
                 (p.callbacks.on_drop_files)(paths, dest_dir, chosen);
                 true
             });
@@ -1701,8 +1772,7 @@ impl BrowserPane {
     }
 
     pub fn open_new_tab(&self, path: PathBuf) {
-        self.apply_tab_state(TabState::new(path), true);
-        (self.callbacks.on_state_changed)();
+        (self.callbacks.on_open_new_tab)(path);
     }
 
     pub fn current_tab_state(&self) -> TabState {
@@ -1780,27 +1850,19 @@ impl BrowserPane {
             ViewMode::Grid | ViewMode::Gallery => self.grid_scroll.vadjustment(),
         };
         let saved_scroll = active_vadj.value();
-        let expected_dir = self.current_dir();
-        self.reload_and_select(None);
-        if !prev_selected.is_empty() {
-            self.select_paths(&prev_selected);
-        }
-        if saved_scroll > 0.0 {
-            let p = self.clone();
-            glib::idle_add_local_once(move || {
-                if p.current_dir() == expected_dir {
-                    let vadj = match p.state.borrow().config.view_mode {
-                        ViewMode::List => p.list_scroll.vadjustment(),
-                        ViewMode::Grid | ViewMode::Gallery => p.grid_scroll.vadjustment(),
-                    };
-                    let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
-                    vadj.set_value(saved_scroll.min(max_val));
-                }
-            });
-        }
+        self.reload_internal(prev_selected, (saved_scroll > 0.0).then_some(saved_scroll));
     }
 
     pub fn reload_and_select(&self, select_target: Option<PathBuf>) {
+        let targets = select_target.into_iter().collect();
+        self.reload_internal(targets, None);
+    }
+
+    pub fn reload_and_select_many(&self, targets: Vec<PathBuf>) {
+        self.reload_internal(targets, None);
+    }
+
+    fn reload_internal(&self, select_targets: Vec<PathBuf>, restore_scroll: Option<f64>) {
         self.mark_mode.set(false);
         let mut dir = self.current_dir();
         let (show_hidden, git_badges_enabled) = {
@@ -1810,8 +1872,9 @@ impl BrowserPane {
         let seq = self.load_gen.get().wrapping_add(1);
         self.load_gen.set(seq);
 
-        // Recover gracefully if the open folder was deleted or unmounted while open.
-        if !is_trash_dir(&dir) && !dir.is_dir() {
+        let is_remote = crate::model::is_remote_or_fuse_path(&dir);
+        // Recover gracefully if a local open folder was deleted or unmounted while open.
+        if !is_remote && !is_trash_dir(&dir) && !dir.is_dir() {
             let fallback = dir
                 .ancestors()
                 .find(|a| a.is_dir())
@@ -1827,17 +1890,96 @@ impl BrowserPane {
             }
         }
 
-        // Install directory monitor so external changes refresh automatically
+        // Install directory monitor so external local changes refresh automatically
         self.watch_directory(&dir);
 
-        let (dir_opened, entry_paths_for_git) = match read_directory(&dir, show_hidden) {
+        let dir_bg = dir.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = read_directory(&dir_bg, show_hidden).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+
+        // Fast local folders finish within a few milliseconds without visual flicker; remote/FUSE
+        // paths or gigantic directories yield immediately so the GTK main thread never freezes.
+        if !is_remote {
+            match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+                Ok(res) => {
+                    self.apply_directory_result(
+                        &dir,
+                        seq,
+                        git_badges_enabled,
+                        res,
+                        &select_targets,
+                        restore_scroll,
+                    );
+                    return;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+
+        let pane_ui = self.clone();
+        let dir_done = dir.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            if pane_ui.load_gen.get() != seq {
+                return glib::ControlFlow::Break;
+            }
+            match rx.try_recv() {
+                Ok(res) => {
+                    pane_ui.apply_directory_result(
+                        &dir_done,
+                        seq,
+                        git_badges_enabled,
+                        res,
+                        &select_targets,
+                        restore_scroll,
+                    );
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            }
+        });
+    }
+
+    fn apply_directory_result(
+        &self,
+        dir: &Path,
+        seq: u64,
+        git_badges_enabled: bool,
+        res: Result<Vec<FileEntry>, String>,
+        select_targets: &[PathBuf],
+        restore_scroll: Option<f64>,
+    ) {
+        if self.load_gen.get() != seq {
+            return;
+        }
+        let (dir_opened, entry_paths_for_git) = match res {
             Ok(items) => {
                 let paths: Vec<PathBuf> = items.iter().map(|e| e.path.clone()).collect();
                 *self.entries.borrow_mut() = items;
                 *self.git_branch.borrow_mut() = None;
                 self.apply_filter_or_search();
-                if let Some(target) = select_target {
-                    self.select_path(&target);
+                if select_targets.len() == 1 {
+                    self.select_path(&select_targets[0]);
+                } else if select_targets.len() > 1 {
+                    self.select_paths(select_targets);
+                }
+                if let Some(saved_scroll) = restore_scroll {
+                    let expected_dir = dir.to_path_buf();
+                    let p = self.clone();
+                    glib::idle_add_local_once(move || {
+                        if p.current_dir() == expected_dir {
+                            let vadj = match p.state.borrow().config.view_mode {
+                                ViewMode::List => p.list_scroll.vadjustment(),
+                                ViewMode::Grid | ViewMode::Gallery => p.grid_scroll.vadjustment(),
+                            };
+                            let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+                            vadj.set_value(saved_scroll.min(max_val));
+                        }
+                    });
                 }
                 (true, paths)
             }
@@ -1854,10 +1996,16 @@ impl BrowserPane {
             }
         };
 
+        (self.callbacks.on_state_changed)();
+
         // Async Git status badge & branch lookup: path resolution happens off-thread,
         // and UI badges update in-place via FileEntryObject signals (no widget rebuild, no flicker).
-        if dir_opened && git_badges_enabled && !is_trash_dir(&dir) {
-            let dir_bg = dir.clone();
+        if dir_opened
+            && git_badges_enabled
+            && !is_trash_dir(dir)
+            && !crate::model::is_remote_or_fuse_path(dir)
+        {
+            let dir_bg = dir.to_path_buf();
             let pane_ui = self.clone();
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -1891,8 +2039,23 @@ impl BrowserPane {
         }
     }
 
+    pub fn pause_watching(&self) {
+        *self.dir_monitor.borrow_mut() = None;
+    }
+
+    pub fn resume_watching(&self) {
+        if self.dir_monitor.borrow().is_some() {
+            return;
+        }
+        let dir = self.current_dir();
+        self.watch_directory(&dir);
+    }
+
     fn watch_directory(&self, dir: &Path) {
         *self.dir_monitor.borrow_mut() = None;
+        if crate::model::is_remote_or_fuse_path(dir) {
+            return;
+        }
         let gdir = gio::File::for_path(dir);
         if let Ok(mon) = gdir.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
         {
@@ -2529,6 +2692,7 @@ mod tests {
                 on_context_menu: Rc::new(|_, _, _, _, _| {}),
                 on_drop_files: Rc::new(|_, _, _| {}),
                 on_open_file: Rc::new(|_| {}),
+                on_open_new_tab: Rc::new(|_| {}),
             },
         );
 

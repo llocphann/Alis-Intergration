@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import qs.services
 import qs.modules.common
 import qs.modules.waffle.looks
@@ -12,25 +13,40 @@ ColumnLayout {
     id: root
     objectName: "alisIntergrationWaffleTlpSettings"
 
+    property bool embeddedInIntegrationsHeader: false
     property bool _tlpDemandRefreshed: false
+    readonly property string _tlpDemandKey: "wTlpPowerSettings"
+    readonly property bool _tlpUiActive: root.visible && (root.Window.window?.visible ?? true)
+
+    function _syncTlpUiDemand(active: bool): void {
+        if (typeof TlpRuntimeCapabilities?.setUiDemand === "function")
+            TlpRuntimeCapabilities.setUiDemand(root._tlpDemandKey, active)
+        if (typeof TlpSettingsService?.setUiDemand === "function")
+            TlpSettingsService.setUiDemand(root._tlpDemandKey, active)
+    }
 
     function _refreshTlpDemand(): void {
-        if (!root.visible || root._tlpDemandRefreshed)
+        if (!root._tlpUiActive || root._tlpDemandRefreshed)
             return
         root._tlpDemandRefreshed = true
         TlpRuntimeCapabilities.refresh()
         TlpSettingsService.refresh()
     }
 
-    onVisibleChanged: {
-        if (!visible) {
+    on_TlpUiActiveChanged: {
+        root._syncTlpUiDemand(root._tlpUiActive)
+        if (!root._tlpUiActive) {
             root._tlpDemandRefreshed = false
             return
         }
         root._refreshTlpDemand()
     }
 
-    Component.onCompleted: root._refreshTlpDemand()
+    Component.onCompleted: {
+        root._syncTlpUiDemand(root._tlpUiActive)
+        root._refreshTlpDemand()
+    }
+    Component.onDestruction: root._syncTlpUiDemand(false)
 
     Layout.fillWidth: true
     spacing: 10

@@ -44,6 +44,19 @@ def _parse_date(value: str | None) -> Date:
         raise core.TodoError("invalid_date", "date must use YYYY-MM-DD") from exc
 
 
+_EN_MONTHS_FULL = (
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+_EN_MONTHS_ABBR = (
+    "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+_EN_WEEKDAYS_FULL = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_EN_WEEKDAYS_ABBR = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_DAILY_TOKEN_RE = re.compile(r"YYYY|MMMM|MMM|MM|DD|dddd|ddd")
+
+
 def _render_daily_path(folder: str, fmt: str, day: Date) -> str:
     raw_folder = str(folder or "").strip().strip("/")
     raw_format = str(fmt or "").strip().strip("/")
@@ -51,14 +64,14 @@ def _render_daily_path(folder: str, fmt: str, day: Date) -> str:
         raise core.TodoError("invalid_daily_format", "Markdown note path pattern is empty")
     tokens = {
         "YYYY": f"{day.year:04d}",
-        "MMMM": day.strftime("%B"),
-        "dddd": day.strftime("%A"),
+        "MMMM": _EN_MONTHS_FULL[day.month],
+        "MMM": _EN_MONTHS_ABBR[day.month],
         "MM": f"{day.month:02d}",
         "DD": f"{day.day:02d}",
+        "dddd": _EN_WEEKDAYS_FULL[day.weekday()],
+        "ddd": _EN_WEEKDAYS_ABBR[day.weekday()],
     }
-    rendered = raw_format
-    for token in ("YYYY", "MMMM", "dddd", "MM", "DD"):
-        rendered = rendered.replace(token, tokens[token])
+    rendered = _DAILY_TOKEN_RE.sub(lambda m: tokens[m.group(0)], raw_format)
     if "%" in rendered:
         raise core.TodoError("invalid_daily_format", "strftime-style '%' tokens are not supported")
     if not rendered.lower().endswith(".md"):
@@ -816,6 +829,8 @@ def scan_daily_range(
                 "sourceKind": "nexusDailyTask",
                 "sourceDate": cur_iso,
                 "sourcePath": doc["notePath"],
+                "sourceHeading": doc["heading"],
+                "sourceHeadingLevel": int(doc["headingLevel"]),
                 "sourceLine": task["sourceLine"],
                 "documentSha": doc_sha,
                 "startTime": start_hm,

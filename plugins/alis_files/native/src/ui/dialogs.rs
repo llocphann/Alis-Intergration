@@ -1,12 +1,14 @@
 use crate::archive::ArchiveFormat;
 use crate::fs_ops::{
-    BulkRenameRule, CaseTransform, execute_bulk_rename, preview_bulk_rename,
+    BulkRenameRule, CaseTransform, ConflictEntry, ConflictPolicy, execute_bulk_rename,
+    preview_bulk_rename,
 };
 use crate::model::format_size;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -194,6 +196,9 @@ pub fn open_confirm_dialog<F>(
     attach_escape_close(&win);
     win.set_child(Some(&vbox));
     win.present();
+    if destructive {
+        cancel_btn.grab_focus();
+    }
 }
 
 /// Bulk Rename dialog with live preview table, find/replace, regex, prefix/suffix, numbering, case transform.
@@ -881,4 +886,388 @@ pub fn open_command_palette(parent: &gtk4::ApplicationWindow, entries: Vec<Palet
     win.set_child(Some(&vbox));
     win.present();
     search.grab_focus();
+}
+
+/// Interactive transfer conflict resolution dialog (`Replace / Skip / Keep Both / Merge` + `Apply to All`).
+pub fn open_conflict_dialog<F>(
+    parent: &gtk4::ApplicationWindow,
+    conflicts: Vec<ConflictEntry>,
+    is_move: bool,
+    on_resolve: F,
+) where
+    F: FnOnce(Option<(ConflictPolicy, HashMap<PathBuf, ConflictPolicy>)>) + 'static,
+{
+    if conflicts.is_empty() {
+        on_resolve(Some((ConflictPolicy::KeepBoth, HashMap::new())));
+        return;
+    }
+
+    let win = gtk4::Window::builder()
+        .title(if is_move {
+            "Move Conflict"
+        } else {
+            "Copy Conflict"
+        })
+        .transient_for(parent)
+        .modal(true)
+        .default_width(480)
+        .resizable(false)
+        .build();
+    win.add_css_class("alis-dialog");
+    attach_escape_close(&win);
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    vbox.set_margin_top(16);
+    vbox.set_margin_bottom(16);
+    vbox.set_margin_start(18);
+    vbox.set_margin_end(18);
+
+    let heading = gtk4::Label::new(None);
+    heading.add_css_class("alis-dialog-title");
+    heading.set_xalign(0.0);
+    heading.set_wrap(true);
+    vbox.append(&heading);
+
+    let detail = gtk4::Label::new(None);
+    detail.add_css_class("alis-muted");
+    detail.set_xalign(0.0);
+    detail.set_wrap(true);
+    vbox.append(&detail);
+
+    let apply_all = gtk4::CheckButton::with_label(&format!(
+        "Apply to all {} conflicts",
+        conflicts.len()
+    ));
+    apply_all.set_visible(conflicts.len() > 1);
+    vbox.append(&apply_all);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    cancel_btn.add_css_class("alis-btn-ghost");
+    let skip_btn = gtk4::Button::with_label("Skip");
+    skip_btn.add_css_class("alis-btn-ghost");
+    let keep_btn = gtk4::Button::with_label("Keep Both");
+    keep_btn.add_css_class("alis-btn-ghost");
+    let merge_btn = gtk4::Button::with_label("Merge");
+    merge_btn.add_css_class("alis-btn-primary");
+    let replace_btn = gtk4::Button::with_label("Replace");
+    replace_btn.add_css_class("alis-btn-danger");
+
+    actions.append(&cancel_btn);
+    actions.append(&skip_btn);
+    actions.append(&keep_btn);
+    actions.append(&merge_btn);
+    actions.append(&replace_btn);
+    vbox.append(&actions);
+
+    let conflicts_rc = Rc::new(conflicts);
+    let index = Rc::new(Cell::new(0usize));
+    let decisions: Rc<RefCell<HashMap<PathBuf, ConflictPolicy>>> =
+        Rc::new(RefCell::new(HashMap::new()));
+    let cb_slot: Rc<RefCell<Option<F>>> = Rc::new(RefCell::new(Some(on_resolve)));
+
+    let render_current: Rc<dyn Fn()> = {
+        let conflicts = conflicts_rc.clone();
+        let idx = index.clone();
+        let heading = heading.clone();
+        let detail = detail.clone();
+        let merge_btn = merge_btn.clone();
+        let apply_all = apply_all.clone();
+        Rc::new(move || {
+            let i = idx.get();
+            if let Some(c) = conflicts.get(i) {
+                let name = c
+                    .destination
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| c.destination.to_string_lossy().to_string());
+                let suffix = if conflicts.len() > 1 {
+                    format!(" ({}/{})", i + 1, conflicts.len())
+                } else {
+                    String::new()
+                };
+                heading.set_text(&format!("“{name}” already exists{suffix}"));
+                let src_desc = if c.src_is_dir {
+                    "Folder".to_string()
+                } else {
+                    format_size(c.src_size)
+                };
+                let dst_desc = if c.dst_is_dir {
+                    "Folder".to_string()
+                } else {
+                    format_size(c.dst_size)
+                };
+                detail.set_text(&format!(
+                    "Source: {src_desc}\nExisting destination: {dst_desc}\nLocation: {}",
+                    c.destination
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ));
+                merge_btn.set_visible(c.src_is_dir && c.dst_is_dir);
+                let remaining = conflicts.len().saturating_sub(i);
+                apply_all.set_visible(remaining > 1);
+                apply_all.set_label(Some(&format!("Apply to all {remaining} remaining conflicts")));
+            }
+        })
+    };
+    render_current();
+
+    let choose_policy: Rc<dyn Fn(ConflictPolicy)> = {
+        let conflicts = conflicts_rc.clone();
+        let idx = index.clone();
+        let dec = decisions.clone();
+        let cb = cb_slot.clone();
+        let all_chk = apply_all.clone();
+        let render = render_current.clone();
+        let w = win.clone();
+        Rc::new(move |policy: ConflictPolicy| {
+            let i = idx.get();
+            if all_chk.is_active() {
+                for c in &conflicts[i..] {
+                    dec.borrow_mut().insert(c.source.clone(), policy);
+                }
+                if let Some(f) = cb.borrow_mut().take() {
+                    let map = dec.borrow().clone();
+                    f(Some((policy, map)));
+                }
+                w.close();
+                return;
+            }
+            if let Some(c) = conflicts.get(i) {
+                dec.borrow_mut().insert(c.source.clone(), policy);
+            }
+            if i + 1 >= conflicts.len() {
+                if let Some(f) = cb.borrow_mut().take() {
+                    let map = dec.borrow().clone();
+                    f(Some((ConflictPolicy::KeepBoth, map)));
+                }
+                w.close();
+            } else {
+                idx.set(i + 1);
+                render();
+            }
+        })
+    };
+
+    for (btn, pol) in [
+        (&skip_btn, ConflictPolicy::Skip),
+        (&keep_btn, ConflictPolicy::KeepBoth),
+        (&merge_btn, ConflictPolicy::Merge),
+        (&replace_btn, ConflictPolicy::Replace),
+    ] {
+        let choose = choose_policy.clone();
+        btn.connect_clicked(move |_| choose(pol));
+    }
+
+    {
+        let w = win.clone();
+        cancel_btn.connect_clicked(move |_| w.close());
+    }
+    {
+        let cb = cb_slot.clone();
+        win.connect_close_request(move |_| {
+            if let Some(f) = cb.borrow_mut().take() {
+                f(None);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    win.set_child(Some(&vbox));
+    win.present();
+}
+
+/// Exact-content Duplicate Finder dialog using size -> head/tail FNV-1a -> SHA-256
+/// with same-filesystem & hardlink deduplication and live cancellation.
+pub fn open_duplicate_finder_dialog(
+    parent: &gtk4::ApplicationWindow,
+    dir: PathBuf,
+    on_reveal: Rc<dyn Fn(PathBuf)>,
+    on_trash: Rc<dyn Fn(Vec<PathBuf>)>,
+) {
+    let win = gtk4::Window::builder()
+        .title(format!("Duplicate Finder — {}", dir.display()))
+        .transient_for(parent)
+        .modal(false)
+        .default_width(680)
+        .default_height(500)
+        .build();
+    win.add_css_class("alis-dialog");
+    attach_escape_close(&win);
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    vbox.set_margin_top(14);
+    vbox.set_margin_bottom(14);
+    vbox.set_margin_start(16);
+    vbox.set_margin_end(16);
+
+    let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let summary = gtk4::Label::new(Some("Scanning for exact duplicate files…"));
+    summary.add_css_class("alis-dialog-title");
+    summary.set_xalign(0.0);
+    summary.set_hexpand(true);
+    let cancel_scan_btn = gtk4::Button::with_label("Cancel Scan");
+    cancel_scan_btn.add_css_class("alis-btn-ghost");
+    header.append(&summary);
+    header.append(&cancel_scan_btn);
+    vbox.append(&header);
+
+    let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list_box));
+    vbox.append(&scroll);
+
+    let close_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    close_row.set_halign(gtk4::Align::End);
+    let close_btn = gtk4::Button::with_label("Close");
+    close_btn.add_css_class("alis-btn-ghost");
+    {
+        let w = win.clone();
+        close_btn.connect_clicked(move |_| w.close());
+    }
+    close_row.append(&close_btn);
+    vbox.append(&close_row);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let c = cancel.clone();
+        let btn_c = cancel_scan_btn.clone();
+        cancel_scan_btn.connect_clicked(move |_| {
+            c.store(true, Ordering::Relaxed);
+            btn_c.set_sensitive(false);
+            btn_c.set_label("Cancelling…");
+        });
+    }
+    {
+        let c = cancel.clone();
+        win.connect_close_request(move |_| {
+            c.store(true, Ordering::Relaxed);
+            glib::Propagation::Proceed
+        });
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cancel_bg = cancel.clone();
+    std::thread::spawn(move || {
+        let res = crate::disk_usage::find_duplicates(&dir, true, 1, 80, &cancel_bg);
+        let _ = tx.send(res);
+    });
+
+    let summary_ui = summary.clone();
+    let list_ui = list_box.clone();
+    let cancel_btn_ui = cancel_scan_btn.clone();
+    let win_ui = win.clone();
+    glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+        match rx.try_recv() {
+            Ok(Ok(report)) => {
+                cancel_btn_ui.set_visible(false);
+                if report.groups.is_empty() {
+                    summary_ui.set_text(&if report.cancelled {
+                        format!(
+                            "Scan cancelled ({} files scanned) — no duplicates found",
+                            report.scanned_files
+                        )
+                    } else {
+                        format!(
+                            "No duplicate files found ({} files scanned)",
+                            report.scanned_files
+                        )
+                    });
+                    return glib::ControlFlow::Break;
+                }
+                summary_ui.set_text(&format!(
+                    "{} duplicate group(s) • {} reclaimable ({} files scanned){}",
+                    report.groups.len(),
+                    format_size(report.total_wasted_bytes),
+                    report.scanned_files,
+                    if report.cancelled { " (partial)" } else { "" }
+                ));
+                for group in report.groups {
+                    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                    card.add_css_class("alis-aside-card");
+                    card.set_margin_bottom(4);
+
+                    let g_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let g_lbl = gtk4::Label::new(Some(&format!(
+                        "{} copies × {}  •  {} wasted",
+                        group.files.len(),
+                        format_size(group.size_bytes),
+                        format_size(group.wasted_bytes)
+                    )));
+                    g_lbl.add_css_class("alis-dialog-subtitle");
+                    g_lbl.set_xalign(0.0);
+                    g_lbl.set_hexpand(true);
+                    g_hdr.append(&g_lbl);
+
+                    if group.files.len() > 1 {
+                        let extras: Vec<PathBuf> = group.files[1..].to_vec();
+                        let trash_extras_btn = gtk4::Button::with_label("Trash Extras (Keep 1st)");
+                        trash_extras_btn.add_css_class("alis-btn-danger");
+                        let cb_trash = on_trash.clone();
+                        let card_hide = card.clone();
+                        trash_extras_btn.connect_clicked(move |b| {
+                            cb_trash(extras.clone());
+                            b.set_sensitive(false);
+                            card_hide.set_opacity(0.45);
+                        });
+                        g_hdr.append(&trash_extras_btn);
+                    }
+                    card.append(&g_hdr);
+
+                    for (idx, p) in group.files.iter().enumerate() {
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                        let p_lbl = gtk4::Label::new(Some(&format!(
+                            "{}{}",
+                            if idx == 0 { "★ " } else { "   " },
+                            p.display()
+                        )));
+                        p_lbl.set_xalign(0.0);
+                        p_lbl.set_hexpand(true);
+                        p_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                        row.append(&p_lbl);
+
+                        let rev_btn = gtk4::Button::with_label("Reveal");
+                        rev_btn.add_css_class("alis-btn-ghost");
+                        let cb_rev = on_reveal.clone();
+                        let p_rev = p.clone();
+                        let w_rev = win_ui.clone();
+                        rev_btn.connect_clicked(move |_| {
+                            cb_rev(p_rev.clone());
+                            w_rev.set_visible(true);
+                        });
+                        row.append(&rev_btn);
+
+                        let tr_btn = gtk4::Button::with_label("Trash");
+                        tr_btn.add_css_class("alis-btn-ghost");
+                        let cb_tr = on_trash.clone();
+                        let p_tr = p.clone();
+                        let row_fade = row.clone();
+                        tr_btn.connect_clicked(move |b| {
+                            cb_tr(vec![p_tr.clone()]);
+                            b.set_sensitive(false);
+                            row_fade.set_opacity(0.45);
+                        });
+                        row.append(&tr_btn);
+
+                        card.append(&row);
+                    }
+                    list_ui.append(&card);
+                }
+                glib::ControlFlow::Break
+            }
+            Ok(Err(err)) => {
+                cancel_btn_ui.set_visible(false);
+                summary_ui.set_text(&format!("Duplicate scan failed: {err}"));
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        }
+    });
+
+    win.set_child(Some(&vbox));
+    win.present();
 }

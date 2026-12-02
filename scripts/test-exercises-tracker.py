@@ -144,6 +144,38 @@ const vaultBcState = ctx.addBodyCheckin(state, {
 }).state;
 assert.ok(ctx.exportWorkoutMarkdown(vaultBcState, today).includes("![[90_System/95_Media_Assets/Exercise/Body_Tracker/2026-11-18_bc-9.png]]"));
 
+// 2c. Wave 2B: Per-set logs, PRs, weight trend, recent volume trend, & custom templates
+let prState = ctx.createEmptyState();
+prState = ctx.addExercise(prState, "2026-11-18", { name: "Barbell Bench Press", category: "chest", sets: 3, reps: "5", weight: 80, weightUnit: "kg" });
+const benchId = prState.days["2026-11-18"].exercises[0].id;
+prState = ctx.toggleExerciseSetLog(prState, "2026-11-18", benchId, 0);
+prState = ctx.toggleExerciseSetLog(prState, "2026-11-18", benchId, 1);
+assert.strictEqual(prState.days["2026-11-18"].exercises[0].completedSets, 2);
+assert.strictEqual(prState.days["2026-11-18"].exercises[0].completed, false);
+assert.strictEqual(ctx.computeDaySummary(prState, "2026-11-18").volumeKg, 800); // 2 sets * 5 reps * 80 kg
+
+const prs = ctx.computePersonalRecords(prState);
+assert.strictEqual(prs.length, 1);
+assert.strictEqual(prs[0].name, "Barbell Bench Press");
+assert.strictEqual(prs[0].maxWeightKg, 80);
+assert.ok(prs[0].bestEstimated1RmKg > 90 && prs[0].bestEstimated1RmKg < 95);
+
+const tplSaved = ctx.saveCustomTemplate(prState, "Chest Day", "2026-11-18");
+assert.ok(tplSaved.template);
+prState = tplSaved.state;
+prState = ctx.applyRoutineTemplate(prState, "2026-11-20", tplSaved.template.id, true);
+assert.strictEqual(prState.days["2026-11-20"].exercises.length, 1);
+assert.strictEqual(prState.days["2026-11-20"].title, "Chest Day");
+prState = ctx.deleteCustomTemplate(prState, tplSaved.template.id);
+assert.strictEqual(prState.customTemplates.length, 0);
+
+const vol7 = ctx.computeRecentVolumeTrend(prState, "2026-11-18", 7);
+assert.strictEqual(vol7.length, 7);
+assert.strictEqual(vol7[6].volumeKg, 800);
+const wtTrend = ctx.computeWeightTrend(state, 14);
+assert.strictEqual(wtTrend.length, 2);
+assert.ok(wtTrend[0].createdAt <= wtTrend[1].createdAt);
+
 // 3. Weekly Planner Two-Way Parsing & Payload Generation
 const plannerEvent = {
     id: 77,
@@ -250,6 +282,29 @@ assert.strictEqual(customState.weeklyTemplates["4"], "pull");
 customState = ctx.updateWeeklyTemplate(customState, 3, "cardio");
 assert.strictEqual(customState.weeklyTemplates["3"], "cardio");
 
+// Custom template weekly assignment & per-set weight/reps edits
+const wedTplSaved = ctx.saveCustomTemplate(prState, "Heavy Bench", "2026-11-18");
+assert.ok(wedTplSaved.template && wedTplSaved.template.id.startsWith("custom-"));
+let customWeekState = ctx.updateWeeklyTemplate(wedTplSaved.state, 3, wedTplSaved.template.id, "2026-11-18");
+assert.strictEqual(customWeekState.weeklyTemplates["3"], wedTplSaved.template.id);
+const nextWedPreview = ctx.getOrPreviewDay(customWeekState, "2026-11-25");
+assert.strictEqual(nextWedPreview.routine, wedTplSaved.template.id);
+assert.strictEqual(nextWedPreview.title, "Heavy Bench");
+
+let setEditState = ctx.cloneState(customWeekState);
+const seededWed = ctx.ensureDay(setEditState, "2026-11-25", true);
+assert.strictEqual(seededWed.exercises.length, 1);
+const benchExId = seededWed.exercises[0].id;
+setEditState = ctx.toggleExerciseSetLog(setEditState, "2026-11-25", benchExId, 0, "2026-11-25T10:00:00Z");
+setEditState = ctx.updateExerciseSetLog(setEditState, "2026-11-25", benchExId, 1, { weight: 87.5, reps: "6" });
+setEditState = ctx.updateExerciseSetLog(setEditState, "2026-11-25", benchExId, 1, { weight: -10, reps: "   " });
+const editedBench = setEditState.days["2026-11-25"].exercises[0];
+assert.strictEqual(editedBench.setLogs[0].done, true);
+assert.strictEqual(editedBench.setLogs[1].done, false);
+assert.strictEqual(editedBench.setLogs[1].weight, 87.5);
+assert.strictEqual(editedBench.setLogs[1].reps, "6");
+assert.strictEqual(editedBench.setLogs[0].weight, 80);
+
 // 7. Nexus Catalog Match, Search Ranking, Unsynced Planner Fallback & Idempotent Reconcile
 const nexusLib = [
     {
@@ -297,6 +352,17 @@ const recon2 = ctx.reconcilePlannerWorkoutEvent(recon1.state, "2026-11-20", {
     exercises: [{ name: "Barbell Bench Press", sets: 4, reps: "8", weight: 70, completed: true, hasCheckbox: true }]
 });
 assert.strictEqual(recon2.changed, false);
+
+// 8. Imperial lb <-> kg unit conversion & Markdown export respect weightUnit === "lb"
+assert.strictEqual(ctx.kgToDisplayWeight(70, "kg"), 70);
+assert.strictEqual(Math.abs(ctx.kgToDisplayWeight(70, "lb") - 154.3) <= 0.1, true);
+assert.strictEqual(Math.abs(ctx.displayWeightToKg(154.32, "lb") - 70.0) <= 0.05, true);
+assert.strictEqual(ctx.formatWeight(70, "lb", 1), "154.3 lb");
+let lbState = ctx.updatePreferences(state, { weightUnit: "lb" }, today);
+const lbCheckinRes = ctx.addBodyCheckin(lbState, { weightKg: 70, bodyFatPct: 14.5, date: today });
+lbState = lbCheckinRes.state;
+const exportedLbMd = ctx.exportWorkoutMarkdown(lbState, today);
+assert.ok(exportedLbMd.includes("154.3 lb"), `Expected 154.3 lb in Markdown export, got:\n${exportedLbMd}`);
 """
     res = subprocess.run(
         ["node", "-e", node_test, str(ENGINE_JS)],

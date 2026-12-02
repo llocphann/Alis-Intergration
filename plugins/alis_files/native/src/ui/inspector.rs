@@ -21,6 +21,7 @@ pub struct InspectorPanel {
     title_label: gtk4::Label,
     kind_label: gtk4::Label,
     actions_box: gtk4::Box,
+    open_btn: gtk4::Button,
     props_tabs_row: gtk4::Box,
     general_tab_btn: gtk4::ToggleButton,
     props_stack: gtk4::Stack,
@@ -218,32 +219,63 @@ impl InspectorPanel {
         let last_alloc_h = Rc::new(Cell::new(0i32));
         let save_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
-        // Maintain target ratio across initial layout & height resizes, and persist user drags.
+        // Maintain target ratio across initial map & window height resizes without any permanent
+        // polling timer or strong reference cycles, and persist user drags.
         {
-            let p_ref = paned.clone();
-            let rm = ratio_milli.clone();
-            let sup = suppress_ratio_save.clone();
-            let lah = last_alloc_h.clone();
-            let st_cell = save_timer.clone();
-            let on_rc = on_ratio_changed;
-            glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                if !p_ref.is_visible() {
-                    return glib::ControlFlow::Continue;
+            let apply_ratio: Rc<dyn Fn(&gtk4::Paned)> = {
+                let rm = ratio_milli.clone();
+                let sup = suppress_ratio_save.clone();
+                let lah = last_alloc_h.clone();
+                Rc::new(move |p: &gtk4::Paned| {
+                    if !p.is_visible() {
+                        return;
+                    }
+                    let h = p.height();
+                    if h > 80 && lah.get() != h {
+                        lah.set(h);
+                        sup.set(true);
+                        let pos = ((h as f64) * (rm.get() as f64 / 1000.0)).round() as i32;
+                        p.set_position(pos.clamp((h as f64 * 0.22) as i32, (h as f64 * 0.72) as i32));
+                        sup.set(false);
+                    }
+                })
+            };
+
+            let surface_hooked = Rc::new(Cell::new(false));
+            let apply_map = apply_ratio.clone();
+            let hooked_map = surface_hooked.clone();
+            paned.connect_map(move |p| {
+                let p_weak = p.downgrade();
+                let apply_once = apply_map.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(p_live) = p_weak.upgrade() {
+                        apply_once(&p_live);
+                    }
+                });
+                if !hooked_map.get()
+                    && let Some(native) = p.native()
+                    && let Some(surface) = native.surface()
+                {
+                    hooked_map.set(true);
+                    let p_weak_surf = p.downgrade();
+                    let apply_surf = apply_map.clone();
+                    surface.connect_height_notify(move |_| {
+                        let pw = p_weak_surf.clone();
+                        let af = apply_surf.clone();
+                        glib::idle_add_local_once(move || {
+                            if let Some(p_live) = pw.upgrade() {
+                                af(&p_live);
+                            }
+                        });
+                    });
                 }
-                let h = p_ref.height();
-                if h > 80 && lah.get() != h {
-                    lah.set(h);
-                    sup.set(true);
-                    let pos = ((h as f64) * (rm.get() as f64 / 1000.0)).round() as i32;
-                    p_ref.set_position(pos.clamp((h as f64 * 0.22) as i32, (h as f64 * 0.72) as i32));
-                    sup.set(false);
-                }
-                glib::ControlFlow::Continue
             });
 
             let rm2 = ratio_milli.clone();
             let sup2 = suppress_ratio_save.clone();
             let lah2 = last_alloc_h.clone();
+            let st_cell = save_timer.clone();
+            let on_rc = on_ratio_changed;
             paned.connect_position_notify(move |p| {
                 if sup2.get() {
                     return;
@@ -285,6 +317,7 @@ impl InspectorPanel {
             title_label,
             kind_label,
             actions_box,
+            open_btn,
             props_tabs_row,
             general_tab_btn,
             props_stack,
@@ -496,11 +529,50 @@ impl InspectorPanel {
         } else {
             self.preview_pic.set_paintable(None::<&gtk4::gdk::Paintable>);
         }
+        let exec_ready = entry.is_executable()
+            && !entry
+                .path
+                .parent()
+                .is_some_and(crate::model::is_trash_dir);
+        self.open_btn
+            .set_label(if exec_ready { "Execute" } else { "Open" });
+        self.open_btn.set_tooltip_text(Some(if exec_ready {
+            "Execute selected file"
+        } else {
+            "Open selected item"
+        }));
         self.actions_box.set_sensitive(true);
 
-        let git_desc = entry.git_badge.map(|b| b.description().to_string());
-        let props = properties::inspect_item(&entry.path, git_desc).ok();
-        self.populate_properties(entry, props.as_ref(), seq);
+        // Render fast baseline immediately, then populate full MIME/app/EXIF/trash metadata off-thread
+        // so selecting files on slow FUSE/SSHFS mounts never freezes the GTK main thread.
+        self.populate_properties(entry, None, seq);
+        {
+            let inspect_path = entry.path.clone();
+            let git_desc = entry.git_badge.map(|b| b.description().to_string());
+            let entry_cloned = entry.clone();
+            let panel_cloned = self.clone();
+            let gen_cell = self.generation.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let props = properties::inspect_item(&inspect_path, git_desc).ok();
+                let _ = tx.send(props);
+            });
+            glib::timeout_add_local(std::time::Duration::from_millis(20), move || {
+                if gen_cell.get() != seq {
+                    return glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(props) => {
+                        if props.is_some() {
+                            panel_cloned.populate_properties(&entry_cloned, props.as_ref(), seq);
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                }
+            });
+        }
 
         if thumbnails_enabled && matches!(entry.kind, FileKind::Image | FileKind::Pdf | FileKind::Video)
         {
@@ -627,7 +699,8 @@ impl InspectorPanel {
         add_meta_widget_row(&self.general_box, "Size", &size_lbl);
         add_meta_widget_row(&self.general_box, "On disk", &disk_lbl);
 
-        if entry.is_dir {
+        if entry.is_dir && props_opt.is_some() {
+            self.cancel_dir_size();
             let p = entry.path.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             *self.dir_size_cancel.borrow_mut() = Some(cancel.clone());

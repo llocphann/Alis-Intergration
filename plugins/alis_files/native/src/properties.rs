@@ -1,4 +1,6 @@
-use crate::model::{FileEntry, format_permissions, format_size, is_trash_dir, read_trash_original_path};
+use crate::model::{
+    FileEntry, format_permissions, format_size, is_in_any_trash, read_trash_original_path_for,
+};
 use chrono::{DateTime, Local};
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -104,12 +106,29 @@ fn resolve_mime_and_apps(path: &Path, is_dir: bool) -> (String, String, Option<S
         let default_app = gio::AppInfo::default_for_type(&ct, false);
         let default_id = default_app.as_ref().and_then(|a| a.id()).map(|s| s.to_string());
         let default_name = default_app.as_ref().map(|a| a.display_name().to_string());
+        let mut seen = HashSet::new();
+        let mut apps = Vec::new();
+        for app in gio::AppInfo::all_for_type(&ct) {
+            let Some(id) = app.id().map(|s| s.to_string()) else {
+                continue;
+            };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            apps.push(AppChoice {
+                id,
+                name: app.display_name().to_string(),
+            });
+            if apps.len() >= 24 {
+                break;
+            }
+        }
         return (
             "inode/directory".into(),
             "Folder".into(),
             default_id,
             default_name,
-            Vec::new(),
+            apps,
         );
     }
 
@@ -154,8 +173,59 @@ fn resolve_mime_and_apps(path: &Path, is_dir: bool) -> (String, String, Option<S
     (mime, desc, default_id, default_name, apps)
 }
 
-/// Pure-Rust header-only probe for PNG, GIF, JPEG, and WebP image dimensions.
-pub fn probe_image_dimensions(path: &Path) -> Option<String> {
+fn parse_exif_orientation(app1: &[u8]) -> Option<u16> {
+    if app1.len() < 14 || &app1[0..6] != b"Exif\0\0" {
+        return None;
+    }
+    let tiff = &app1[6..];
+    if tiff.len() < 8 {
+        return None;
+    }
+    let little = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        if off + 2 > tiff.len() {
+            return None;
+        }
+        Some(if little {
+            u16::from_le_bytes([tiff[off], tiff[off + 1]])
+        } else {
+            u16::from_be_bytes([tiff[off], tiff[off + 1]])
+        })
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        if off + 4 > tiff.len() {
+            return None;
+        }
+        Some(if little {
+            u32::from_le_bytes([tiff[off], tiff[off + 1], tiff[off + 2], tiff[off + 3]])
+        } else {
+            u32::from_be_bytes([tiff[off], tiff[off + 1], tiff[off + 2], tiff[off + 3]])
+        })
+    };
+    if read_u16(2)? != 42 {
+        return None;
+    }
+    let ifd0 = read_u32(4)? as usize;
+    let count = read_u16(ifd0)? as usize;
+    for idx in 0..count.min(128) {
+        let ent = ifd0 + 2 + idx * 12;
+        if ent + 12 > tiff.len() {
+            break;
+        }
+        if read_u16(ent)? == 0x0112 {
+            // Orientation tag (SHORT, count 1)
+            return read_u16(ent + 8);
+        }
+    }
+    None
+}
+
+/// Pure-Rust header-only probe for PNG, GIF, JPEG (with EXIF orientation swap), and WebP dimensions.
+pub fn probe_image_dimensions_wh(path: &Path) -> Option<(u32, u32)> {
     let mut f = fs::File::open(path).ok()?;
     let mut buf = vec![0u8; 64 * 1024];
     let n = f.read(&mut buf).ok()?;
@@ -169,7 +239,7 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
         let w = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
         let h = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
         if w > 0 && h > 0 {
-            return Some(format!("{w} × {h} px"));
+            return Some((w, h));
         }
     }
 
@@ -178,7 +248,7 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
         let w = u16::from_le_bytes([buf[6], buf[7]]) as u32;
         let h = u16::from_le_bytes([buf[8], buf[9]]) as u32;
         if w > 0 && h > 0 {
-            return Some(format!("{w} × {h} px"));
+            return Some((w, h));
         }
     }
 
@@ -188,25 +258,26 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
         if chunk == b"VP8X" {
             let w = 1 + (u32::from(buf[24]) | (u32::from(buf[25]) << 8) | (u32::from(buf[26]) << 16));
             let h = 1 + (u32::from(buf[27]) | (u32::from(buf[28]) << 8) | (u32::from(buf[29]) << 16));
-            return Some(format!("{w} × {h} px"));
+            return Some((w, h));
         }
         if chunk == b"VP8L" && n >= 25 {
             let bits = u32::from_le_bytes([buf[21], buf[22], buf[23], buf[24]]);
             let w = (bits & 0x3FFF) + 1;
             let h = ((bits >> 14) & 0x3FFF) + 1;
-            return Some(format!("{w} × {h} px"));
+            return Some((w, h));
         }
         if chunk == b"VP8 " && n >= 30 && buf[23] == 0x9d && buf[24] == 0x01 && buf[25] == 0x2a {
             let w = u32::from(u16::from_le_bytes([buf[26], buf[27]]) & 0x3FFF);
             let h = u32::from(u16::from_le_bytes([buf[28], buf[29]]) & 0x3FFF);
             if w > 0 && h > 0 {
-                return Some(format!("{w} × {h} px"));
+                return Some((w, h));
             }
         }
     }
 
-    // JPEG: SOI (FF D8), walk markers until SOF
+    // JPEG: SOI (FF D8), walk markers collecting EXIF orientation (APP1) and SOF dimensions
     if buf[0] == 0xFF && buf[1] == 0xD8 {
+        let mut orientation: Option<u16> = None;
         let mut i = 2usize;
         while i + 3 < n {
             if buf[i] != 0xFF {
@@ -231,6 +302,9 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
                 break;
             }
             let seg_len = u16::from_be_bytes([buf[i], buf[i + 1]]) as usize;
+            if marker == 0xE1 && orientation.is_none() && seg_len >= 8 && i + seg_len <= n {
+                orientation = parse_exif_orientation(&buf[i + 2..i + seg_len]);
+            }
             if matches!(
                 marker,
                 0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF
@@ -239,7 +313,11 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
                     let h = u16::from_be_bytes([buf[i + 3], buf[i + 4]]) as u32;
                     let w = u16::from_be_bytes([buf[i + 5], buf[i + 6]]) as u32;
                     if w > 0 && h > 0 {
-                        return Some(format!("{w} × {h} px"));
+                        return if matches!(orientation, Some(5..=8)) {
+                            Some((h, w))
+                        } else {
+                            Some((w, h))
+                        };
                     }
                 }
                 break;
@@ -252,6 +330,30 @@ pub fn probe_image_dimensions(path: &Path) -> Option<String> {
     }
 
     None
+}
+
+pub fn probe_image_dimensions(path: &Path) -> Option<String> {
+    let (w, h) = probe_image_dimensions_wh(path)?;
+    Some(format!("{w} × {h} px"))
+}
+
+pub fn list_apps_for_path(path: &Path) -> Vec<AppChoice> {
+    let is_dir = fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+    let (_, _, _, _, apps) = resolve_mime_and_apps(path, is_dir);
+    apps
+}
+
+pub fn launch_with_app(path: &Path, app_id: &str) -> Result<String, String> {
+    if app_id.trim().is_empty() {
+        return Err("Missing application id".into());
+    }
+    let app = gio::DesktopAppInfo::new(app_id)
+        .ok_or_else(|| format!("Application '{app_id}' was not found"))?;
+    let name = app.display_name().to_string();
+    let gfile = gio::File::for_path(path);
+    app.launch(&[gfile], gio::AppLaunchContext::NONE)
+        .map_err(|e| format!("Failed opening with {name}: {e}"))?;
+    Ok(format!("Opened with {name}"))
 }
 
 pub fn inspect_item(path: &Path, git_status: Option<String>) -> Result<ItemProperties, String> {
@@ -304,10 +406,11 @@ pub fn inspect_item(path: &Path, git_status: Option<String>) -> Result<ItemPrope
         None
     };
 
-    let trash_original_path = path
-        .parent()
-        .filter(|p| is_trash_dir(p))
-        .and_then(|_| read_trash_original_path(&entry.name));
+    let trash_original_path = if is_in_any_trash(path) {
+        read_trash_original_path_for(path)
+    } else {
+        None
+    };
 
     let image_dimensions = if !entry.is_dir && mime_type.starts_with("image/") {
         probe_image_dimensions(path)
@@ -483,6 +586,41 @@ mod tests {
         assert!(bytes >= 10 + png_bytes.len() as u64);
         assert!(disk_bytes >= bytes || disk_bytes > 0);
         assert_eq!(count, 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_jpeg_exif_orientation_swaps_dimensions() {
+        let dir = std::env::temp_dir().join(format!("alis-files-exif-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // JPEG with EXIF Orientation=6 (90° CW) must swap 400x300 -> 300x400
+        let mut jpg = vec![0xFF, 0xD8];
+        let mut exif = Vec::new();
+        exif.extend_from_slice(b"Exif\0\0");
+        exif.extend_from_slice(b"II"); // little-endian
+        exif.extend_from_slice(&42u16.to_le_bytes());
+        exif.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        exif.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        exif.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        exif.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        exif.extend_from_slice(&1u32.to_le_bytes()); // count
+        exif.extend_from_slice(&6u16.to_le_bytes()); // value = 6
+        exif.extend_from_slice(&0u16.to_le_bytes());
+        exif.extend_from_slice(&0u32.to_le_bytes());
+        jpg.extend_from_slice(&[0xFF, 0xE1]);
+        jpg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpg.extend_from_slice(&exif);
+        // SOF0: height=300, width=400
+        jpg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+        jpg.extend_from_slice(&300u16.to_be_bytes());
+        jpg.extend_from_slice(&400u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+        let jpg_path = dir.join("rotated.jpg");
+        fs::write(&jpg_path, &jpg).unwrap();
+        assert_eq!(probe_image_dimensions(&jpg_path).as_deref(), Some("300 × 400 px"));
 
         let _ = fs::remove_dir_all(&dir);
     }

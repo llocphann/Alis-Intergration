@@ -19,6 +19,13 @@ SettingsCardSection {
     icon: "fitness_center"
     title: Translation.tr("Exercises Tracker")
 
+    function _demandWorker(): void {
+        if (visible && typeof AlisIntergration !== "undefined" && AlisIntergration && typeof AlisIntergration.demandExercisesTracker === "function")
+            AlisIntergration.demandExercisesTracker()
+    }
+    Component.onCompleted: _demandWorker()
+    onVisibleChanged: _demandWorker()
+
     readonly property var tracker: AlisIntergration?.exercisesTracker
         ?? AlisIntergration?.session?.exercisesTracker
         ?? null
@@ -75,8 +82,9 @@ SettingsCardSection {
             Layout.fillWidth: true
             buttonIcon: "fitness_center"
             text: Translation.tr("Show Exercises Tracker tab in Dashboard")
+            autoToggle: false
             checked: Config.options?.dashboard?.exercisesTracker?.enable ?? true
-            onCheckedChanged: {
+            onToggledByUser: checked => {
                 Config.setNestedValue("dashboard.exercisesTracker.enable", checked)
                 if (checked)
                     root.ensureExercisesTrackerInPageOrder()
@@ -108,7 +116,7 @@ SettingsCardSection {
                     from: 1
                     to: 30
                     stepSize: 1
-                    onValueChanged: root.setPref("defaultSets", value)
+                    onValueModified: value => root.setPref("defaultSets", value)
                 }
 
                 ConfigSpinBox {
@@ -120,7 +128,7 @@ SettingsCardSection {
                     from: 15
                     to: 600
                     stepSize: 15
-                    onValueChanged: root.setPref("defaultRestSeconds", value)
+                    onValueModified: value => root.setPref("defaultRestSeconds", value)
                 }
             }
 
@@ -129,8 +137,9 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "play_circle"
                 text: Translation.tr("Auto-start rest timer after completing a set")
+                autoToggle: false
                 checked: root.prefs.autoStartRestOnSet !== false
-                onCheckedChanged: root.setPref("autoStartRestOnSet", checked)
+                onToggledByUser: checked => root.setPref("autoStartRestOnSet", checked)
             }
         }
 
@@ -172,7 +181,26 @@ SettingsCardSection {
                         required property var modelData
                         objectName: "exercisesWeekdaySplit_" + modelData.key
                         readonly property string routineId: String(root.tracker?.weeklyTemplates?.[modelData.key] ?? "push")
-                        readonly property var orderIds: ["push", "pull", "legs", "core", "cardio", "full_body", "rest", "custom"]
+                        readonly property var orderIds: {
+                            const base = ["push", "pull", "legs", "core", "cardio", "full_body", "rest", "custom"];
+                            const customList = Array.isArray(root.tracker?.state?.customTemplates) ? root.tracker.state.customTemplates : [];
+                            for (let i = 0; i < customList.length; i++) {
+                                const cid = String(customList[i]?.id ?? "");
+                                if (cid.length > 0 && base.indexOf(cid) === -1)
+                                    base.push(cid);
+                            }
+                            return base;
+                        }
+                        readonly property string routineDisplayLabel: {
+                            if (wdChip.routineId === "full_body") return "Full Body";
+                            if (wdChip.routineId === "rest") return "Recovery";
+                            const customList = Array.isArray(root.tracker?.state?.customTemplates) ? root.tracker.state.customTemplates : [];
+                            for (let i = 0; i < customList.length; i++) {
+                                if (String(customList[i]?.id ?? "") === wdChip.routineId)
+                                    return String(customList[i]?.label || customList[i]?.title || wdChip.routineId);
+                            }
+                            return wdChip.routineId.charAt(0).toUpperCase() + wdChip.routineId.slice(1);
+                        }
                         implicitHeight: 30
                         implicitWidth: wdChipRow.implicitWidth + 18
                         buttonRadius: 15
@@ -181,8 +209,8 @@ SettingsCardSection {
                         onClicked: {
                             if (!root.tracker || typeof root.tracker.setWeekdayRoutine !== "function")
                                 return
-                            const idx = Math.max(0, wdChip.orderIds.indexOf(wdChip.routineId))
-                            const nextId = wdChip.orderIds[(idx + 1) % wdChip.orderIds.length]
+                            const idx = wdChip.orderIds.indexOf(wdChip.routineId)
+                            const nextId = wdChip.orderIds[(idx >= 0 ? (idx + 1) : 0) % wdChip.orderIds.length]
                             root.tracker.setWeekdayRoutine(wdChip.modelData.key, nextId)
                         }
                         contentItem: Item {
@@ -198,9 +226,7 @@ SettingsCardSection {
                                 }
                                 StyledText {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: wdChip.routineId === "full_body" ? "Full Body"
-                                        : wdChip.routineId === "rest" ? "Recovery"
-                                        : (wdChip.routineId.charAt(0).toUpperCase() + wdChip.routineId.slice(1))
+                                    text: wdChip.routineDisplayLabel
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     font.weight: Font.DemiBold
                                     color: ColorUtils.ensureReadable(Appearance.colors.colPrimary, Appearance.colors.colLayer2, 4.5)
@@ -224,8 +250,9 @@ SettingsCardSection {
                     Layout.fillWidth: true
                     buttonIcon: "calendar_month"
                     text: Translation.tr("Auto-sync workouts with Weekly & Yearly Planner")
+                    autoToggle: false
                     checked: root.prefs.autoSyncPlanner !== false
-                    onCheckedChanged: root.setPref("autoSyncPlanner", checked)
+                    onToggledByUser: checked => root.setPref("autoSyncPlanner", checked)
                 }
 
                 SettingsSwitch {
@@ -233,8 +260,9 @@ SettingsCardSection {
                     Layout.fillWidth: true
                     buttonIcon: "hub"
                     text: Translation.tr("Show workout card on Nexus Homepage")
+                    autoToggle: false
                     checked: root.prefs.showInNexus !== false
-                    onCheckedChanged: root.setPref("showInNexus", checked)
+                    onToggledByUser: checked => root.setPref("showInNexus", checked)
                 }
             }
 
@@ -250,7 +278,7 @@ SettingsCardSection {
                     from: 0
                     to: 23
                     stepSize: 1
-                    onValueChanged: root.setPref("workoutDefaultHour", value)
+                    onValueModified: value => root.setPref("workoutDefaultHour", value)
                 }
 
                 ConfigSpinBox {
@@ -262,7 +290,7 @@ SettingsCardSection {
                     from: 15
                     to: 240
                     stepSize: 15
-                    onValueChanged: root.setPref("workoutDefaultDurationMin", value)
+                    onValueModified: value => root.setPref("workoutDefaultDurationMin", value)
                 }
             }
 
@@ -310,8 +338,9 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "monitor_weight"
                 text: Translation.tr("Show body weight & body-fat % inputs")
+                autoToggle: false
                 checked: root.prefs.showBodyMetrics !== false
-                onCheckedChanged: root.setPref("showBodyMetrics", checked)
+                onToggledByUser: checked => root.setPref("showBodyMetrics", checked)
             }
 
             ColumnLayout {

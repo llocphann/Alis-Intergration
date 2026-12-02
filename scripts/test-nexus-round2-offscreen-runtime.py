@@ -29,6 +29,7 @@ QML_HARNESS = r'''//@ pragma ShellId alis-nexus-round2-offscreen-test
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Layouts
 import QtTest
 import Quickshell
 import qs.modules.common
@@ -110,6 +111,21 @@ ShellRoot {
         function shortcutFor(id) { return "" }
     }
 
+    QtObject {
+        id: mockPropsNexus
+        property string currentPath: "demo.md"
+        property bool propertiesPanelExpanded: false
+        property var supertagSchemas: ({})
+        property var currentDoc: ({
+            relPath: "demo.md",
+            category: "markdown",
+            frontmatter: { date: "2026-11-28", mood: "good", tags: ["daily"] }
+        })
+        function updateNoteFrontmatter(patch, target) {}
+        function applySupertag(target, tag) {}
+        function saveSupertagSchema(tag, fields) {}
+    }
+
     Window {
         id: win
         visible: true
@@ -149,6 +165,22 @@ ShellRoot {
             source: "WORKSPACE_QML"
             onLoaded: {
                 item.nexus = mockNexus
+            }
+        }
+
+        ColumnLayout {
+            id: propsTestCol
+            x: 20
+            y: 620
+            width: 480
+            z: 50
+            Loader {
+                id: propsLoader
+                Layout.fillWidth: true
+                source: "PROPS_QML"
+                onLoaded: {
+                    item.nexus = mockPropsNexus
+                }
             }
         }
     }
@@ -369,6 +401,21 @@ ShellRoot {
                 root.check(homepageView !== null && !hasLegacyWorkoutTableLabel(homepageView),
                     "nexusHomepageView should not render legacy Calisthenics/Cardio workout table")
 
+                // ── 3. NexusPropertiesPanel: Auto-Hide + Hover Reveal + Expand Lock ──
+                const propsPanel = propsLoader.item
+                const propsCard = root.findByObjectName(propsPanel, "nexusPropertiesCard")
+                root.check(propsPanel !== null && propsCard !== null, "Missing NexusPropertiesPanel or nexusPropertiesCard")
+                root.check(propsPanel.revealed === false && propsCard.opacity <= 0.01 && propsCard.y <= -propsCard.height + 1,
+                    "NexusPropertiesPanel must auto-hide when unexpanded and unhovered, got revealed=" + propsPanel.revealed + " op=" + propsCard.opacity + " y=" + propsCard.y)
+                tc.mouseMove(propsTestCol, 120, 4)
+                tryVerify(() => propsPanel.revealed === true && propsCard.opacity >= 0.98 && Math.abs(propsCard.y) <= 1, 1500)
+                tc.mouseMove(win, 600, 400)
+                tryVerify(() => propsPanel.revealed === false && propsCard.opacity <= 0.01, 1500)
+                mockPropsNexus.propertiesPanelExpanded = true
+                tryVerify(() => propsPanel.revealed === true && Math.abs(propsCard.y) <= 1, 1500)
+                mockPropsNexus.propertiesPanelExpanded = false
+                tryVerify(() => propsPanel.revealed === false, 1500)
+
                 console.info("NEXUS_ROUND2_PASS", "checks=" + root.checks)
             } catch (err) {
                 console.error("NEXUS_ROUND2_FAIL", err.message, err.stack)
@@ -402,6 +449,7 @@ def main() -> None:
             .replace("GLOBE_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusGlobeWidget.qml"))
             .replace("CUSTOM_VIEWS_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusCustomViews.qml"))
             .replace("WORKSPACE_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusWorkspace.qml"))
+            .replace("PROPS_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusPropertiesPanel.qml"))
         )
         (root / "shell.qml").write_text(qml, encoding="utf-8")
 

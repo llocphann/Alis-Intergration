@@ -20,7 +20,7 @@ SettingsCardSection {
     icon: "folder_open"
     title: Translation.tr("Alis Files")
 
-    readonly property string configPath: `${Directories.config}/alis/alis-files.json`
+    readonly property string configPath: `${Directories.configPath}/alis/alis-files.json`
     readonly property string installerScriptPath: AlisIntergration.resolveEntryPath("plugins/alis_files/scripts/install_alis_files.py")
 
     property bool prefsLoaded: false
@@ -65,7 +65,7 @@ SettingsCardSection {
     function savePrefs(): void {
         if (!root.prefsLoaded)
             return
-        const merged = Object.assign({}, root.extraPrefs, {
+        const patch = {
             overlay_mode: root.overlayMode,
             view_mode: root.viewMode,
             show_hidden: root.showHidden,
@@ -76,12 +76,11 @@ SettingsCardSection {
             git_badges: root.gitBadges,
             thumbnails_enabled: root.thumbnailsEnabled,
             directories_first: root.directoriesFirst
-        })
-        root.extraPrefs = merged
-        saveDirProc.pendingPayload = JSON.stringify(merged, null, 2) + "\n"
+        }
+        root.extraPrefs = Object.assign({}, root.extraPrefs, patch)
+        saveDirProc.pendingPatchJson = JSON.stringify(patch)
         if (!saveDirProc.running) {
-            saveDirProc.command = ["/usr/bin/mkdir", "-p", `${Directories.config}/alis`]
-            saveDirProc.running = true
+            saveDirProc.flushNext()
         }
     }
 
@@ -109,21 +108,35 @@ SettingsCardSection {
         id: prefsFileView
         path: "file://" + root.configPath
         preload: true
-        watchChanges: false
+        watchChanges: true
         printErrors: false
         onLoaded: root.loadPrefsFromText(prefsFileView.text())
+        onFileChanged: prefsFileView.reload()
         onLoadFailed: root.prefsLoaded = true
     }
 
     Process {
         id: saveDirProc
-        property string pendingPayload: ""
+        property string pendingPatchJson: ""
         running: false
+
+        function flushNext(): void {
+            if (saveDirProc.pendingPatchJson.length === 0)
+                return
+            const patchJson = saveDirProc.pendingPatchJson
+            saveDirProc.pendingPatchJson = ""
+            const pyScript = "import json, os, sys; cfg_path, patch_raw = sys.argv[1], sys.argv[2]; os.makedirs(os.path.dirname(cfg_path), exist_ok=True); cur = {}; \ntry:\n  with open(cfg_path, 'r', encoding='utf-8') as f: cur = json.load(f)\nexcept Exception: cur = {}\nif not isinstance(cur, dict): cur = {}\ncur.update(json.loads(patch_raw)); tmp = f'{cfg_path}.tmp.{os.getpid()}'; \nwith open(tmp, 'w', encoding='utf-8') as f: json.dump(cur, f, indent=2); f.write('\\n')\nos.replace(tmp, cfg_path)"
+            saveDirProc.command = ["/usr/bin/python3", "-c", pyScript, root.configPath, patchJson]
+            saveDirProc.running = true
+        }
+
         onExited: {
-            if (saveDirProc.pendingPayload.length > 0) {
-                const payload = saveDirProc.pendingPayload
-                saveDirProc.pendingPayload = ""
-                prefsFileView.setText(payload)
+            if (saveDirProc.pendingPatchJson.length > 0) {
+                saveDirProc.flushNext()
+            } else {
+                const svc = AlisIntergration.alisFiles
+                if (svc && typeof svc.syncConfig === "function")
+                    svc.syncConfig()
             }
         }
     }
@@ -223,10 +236,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "dock_to_bottom"
                 text: Translation.tr("Open in Abyss Bottom-Edge Overlay mode on Super+E")
+                autoToggle: false
                 checked: root.overlayMode
-                onCheckedChanged: {
-                    if (root.overlayMode !== checked) {
-                        root.overlayMode = checked
+                onToggledByUser: nextChecked => {
+                    if (root.overlayMode !== nextChecked) {
+                        root.overlayMode = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -251,10 +265,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "vertical_split"
                 text: Translation.tr("Open with Split View enabled by default (F3)")
+                autoToggle: false
                 checked: root.splitViewDefault
-                onCheckedChanged: {
-                    if (root.splitViewDefault !== checked) {
-                        root.splitViewDefault = checked
+                onToggledByUser: nextChecked => {
+                    if (root.splitViewDefault !== nextChecked) {
+                        root.splitViewDefault = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -265,10 +280,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "right_panel_open"
                 text: Translation.tr("Show right Preview Inspector by default (Alt+I)")
+                autoToggle: false
                 checked: root.inspectorOpenDefault
-                onCheckedChanged: {
-                    if (root.inspectorOpenDefault !== checked) {
-                        root.inspectorOpenDefault = checked
+                onToggledByUser: nextChecked => {
+                    if (root.inspectorOpenDefault !== nextChecked) {
+                        root.inspectorOpenDefault = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -283,10 +299,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "visibility"
                 text: Translation.tr("Show hidden files by default (Ctrl+H)")
+                autoToggle: false
                 checked: root.showHidden
-                onCheckedChanged: {
-                    if (root.showHidden !== checked) {
-                        root.showHidden = checked
+                onToggledByUser: nextChecked => {
+                    if (root.showHidden !== nextChecked) {
+                        root.showHidden = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -297,10 +314,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "keyboard"
                 text: Translation.tr("Enable Vim navigation keybindings (j/k/h/l, gg/G, yy, dd, p)")
+                autoToggle: false
                 checked: root.vimKeybindings
-                onCheckedChanged: {
-                    if (root.vimKeybindings !== checked) {
-                        root.vimKeybindings = checked
+                onToggledByUser: nextChecked => {
+                    if (root.vimKeybindings !== nextChecked) {
+                        root.vimKeybindings = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -311,10 +329,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "commit"
                 text: Translation.tr("Show Git status badges in repositories")
+                autoToggle: false
                 checked: root.gitBadges
-                onCheckedChanged: {
-                    if (root.gitBadges !== checked) {
-                        root.gitBadges = checked
+                onToggledByUser: nextChecked => {
+                    if (root.gitBadges !== nextChecked) {
+                        root.gitBadges = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -325,10 +344,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "image"
                 text: Translation.tr("Generate image, PDF, and video thumbnails")
+                autoToggle: false
                 checked: root.thumbnailsEnabled
-                onCheckedChanged: {
-                    if (root.thumbnailsEnabled !== checked) {
-                        root.thumbnailsEnabled = checked
+                onToggledByUser: nextChecked => {
+                    if (root.thumbnailsEnabled !== nextChecked) {
+                        root.thumbnailsEnabled = nextChecked
                         root.savePrefs()
                     }
                 }
@@ -339,10 +359,11 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 buttonIcon: "delete_forever"
                 text: Translation.tr("Ask confirmation before permanent deletion")
+                autoToggle: false
                 checked: root.confirmPermanentDelete
-                onCheckedChanged: {
-                    if (root.confirmPermanentDelete !== checked) {
-                        root.confirmPermanentDelete = checked
+                onToggledByUser: nextChecked => {
+                    if (root.confirmPermanentDelete !== nextChecked) {
+                        root.confirmPermanentDelete = nextChecked
                         root.savePrefs()
                     }
                 }

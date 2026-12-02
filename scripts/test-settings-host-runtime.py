@@ -242,6 +242,7 @@ ShellRoot {
    const fanLevel=findChild(fanUi,"balancedFanLevel")
    check(fanLevel && fanLevel.from===0 && fanLevel.to===7,"owned fan editor lost safe bounds")
    fanLevel.value=2
+   fanLevel.valueModified(2)
    tryCompare(Config.options.powerProfiles.fanControl,"balanced",2,1000)
    check(Config.options.powerProfiles.fanControl.enabled===false,"editing a saved level enabled hardware policy")
    fanUi.visible=false

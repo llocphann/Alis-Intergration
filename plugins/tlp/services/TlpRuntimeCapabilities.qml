@@ -9,6 +9,24 @@ Item {
     id: root
     readonly property int safetyRefreshIntervalMs: 30 * 60 * 1000
     property bool _live: true
+    property var _uiConsumers: ({})
+    readonly property bool _hasUiDemand: Object.keys(root._uiConsumers).length > 0
+
+    function setUiDemand(key: string, active: bool): void {
+        const k = String(key ?? "").trim()
+        if (!k.length)
+            return
+        const had = Boolean(root._uiConsumers[k])
+        const want = Boolean(active)
+        if (had === want)
+            return
+        const next = Object.assign({}, root._uiConsumers)
+        if (want)
+            next[k] = true
+        else
+            delete next[k]
+        root._uiConsumers = next
+    }
 
     property var values: ({})
     property var numberRanges: ({})
@@ -18,6 +36,9 @@ Item {
     property string amdPstateStatus: ""
     property string kernelRelease: ""
     property string intelGpuDriver: ""
+    property string cpuInfoMinFreqText: ""
+    property string cpuInfoMaxFreqText: ""
+    property string amdPstateMaxFreqText: ""
     property bool rdwProbeDone: false
     property bool rdwAvailable: false
 
@@ -25,6 +46,25 @@ Item {
         "CPU_DRIVER_OPMODE_ON_AC",
         "CPU_DRIVER_OPMODE_ON_BAT",
         "CPU_DRIVER_OPMODE_ON_SAV"
+    ]
+    readonly property var cpuScalingFreqKeys: [
+        "CPU_SCALING_MIN_FREQ_ON_AC",
+        "CPU_SCALING_MAX_FREQ_ON_AC",
+        "CPU_SCALING_MIN_FREQ_ON_BAT",
+        "CPU_SCALING_MAX_FREQ_ON_BAT",
+        "CPU_SCALING_MIN_FREQ_ON_SAV",
+        "CPU_SCALING_MAX_FREQ_ON_SAV"
+    ]
+    readonly property var intelCpuPerfKeys: [
+        "CPU_MIN_PERF_ON_AC",
+        "CPU_MAX_PERF_ON_AC",
+        "CPU_MIN_PERF_ON_BAT",
+        "CPU_MAX_PERF_ON_BAT",
+        "CPU_MIN_PERF_ON_SAV",
+        "CPU_MAX_PERF_ON_SAV",
+        "CPU_HWP_DYN_BOOST_ON_AC",
+        "CPU_HWP_DYN_BOOST_ON_BAT",
+        "CPU_HWP_DYN_BOOST_ON_SAV"
     ]
     readonly property var intelGpuMinKeys: [
         "INTEL_GPU_MIN_FREQ_ON_AC",
@@ -40,6 +80,16 @@ Item {
         "INTEL_GPU_BOOST_FREQ_ON_AC",
         "INTEL_GPU_BOOST_FREQ_ON_BAT",
         "INTEL_GPU_BOOST_FREQ_ON_SAV"
+    ]
+    readonly property var amdGpuDpmKeys: [
+        "RADEON_DPM_PERF_LEVEL_ON_AC",
+        "RADEON_DPM_PERF_LEVEL_ON_BAT",
+        "RADEON_DPM_PERF_LEVEL_ON_SAV"
+    ]
+    readonly property var amdGpuAbmKeys: [
+        "AMDGPU_ABM_LEVEL_ON_AC",
+        "AMDGPU_ABM_LEVEL_ON_BAT",
+        "AMDGPU_ABM_LEVEL_ON_SAV"
     ]
 
     function _tokens(text: string): var {
@@ -65,6 +115,22 @@ Item {
         const next = Object.assign({}, root.values)
         for (const key of keys)
             next[key] = list.slice()
+        root.values = next
+    }
+
+    function _deleteValues(keys): void {
+        let changed = false
+        for (const key of keys) {
+            if (Object.prototype.hasOwnProperty.call(root.values, key)) {
+                changed = true
+                break
+            }
+        }
+        if (!changed)
+            return
+        const next = Object.assign({}, root.values)
+        for (const key of keys)
+            delete next[key]
         root.values = next
     }
 
@@ -152,13 +218,47 @@ Item {
                 modes.push("guided")
         }
         root._setValues(root.cpuDriverModeKeys, modes)
+
+        const isIntelCpu = driver === "intel_pstate"
+            || driver === "intel_cpufreq"
+            || intelStatus.length > 0
+        if (driver.length > 0 && !isIntelCpu)
+            root._setValues(root.intelCpuPerfKeys, [])
+        else
+            root._deleteValues(root.intelCpuPerfKeys)
     }
 
-    function _clearGpuCapabilities(): void {
+    function _parsePositiveInt(text: string): int {
+        const trimmed = String(text ?? "").trim()
+        if (!/^\d+$/.test(trimmed))
+            return 0
+        const parsed = Number.parseInt(trimmed, 10)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+    }
+
+    function _refreshCpuScalingRange(): void {
+        const minKhz = root._parsePositiveInt(root.cpuInfoMinFreqText)
+        const infoMaxKhz = root._parsePositiveInt(root.cpuInfoMaxFreqText)
+        const isAmdPstate = root.cpuScalingDriver === "amd-pstate"
+            || root.cpuScalingDriver === "amd-pstate-epp"
+        const amdMaxKhz = isAmdPstate ? root._parsePositiveInt(root.amdPstateMaxFreqText) : 0
+        const maxKhz = Math.max(amdMaxKhz, infoMaxKhz)
+        if (minKhz > 0 && maxKhz > 0 && minKhz <= maxKhz)
+            root._setNumberRange(root.cpuScalingFreqKeys, minKhz, maxKhz)
+        else
+            root._deleteNumberMetadata(root.cpuScalingFreqKeys)
+    }
+
+    function _clearIntelGpuCapabilities(): void {
         root.intelGpuDriver = ""
         const keys = root.intelGpuMinKeys.concat(root.intelGpuMaxKeys, root.intelGpuBoostKeys)
         root._setValues(keys, [])
         root._deleteNumberMetadata(keys)
+    }
+
+    function _clearGpuCapabilities(): void {
+        root._clearIntelGpuCapabilities()
+        root._setValues(root.amdGpuDpmKeys.concat(root.amdGpuAbmKeys), [])
     }
 
     function _applyGpuCapabilities(payload: string): void {
@@ -170,30 +270,48 @@ Item {
         const driver = parts[0]
         const minimum = Number(parts[1])
         const maximum = Number(parts[2])
-        if ((driver !== "i915" && driver !== "xe" && driver !== "mixed")
-                || !Number.isFinite(minimum) || !Number.isFinite(maximum)
-                || minimum < 0 || maximum < minimum) {
-            root._clearGpuCapabilities()
-            return
-        }
+        const hasAmdGpu = parts.length >= 4 && parts[3] === "1"
+        const hasAmdAbm = parts.length >= 5 && parts[4] === "1"
 
-        root.intelGpuDriver = driver
-        root._setValues(root.intelGpuMinKeys.concat(root.intelGpuMaxKeys), ["supported"])
-        root._setNumberRange(root.intelGpuMinKeys.concat(root.intelGpuMaxKeys), minimum, maximum)
-        root._setNumberDefault(root.intelGpuMinKeys, minimum)
-        root._setNumberDefault(root.intelGpuMaxKeys, maximum)
+        if (driver === "none") {
+            root._clearIntelGpuCapabilities()
+        } else if ((driver === "i915" || driver === "xe" || driver === "mixed")
+                && Number.isFinite(minimum) && Number.isFinite(maximum)
+                && minimum >= 0 && maximum >= minimum) {
+            root.intelGpuDriver = driver
+            root._setValues(root.intelGpuMinKeys.concat(root.intelGpuMaxKeys), ["supported"])
+            root._setNumberRange(root.intelGpuMinKeys.concat(root.intelGpuMaxKeys), minimum, maximum)
+            root._setNumberDefault(root.intelGpuMinKeys, minimum)
+            root._setNumberDefault(root.intelGpuMaxKeys, maximum)
 
-        if (driver === "xe") {
-            // xe exposes min/max frequency controls but no boost-frequency
-            // control through TLP. Keep stale overrides removable, but do not
-            // advertise a new boost override that would only be a no-op.
-            root._setValues(root.intelGpuBoostKeys, [])
-            root._deleteNumberMetadata(root.intelGpuBoostKeys)
+            if (driver === "xe") {
+                // xe exposes min/max frequency controls but no boost-frequency
+                // control through TLP. Keep stale overrides removable, but do not
+                // advertise a new boost override that would only be a no-op.
+                root._setValues(root.intelGpuBoostKeys, [])
+                root._deleteNumberMetadata(root.intelGpuBoostKeys)
+            } else {
+                root._setValues(root.intelGpuBoostKeys, ["supported"])
+                root._setNumberRange(root.intelGpuBoostKeys, minimum, maximum)
+                root._setNumberDefault(root.intelGpuBoostKeys, maximum)
+            }
         } else {
-            root._setValues(root.intelGpuBoostKeys, ["supported"])
-            root._setNumberRange(root.intelGpuBoostKeys, minimum, maximum)
-            root._setNumberDefault(root.intelGpuBoostKeys, maximum)
+            root._clearIntelGpuCapabilities()
+            if (!hasAmdGpu) {
+                root._clearGpuCapabilities()
+                return
+            }
         }
+
+        if (hasAmdGpu)
+            root._deleteValues(root.amdGpuDpmKeys)
+        else
+            root._setValues(root.amdGpuDpmKeys, [])
+
+        if (hasAmdAbm)
+            root._deleteValues(root.amdGpuAbmKeys)
+        else
+            root._setValues(root.amdGpuAbmKeys, [])
     }
 
     function isRdwSetting(key: string): bool {
@@ -227,6 +345,10 @@ Item {
             intelPstateStatusFile.reload()
         if (amdPstateStatusFile.path.length > 0)
             amdPstateStatusFile.reload()
+        cpuInfoMinFreqFile.reload()
+        cpuInfoMaxFreqFile.reload()
+        if (amdPstateMaxFreqFile.path.length > 0)
+            amdPstateMaxFreqFile.reload()
         kernelReleaseFile.reload()
         if (!gpuProbe.running)
             gpuProbe.running = true
@@ -236,6 +358,7 @@ Item {
     FileView {
         id: governorFile
         path: "/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors"
+        printErrors: false
 
         onLoaded: root._setValues([
             "CPU_SCALING_GOVERNOR_ON_AC",
@@ -253,6 +376,7 @@ Item {
     FileView {
         id: memSleepFile
         path: "/sys/power/mem_sleep"
+        printErrors: false
 
         onLoaded: root._setValues([
             "MEM_SLEEP_ON_AC",
@@ -268,20 +392,70 @@ Item {
     FileView {
         id: scalingDriverFile
         path: "/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver"
+        printErrors: false
         onLoaded: {
             const driver = scalingDriverFile.text().trim()
             if (driver !== "intel_pstate" && driver !== "intel_cpufreq")
                 root.intelPstateStatus = ""
-            if (driver !== "amd-pstate" && driver !== "amd-pstate-epp")
+            if (driver !== "amd-pstate" && driver !== "amd-pstate-epp") {
                 root.amdPstateStatus = ""
+                root.amdPstateMaxFreqText = ""
+            }
             root.cpuScalingDriver = driver
             root._refreshCpuDriverModes()
+            root._refreshCpuScalingRange()
         }
         onLoadFailed: {
             root.cpuScalingDriver = ""
             root.intelPstateStatus = ""
             root.amdPstateStatus = ""
+            root.amdPstateMaxFreqText = ""
             root._refreshCpuDriverModes()
+            root._refreshCpuScalingRange()
+        }
+    }
+
+    FileView {
+        id: cpuInfoMinFreqFile
+        path: "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"
+        printErrors: false
+        onLoaded: {
+            root.cpuInfoMinFreqText = cpuInfoMinFreqFile.text().trim()
+            root._refreshCpuScalingRange()
+        }
+        onLoadFailed: {
+            root.cpuInfoMinFreqText = ""
+            root._refreshCpuScalingRange()
+        }
+    }
+
+    FileView {
+        id: cpuInfoMaxFreqFile
+        path: "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
+        printErrors: false
+        onLoaded: {
+            root.cpuInfoMaxFreqText = cpuInfoMaxFreqFile.text().trim()
+            root._refreshCpuScalingRange()
+        }
+        onLoadFailed: {
+            root.cpuInfoMaxFreqText = ""
+            root._refreshCpuScalingRange()
+        }
+    }
+
+    FileView {
+        id: amdPstateMaxFreqFile
+        path: root.cpuScalingDriver === "amd-pstate"
+            || root.cpuScalingDriver === "amd-pstate-epp"
+            ? "/sys/devices/system/cpu/cpu0/cpufreq/amd_pstate_max_freq" : ""
+        printErrors: false
+        onLoaded: {
+            root.amdPstateMaxFreqText = amdPstateMaxFreqFile.text().trim()
+            root._refreshCpuScalingRange()
+        }
+        onLoadFailed: {
+            root.amdPstateMaxFreqText = ""
+            root._refreshCpuScalingRange()
         }
     }
 
@@ -321,6 +495,7 @@ Item {
     FileView {
         id: kernelReleaseFile
         path: "/proc/sys/kernel/osrelease"
+        printErrors: false
         onLoaded: {
             root.kernelRelease = kernelReleaseFile.text().trim()
             root._refreshCpuDriverModes()
@@ -336,7 +511,7 @@ Item {
         property bool timedOut: false
         property bool startObserved: false
         command: ["/bin/sh", "-c",
-            "global_min=''; global_max=''; has_i915=0; has_xe=0; "
+            "global_min=''; global_max=''; has_i915=0; has_xe=0; has_amdgpu=0; has_amdgpu_abm=0; "
             + "for card in /sys/class/drm/card[0-9]*; do "
             + "[ -e \"$card/device/driver\" ] || continue; "
             + "driver=$(basename \"$(readlink -f \"$card/device/driver\")\"); lo=''; hi=''; "
@@ -347,14 +522,20 @@ Item {
             + "[ -d \"$candidate\" ] || continue; freqdir=$candidate; break; done; "
             + "[ -n \"$freqdir\" ] && [ -r \"$freqdir/rpn_freq\" ] && [ -r \"$freqdir/rp0_freq\" ] || continue; "
             + "lo=$(cat \"$freqdir/rpn_freq\"); hi=$(cat \"$freqdir/rp0_freq\"); has_xe=1 ;; "
+            + "amdgpu|radeon) has_amdgpu=1; "
+            + "if [ \"$driver\" = \"amdgpu\" ]; then "
+            + "for abm in \"$card\"/*/amdgpu/panel_power_savings; do "
+            + "[ -r \"$abm\" ] && { has_amdgpu_abm=1; break; }; done; fi; continue ;; "
             + "*) continue ;; esac; "
             + "case \"$lo\" in ''|*[!0-9]*) continue ;; esac; case \"$hi\" in ''|*[!0-9]*) continue ;; esac; "
             + "if [ -z \"$global_min\" ] || [ \"$lo\" -gt \"$global_min\" ]; then global_min=$lo; fi; "
             + "if [ -z \"$global_max\" ] || [ \"$hi\" -lt \"$global_max\" ]; then global_max=$hi; fi; done; "
-            + "[ -n \"$global_min\" ] && [ -n \"$global_max\" ] && [ \"$global_min\" -le \"$global_max\" ] || exit 1; "
+            + "if [ -n \"$global_min\" ] && [ -n \"$global_max\" ] && [ \"$global_min\" -le \"$global_max\" ]; then "
             + "if [ \"$has_i915\" -eq 1 ] && [ \"$has_xe\" -eq 1 ]; then kind=mixed; "
-            + "elif [ \"$has_i915\" -eq 1 ]; then kind=i915; elif [ \"$has_xe\" -eq 1 ]; then kind=xe; else exit 1; fi; "
-            + "printf '%s\\t%s\\t%s\\n' \"$kind\" \"$global_min\" \"$global_max\""]
+            + "elif [ \"$has_i915\" -eq 1 ]; then kind=i915; elif [ \"$has_xe\" -eq 1 ]; then kind=xe; else kind=none; fi; "
+            + "else kind=none; global_min=0; global_max=0; fi; "
+            + "if [ \"$kind\" = \"none\" ] && [ \"$has_amdgpu\" -ne 1 ]; then exit 1; fi; "
+            + "printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \"$kind\" \"$global_min\" \"$global_max\" \"$has_amdgpu\" \"$has_amdgpu_abm\""]
 
         stdout: StdioCollector {
             id: gpuOutput
@@ -537,7 +718,7 @@ Item {
         id: safetyRefreshTimer
         interval: root.safetyRefreshIntervalMs
         repeat: true
-        running: root._live
+        running: root._live && root._hasUiDemand
         onTriggered: root.refresh()
     }
 }

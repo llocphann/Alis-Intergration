@@ -102,6 +102,8 @@ Rectangle {
     }
 
     function computeSwitcherResults(): var {
+        if (!commandPaletteOverlay.visible)
+            return [];
         const rows = root?.nexus?.flatFiles ?? root?.nexus?.visibleTreeRows ?? [];
         const q = String(commandPaletteOverlay.query ?? "").trim().toLowerCase();
         const curPath = String(root?.nexus?.currentPath ?? "");
@@ -257,6 +259,8 @@ Rectangle {
     }
 
     function computeCommandResults(): var {
+        if (!commandPaletteOverlay.visible)
+            return [];
         const extra = [
             {
                 "id": "__new_note_api_modal__",

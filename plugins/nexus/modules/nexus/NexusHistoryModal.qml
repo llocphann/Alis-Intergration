@@ -8,11 +8,37 @@ Rectangle {
     id: historyRoot
     property var nexus: null
     property var settledColors: null
+    property string confirmRestoreRevId: ""
 
     visible: Boolean(nexus?.historyModalOpen ?? false)
+    focus: visible
     anchors.fill: parent
     color: Qt.rgba(0, 0, 0, 0.52)
     z: 96
+
+    onVisibleChanged: {
+        confirmRestoreRevId = ""
+        if (visible)
+            forceActiveFocus()
+    }
+
+    Keys.onEscapePressed: event => {
+        if (historyRoot.confirmRestoreRevId.length > 0) {
+            historyRoot.confirmRestoreRevId = ""
+            event.accepted = true
+            return
+        }
+        if (historyRoot.nexus)
+            historyRoot.nexus.historyModalOpen = false
+        event.accepted = true
+    }
+
+    readonly property var diffLines: {
+        const raw = String(historyRoot.nexus?.historyDiffText ?? "")
+        if (!raw.length)
+            return []
+        return raw.split(/\r?\n/)
+    }
 
     MouseArea {
         anchors.fill: parent
@@ -20,9 +46,10 @@ Rectangle {
     }
 
     Rectangle {
+        id: modalBox
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 860)
-        height: Math.min(parent.height - 48, 560)
+        width: Math.min(parent.width - 48, 920)
+        height: Math.min(parent.height - 48, 640)
         radius: 14
         color: historyRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
 
@@ -45,7 +72,7 @@ Rectangle {
 
                 StyledText {
                     Layout.fillWidth: true; Layout.minimumWidth: 0
-                    text: "Version History · " + String(historyRoot.nexus?.currentPath ?? "")
+                    text: Translation.tr("Version History") + " · " + String(historyRoot.nexus?.currentPath ?? "")
                     font.pixelSize: Appearance.font.pixelSize.normal
                     font.weight: Font.DemiBold
                     color: historyRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
@@ -53,11 +80,12 @@ Rectangle {
                 }
 
                 Rectangle {
-                    height: 28; width: 108; radius: 8
+                    height: 28; width: Math.max(96, snapBtnText.implicitWidth + 20); radius: 8
                     color: historyRoot.settledColors?.colSecondaryContainer ?? Appearance.colors.colSecondaryContainer
                     StyledText {
+                        id: snapBtnText
                         anchors.centerIn: parent
-                        text: "Take Snapshot"
+                        text: Translation.tr("Take Snapshot")
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         color: historyRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
@@ -69,20 +97,55 @@ Rectangle {
                 }
 
                 Rectangle {
-                    visible: String(historyRoot.nexus?.historySelectedRevId ?? "").length > 0
-                    height: 28; width: 112; radius: 8
-                    color: historyRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
+                    readonly property string activeRev: String(historyRoot.nexus?.historySelectedRevId ?? "")
+                    readonly property bool armed: activeRev.length > 0 && historyRoot.confirmRestoreRevId === activeRev
+                    visible: activeRev.length > 0
+                    height: 28; width: Math.max(108, restoreBtnText.implicitWidth + 20); radius: 8
+                    color: armed
+                        ? Appearance.colors.colError
+                        : (historyRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary)
                     StyledText {
+                        id: restoreBtnText
                         anchors.centerIn: parent
-                        text: "Restore Revision"
+                        text: parent.armed ? Translation.tr("Confirm Restore?") : Translation.tr("Restore Revision")
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         font.weight: Font.DemiBold
-                        color: historyRoot.settledColors?.colOnPrimary ?? Appearance.colors.colOnPrimary
+                        color: parent.armed
+                            ? Appearance.colors.colOnError
+                            : (historyRoot.settledColors?.colOnPrimary ?? Appearance.colors.colOnPrimary)
                     }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                        onClicked: if (historyRoot.nexus) historyRoot.nexus.restoreNoteRevision(historyRoot.nexus.historySelectedRevId)
+                        onClicked: {
+                            if (!historyRoot.nexus)
+                                return
+                            const rev = String(historyRoot.nexus.historySelectedRevId ?? "")
+                            if (!rev.length)
+                                return
+                            if (historyRoot.confirmRestoreRevId !== rev) {
+                                historyRoot.confirmRestoreRevId = rev
+                                return
+                            }
+                            historyRoot.confirmRestoreRevId = ""
+                            historyRoot.nexus.restoreNoteRevision(rev)
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: historyRoot.confirmRestoreRevId.length > 0
+                    height: 28; width: 64; radius: 8
+                    color: historyRoot.settledColors?.colLayer2 ?? Appearance.colors.colLayer2
+                    StyledText {
+                        anchors.centerIn: parent
+                        text: Translation.tr("Cancel")
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        color: historyRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                    }
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: historyRoot.confirmRestoreRevId = ""
                     }
                 }
 
@@ -101,7 +164,7 @@ Rectangle {
 
                 // Revision List
                 Rectangle {
-                    Layout.preferredWidth: 260
+                    Layout.preferredWidth: Math.min(260, Math.max(170, Math.round(modalBox.width * 0.30)))
                     Layout.fillHeight: true
                     radius: 8
                     color: historyRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0
@@ -147,32 +210,74 @@ Rectangle {
                             }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: if (historyRoot.nexus && modelData.revId) historyRoot.nexus.diffNoteRevision(String(modelData.revId))
+                                onClicked: {
+                                    historyRoot.confirmRestoreRevId = ""
+                                    if (historyRoot.nexus && modelData.revId)
+                                        historyRoot.nexus.diffNoteRevision(String(modelData.revId))
+                                }
                             }
                         }
                     }
                 }
 
-                // Unified Diff Viewer
+                // Color-coded Unified Diff Viewer
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: 8
                     color: historyRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0
+                    clip: true
 
-                    ScrollView {
-                        anchors.fill: parent; anchors.margins: 8
+                    ListView {
+                        id: diffLinesView
+                        anchors.fill: parent
+                        anchors.margins: 8
                         clip: true
-                        TextArea {
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.NoWrap
-                            text: String(historyRoot.nexus?.historyDiffText || (historyRoot.nexus?.historyLoading ? "Loading revision diff..." : "Select a snapshot or commit on the left to inspect diff."))
-                            font.family: Appearance.font.family.monospace
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: historyRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
-                            background: Item {}
+                        visible: historyRoot.diffLines.length > 0
+                        model: historyRoot.diffLines
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property string lineStr: String(modelData ?? "")
+                            readonly property bool isAdd: lineStr.startsWith("+") && !lineStr.startsWith("+++")
+                            readonly property bool isDel: lineStr.startsWith("-") && !lineStr.startsWith("---")
+                            readonly property bool isHunk: lineStr.startsWith("@@") || lineStr.startsWith("+++") || lineStr.startsWith("---")
+                            width: Math.max(120, diffLinesView.width)
+                            height: Math.max(19, lineText.contentHeight + 4)
+                            color: isAdd ? Qt.rgba(0.18, 0.72, 0.36, 0.14)
+                                : isDel ? Qt.rgba(0.88, 0.25, 0.25, 0.14)
+                                : isHunk ? Qt.alpha(historyRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary, 0.10)
+                                : "transparent"
+
+                            TextEdit {
+                                id: lineText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 4
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: TextEdit.WrapAnywhere
+                                text: parent.lineStr
+                                font.family: Appearance.font.family.monospace
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: parent.isAdd ? "#4ade80"
+                                    : parent.isDel ? "#f87171"
+                                    : parent.isHunk ? (historyRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary)
+                                    : (historyRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1)
+                            }
                         }
+                    }
+
+                    StyledText {
+                        anchors.centerIn: parent
+                        visible: historyRoot.diffLines.length === 0
+                        text: historyRoot.nexus?.historyLoading
+                            ? Translation.tr("Loading revision diff...")
+                            : Translation.tr("Select a snapshot or commit on the left to inspect diff.")
+                        font.family: Appearance.font.family.monospace
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        color: historyRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
                     }
                 }
             }

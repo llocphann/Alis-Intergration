@@ -67,6 +67,9 @@ for token in (
     'function enqueueTracks(tracks): void',
     'function createPlaylist(name: string, tracks): void',
     'function addTracksToPlaylist(name: string, tracks): void',
+    'function startSleepTimer(minutes: int): void',
+    'function cancelSleepTimer(): void',
+    'id: sleepCountdownTimer',
 ):
     require(service, token, f"LocalMusic backend contract missing: {token}")
 for forbidden in ("yt-dlp", "youtube.com", "InnerTube", "YtMusic", "--input-ipc-server", "pragma Singleton"):

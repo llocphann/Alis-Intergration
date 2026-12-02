@@ -3,13 +3,20 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
 from integration_test_host import resolve_host_root
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = resolve_host_root(ROOT)
+if not (shutil.which("qs") and shutil.which("dbus-run-session")):
+    print("SKIP: Quickshell (qs) or dbus-run-session unavailable for thinkfan suspend/resume runtime")
+    raise SystemExit(77)
+HOST = resolve_host_root(ROOT, required=False)
+if HOST is None:
+    print("SKIP: Alis host checkout unavailable for thinkfan suspend/resume runtime")
+    raise SystemExit(77)
 sys.path.insert(0, str(HOST / "scripts"))
 from native_test_session import run_qs
 

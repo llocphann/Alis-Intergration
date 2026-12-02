@@ -1,5 +1,7 @@
 use gtk4::gio;
 use gtk4::glib;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub const FILE_MANAGER1_BUS_NAME: &str = "org.freedesktop.FileManager1";
@@ -27,9 +29,18 @@ const INTROSPECTION_XML: &str = r#"
 #[derive(Debug, Clone)]
 #[allow(clippy::enum_variant_names)]
 pub enum FileManagerRequest {
-    ShowFolders(Vec<PathBuf>),
-    ShowItems(Vec<PathBuf>),
-    ShowItemProperties(Vec<PathBuf>),
+    ShowFolders {
+        paths: Vec<PathBuf>,
+        startup_id: String,
+    },
+    ShowItems {
+        paths: Vec<PathBuf>,
+        startup_id: String,
+    },
+    ShowItemProperties {
+        paths: Vec<PathBuf>,
+        startup_id: String,
+    },
 }
 
 pub struct FileManager1Registration {
@@ -39,13 +50,15 @@ pub struct FileManager1Registration {
 /// Register the `org.freedesktop.FileManager1` D-Bus service on the session bus
 /// directly inside GLib's main loop so external apps' "Show in Folder" calls
 /// open and highlight items inside Alis Files.
-pub fn register_file_manager1<F>(handler: F) -> Option<FileManager1Registration>
+pub fn register_file_manager1<F, L>(handler: F, on_name_lost: L) -> Option<FileManager1Registration>
 where
     F: Fn(FileManagerRequest) + 'static,
+    L: Fn() + 'static,
 {
     let node_info = gio::DBusNodeInfo::for_xml(INTROSPECTION_XML).ok()?;
     let iface_info = node_info.lookup_interface(FILE_MANAGER1_BUS_NAME)?;
     let handler_rc = std::rc::Rc::new(handler);
+    let lost_rc = std::rc::Rc::new(on_name_lost);
 
     let owner_id = gio::bus_own_name(
         gio::BusType::Session,
@@ -60,18 +73,26 @@ where
                         .child_value(0)
                         .get::<Vec<String>>()
                         .unwrap_or_default();
+                    let startup_id: String = if params.n_children() > 1 {
+                        params
+                            .child_value(1)
+                            .get::<String>()
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     let paths: Vec<PathBuf> = uris.iter().filter_map(|u| uri_to_path(u)).collect();
                     match method {
                         "ShowFolders" => {
-                            h(FileManagerRequest::ShowFolders(paths));
+                            h(FileManagerRequest::ShowFolders { paths, startup_id });
                             invocation.return_value(None);
                         }
                         "ShowItems" => {
-                            h(FileManagerRequest::ShowItems(paths));
+                            h(FileManagerRequest::ShowItems { paths, startup_id });
                             invocation.return_value(None);
                         }
                         "ShowItemProperties" => {
-                            h(FileManagerRequest::ShowItemProperties(paths));
+                            h(FileManagerRequest::ShowItemProperties { paths, startup_id });
                             invocation.return_value(None);
                         }
                         _ => {
@@ -85,7 +106,9 @@ where
                 .build();
         },
         |_conn, _name| {},
-        |_conn, _name| {},
+        move |_conn, _name| {
+            lost_rc();
+        },
     );
 
     Some(FileManager1Registration {
@@ -108,7 +131,7 @@ pub fn uri_to_path(raw: &str) -> Option<PathBuf> {
         } else {
             return None;
         };
-        return Some(PathBuf::from(percent_decode(&stripped)));
+        return Some(PathBuf::from(percent_decode_os(&stripped)));
     }
     if trimmed.starts_with('/') {
         return Some(PathBuf::from(trimmed));
@@ -119,7 +142,22 @@ pub fn uri_to_path(raw: &str) -> Option<PathBuf> {
 pub fn path_to_file_uri(path: &Path) -> String {
     glib::filename_to_uri(path, None)
         .map(|s| s.to_string())
-        .unwrap_or_else(|_| format!("file://{}", path.display()))
+        .unwrap_or_else(|_| {
+            format!("file://{}", percent_encode_os_bytes(path.as_os_str().as_bytes()))
+        })
+}
+
+pub fn percent_encode_os_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        let keep = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 pub fn paths_to_uri_list(paths: &[PathBuf]) -> String {
@@ -138,7 +176,7 @@ pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn percent_decode(input: &str) -> String {
+pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -154,7 +192,12 @@ pub fn percent_decode(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+pub fn percent_decode_os(input: &str) -> OsString {
+    let bytes = percent_decode_bytes(input);
+    OsStr::from_bytes(&bytes).to_os_string()
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -188,5 +231,9 @@ mod tests {
             parsed,
             vec![PathBuf::from("/tmp/one.txt"), PathBuf::from("/tmp/two b.txt")]
         );
+
+        // Non-UTF8 Unix filename bytes survive percent-decoding intact
+        let non_utf8 = uri_to_path("file:///tmp/raw%FF%FEfile.bin").unwrap();
+        assert_eq!(non_utf8.as_os_str().as_bytes(), b"/tmp/raw\xFF\xFEfile.bin");
     }
 }

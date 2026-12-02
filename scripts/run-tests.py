@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ def resolve_companion_root() -> Path | None:
     return None
 
 
-def build_checks(tmp_root: Path, host_root: Path, companion_root: Path | None) -> list[dict]:
+def build_checks(tmp_root: Path, host_root: Path | None, companion_root: Path | None) -> list[dict]:
     def py(script: str, *extra: str) -> list[str]:
         return [sys.executable, f"scripts/{script}", *extra]
 
@@ -75,6 +76,8 @@ def build_checks(tmp_root: Path, host_root: Path, companion_root: Path | None) -
         {"name": "test-local-music-mpd-source-contract.sh", "group": "fast", "cmd": sh("bash", "test-local-music-mpd-source-contract.sh")},
         {"name": "test-local-music-contract.py", "group": "fast", "cmd": py("test-local-music-contract.py")},
         {"name": "test-local-music-lean-qml.py", "group": "fast", "cmd": py("test-local-music-lean-qml.py")},
+        {"name": "test-parity-and-hygiene.py", "group": "fast", "cmd": py("test-parity-and-hygiene.py")},
+        {"name": "test-wave-l-integration.py", "group": "fast", "cmd": py("test-wave-l-integration.py")},
         {"name": "test-qml.py", "group": "fast", "cmd": py("test-qml.py")},
         # Quickshell / Wayland runtime suites
         {"name": "test-zettelkasten-failure-runtime.py", "group": "runtime", "cmd": py("test-zettelkasten-failure-runtime.py")},
@@ -104,15 +107,20 @@ def build_checks(tmp_root: Path, host_root: Path, companion_root: Path | None) -
         {
             "name": "test-nexus-host-reopen-runtime.py",
             "group": "runtime",
-            "cmd": py(
-                "test-nexus-host-reopen-runtime.py",
-                "--host",
-                str(host_root),
-                "--plugin",
-                str(ROOT),
-                "--evidence-dir",
-                str(reopen_dir),
+            "cmd": (
+                py(
+                    "test-nexus-host-reopen-runtime.py",
+                    "--host",
+                    str(host_root),
+                    "--plugin",
+                    str(ROOT),
+                    "--evidence-dir",
+                    str(reopen_dir),
+                )
+                if host_root is not None
+                else None
             ),
+            "skip_reason": "Alis host checkout not found" if host_root is None else "",
         },
         {
             "name": "test-nexus-visual-polish-runtime.py",
@@ -135,10 +143,14 @@ def build_checks(tmp_root: Path, host_root: Path, companion_root: Path | None) -
                     "--evidence-dir",
                     str(checkin_dir),
                 )
-                if companion_root is not None
+                if (host_root is not None and companion_root is not None)
                 else None
             ),
-            "skip_reason": "Alis-Companion sibling repo not found" if companion_root is None else "",
+            "skip_reason": (
+                "Alis host checkout not found"
+                if host_root is None
+                else ("Alis-Companion sibling repo not found" if companion_root is None else "")
+            ),
         },
         {
             "name": "test-sr-prompts-runtime.py",
@@ -159,13 +171,64 @@ def build_checks(tmp_root: Path, host_root: Path, companion_root: Path | None) -
         {"name": "test-host-runtime.py", "group": "runtime", "cmd": py("test-host-runtime.py")},
         {"name": "test-settings-host-runtime.py", "group": "runtime", "cmd": py("test-settings-host-runtime.py")},
         {"name": "test-rebrand-persistence-runtime.py", "group": "runtime", "cmd": py("test-rebrand-persistence-runtime.py")},
+        {"name": "test-alis-files-overlay-runtime.py", "group": "runtime", "cmd": py("test-alis-files-overlay-runtime.py")},
     ]
+    rust_cache_target = str(Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "alis" / "cargo-target")
+    rust_env = {"CARGO_TARGET_DIR": rust_cache_target}
+    checks.extend([
+        {
+            "name": "cargo-test-alis-nexus",
+            "group": "rust",
+            "cmd": ["cargo", "test", "--manifest-path", "native/alis-nexus/Cargo.toml", "--locked"],
+            "env": rust_env,
+        },
+        {
+            "name": "cargo-test-alis-mpdd",
+            "group": "rust",
+            "cmd": ["cargo", "test", "--manifest-path", "plugins/local_music/native/alis-mpdd/Cargo.toml", "--locked"],
+            "env": rust_env,
+        },
+        {
+            "name": "cargo-test-alis-files",
+            "group": "rust",
+            "cmd": ["cargo", "test", "--manifest-path", "plugins/alis_files/native/Cargo.toml", "--locked"],
+            "env": rust_env,
+        },
+    ])
     return checks
+
+
+def _run_one_check(entry: dict, base_env: dict[str, str]) -> tuple[dict, int, float, str, str]:
+    group = entry["group"]
+    cmd = entry.get("cmd")
+    t0 = time.monotonic()
+    if cmd is None:
+        return entry, 77, 0.0, "SKIP", entry.get("skip_reason") or "dependency unavailable"
+    run_env = base_env.copy()
+    run_env.update(entry.get("env", {}))
+    timeout = 240 if group in ("runtime", "rust") else 90
+    proc = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        env=run_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=timeout,
+    )
+    dt = time.monotonic() - t0
+    rc = proc.returncode
+    out_text = proc.stdout
+    is_skip = rc == 77 or out_text.lstrip().startswith("SKIP:")
+    status = "SKIP" if is_skip else ("PASS" if rc == 0 else "FAIL")
+    return entry, rc, dt, status, out_text
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fast", action="store_true", help="run only fast unit, contract, and QML lint checks")
+    parser.add_argument("--rust", action="store_true", help="include Rust cargo test checks")
+    parser.add_argument("--jobs", type=int, default=1, help="parallel workers for independent fast/rust checks")
     parser.add_argument("--only", help="run only checks whose name contains PATTERN (case-insensitive)")
     parser.add_argument("--list", action="store_true", help="list planned checks and exit")
     parser.add_argument("--fail-fast", action="store_true", help="stop on the first failing check")
@@ -184,7 +247,7 @@ def main() -> int:
     c_err = "\033[1;31m" if use_color else ""
     c_warn = "\033[1;33m" if use_color else ""
 
-    host_root = resolve_host_root(ROOT)
+    host_root = resolve_host_root(ROOT, required=False)
     companion_root = resolve_companion_root()
 
     with tempfile.TemporaryDirectory(prefix="alis-integration-tests-") as tmp_str:
@@ -194,8 +257,11 @@ def main() -> int:
         selected: list[dict] = []
         pat = (args.only or "").strip().lower()
         for entry in all_checks:
-            if args.fast and entry["group"] != "fast":
+            if entry["group"] == "rust" and not args.rust and not pat:
                 continue
+            if args.fast and entry["group"] != "fast":
+                if not (args.rust and entry["group"] == "rust"):
+                    continue
             if pat and pat not in entry["name"].lower():
                 continue
             selected.append(entry)
@@ -213,11 +279,12 @@ def main() -> int:
         base_env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
         base_env["QT_QPA_PLATFORM"] = "offscreen"
         base_env["PYTHONDONTWRITEBYTECODE"] = "1"
-        base_env["ALIS_ROOT"] = str(host_root)
+        if host_root is not None:
+            base_env["ALIS_ROOT"] = str(host_root)
 
         print(
             f"{c_pri}{c_bold}ALIS-INTEGRATION TEST SUITE{c_rst}  "
-            f"{c_dim}checks={len(selected)}  fast={args.fast}  host={host_root.name}{c_rst}",
+            f"{c_dim}checks={len(selected)}  fast={args.fast}  host={host_root.name if host_root else 'none'}{c_rst}",
             flush=True,
         )
 
@@ -225,37 +292,13 @@ def main() -> int:
         passed = failed = skipped = 0
         results: list[dict] = []
         total = len(selected)
+        jobs = max(1, int(args.jobs or 1))
+        can_parallel = jobs > 1 and all(e["group"] in ("fast", "rust") for e in selected)
 
-        for idx, entry in enumerate(selected, 1):
+        def record_result(idx: int, entry: dict, rc: int, dt: float, status: str, out_text: str) -> None:
+            nonlocal passed, failed, skipped
             name = entry["name"]
             group = entry["group"]
-            cmd = entry.get("cmd")
-            t0 = time.monotonic()
-
-            if cmd is None:
-                dt = 0.0
-                status = "SKIP"
-                rc = 77
-                out_text = entry.get("skip_reason") or "dependency unavailable"
-            else:
-                run_env = base_env.copy()
-                run_env.update(entry.get("env", {}))
-                timeout = 240 if group == "runtime" else 90
-                proc = subprocess.run(
-                    cmd,
-                    cwd=ROOT,
-                    env=run_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    timeout=timeout,
-                )
-                dt = time.monotonic() - t0
-                rc = proc.returncode
-                out_text = proc.stdout
-                is_skip = rc == 77 or out_text.lstrip().startswith("SKIP:")
-                status = "SKIP" if is_skip else ("PASS" if rc == 0 else "FAIL")
-
             dur_ms = int(round(dt * 1000))
             badge_col = c_warn if status == "SKIP" else (c_ok if status == "PASS" else c_err)
             dur_col = c_warn if dt >= 5.0 else c_dim
@@ -270,7 +313,6 @@ def main() -> int:
                 "exit_code": rc,
                 "duration_ms": dur_ms,
             })
-
             if status == "SKIP":
                 skipped += 1
                 reason = next((ln.strip() for ln in out_text.splitlines() if ln.strip()), "")
@@ -287,7 +329,24 @@ def main() -> int:
                 tail = "\n".join(out_text.strip().splitlines()[-25:])
                 if tail:
                     print(tail, flush=True)
-                if args.fail_fast:
+
+        if can_parallel:
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                future_to_idx = {
+                    pool.submit(_run_one_check, entry, base_env): (idx, entry)
+                    for idx, entry in enumerate(selected, 1)
+                }
+                completed_count = 0
+                for fut in as_completed(future_to_idx):
+                    completed_count += 1
+                    _, orig_entry = future_to_idx[fut]
+                    entry, rc, dt, status, out_text = fut.result()
+                    record_result(completed_count, orig_entry, rc, dt, status, out_text)
+        else:
+            for idx, entry in enumerate(selected, 1):
+                entry, rc, dt, status, out_text = _run_one_check(entry, base_env)
+                record_result(idx, entry, rc, dt, status, out_text)
+                if status == "FAIL" and args.fail_fast:
                     break
 
         total_dt = time.monotonic() - suite_t0

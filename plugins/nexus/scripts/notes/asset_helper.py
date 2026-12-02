@@ -53,11 +53,12 @@ def _run_clipboard(args: list[str], *, text: bool, native_dispatch: str = "") ->
                 [nd, "clipboard", "paste", *args],
                 capture_output=True,
                 text=text,
+                timeout=5,
                 check=False,
             )
             if proc.returncode != 127:
                 return proc
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
     wl_paste = shutil.which("wl-paste")
     if wl_paste:
@@ -66,9 +67,10 @@ def _run_clipboard(args: list[str], *, text: bool, native_dispatch: str = "") ->
                 [wl_paste, *args],
                 capture_output=True,
                 text=text,
+                timeout=5,
                 check=False,
             )
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
     return None
 
@@ -77,19 +79,24 @@ def _attachment_dir(vault: Path, current_rel: str, override_folder: str) -> Path
     v_canon = vault.resolve()
     rel = override_folder.strip()
     if not rel:
-        app_cfg = v_canon / ".obsidian" / "app.json"
-        if app_cfg.is_file():
+        app_cfg = None
+        for cfg_rel in (".nexus/app.json", ".obsidian/app.json"):
+            cand_cfg = v_canon / cfg_rel
+            if cand_cfg.is_file():
+                app_cfg = cand_cfg
+                break
+        if app_cfg is not None:
             try:
                 cfg = json.loads(app_cfg.read_text(encoding="utf-8"))
                 cfg_folder = str(cfg.get("attachmentFolderPath") or "").strip()
                 if cfg_folder:
-                    if cfg_folder.startswith("./") and current_rel:
-                        parent = (v_canon / current_rel).resolve().parent
-                        cand = (parent / cfg_folder[2:]).resolve()
+                    if cfg_folder in (".", "./"):
+                        cand = (v_canon / current_rel).resolve().parent if current_rel else v_canon
                         if cand == v_canon or v_canon in cand.parents:
                             return cand
-                    elif cfg_folder == "./" and current_rel:
-                        cand = (v_canon / current_rel).resolve().parent
+                    elif cfg_folder.startswith("./") and current_rel:
+                        parent = (v_canon / current_rel).resolve().parent
+                        cand = (parent / cfg_folder[2:]).resolve()
                         if cand == v_canon or v_canon in cand.parents:
                             return cand
                     else:

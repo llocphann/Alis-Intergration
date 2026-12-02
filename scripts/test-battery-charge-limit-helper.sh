@@ -203,8 +203,10 @@ trap 'rm -rf -- "$suite_tmp"' EXIT
 trap 'rm -rf -- "$suite_tmp"; exit 1' HUP INT TERM
 
 tests_run=0
+test_failed=0
 
 fail() {
+    test_failed=1
     printf 'not ok - %s\n' "$1" >&2
     return 1
 }
@@ -234,8 +236,10 @@ reset_case() {
     tlp_settings_schema="$repo_root/plugins/tlp/assets/tlp/tlp-settings-schema.json"
     tlp_settings_lock="$case_dir/alis-tlp-settings.lock"
     platform_profile_choices_file="$case_dir/platform_profile_choices"
+    cpu_boost_ctrl_file="$case_dir/cpu_boost"
     mkdir -p "$config_dir"
     printf '%s\n' 'performance balanced low-power balanced-performance quiet cool' > "$platform_profile_choices_file"
+    printf '1\n' > "$cpu_boost_ctrl_file"
 
     test_version=1.10.2
     export test_version
@@ -368,6 +372,9 @@ run_tlp_start() {
                 printf '%s\n' 'TLP failed'
                 return 1
             fi
+            ;;
+        boost-enable-on-start)
+            printf '1\n' > "$cpu_boost_ctrl_file"
             ;;
     esac
 
@@ -945,23 +952,23 @@ test_quickshell_lifecycle_contract_is_status_driven() {
     settings_service="$repo_root/plugins/tlp/services/TlpSettingsService.qml"
 
     assert_contains 'if (root._matchesRequestedPolicy()) {' "$charge_service" \
-        'Quickshell startup must skip mutation when the requested policy already matches'
+        'Quickshell startup must skip mutation when the requested policy already matches' || return 1
     assert_contains 'command: [root.helperPath, "--status"]' "$charge_service" \
-        'battery lifecycle detection must use the unprivileged status command'
+        'battery lifecycle detection must use the unprivileged status command' || return 1
     assert_contains 'onTriggered: root._detect()' "$charge_service" \
-        'battery lifecycle timer must remain detection-only'
+        'battery lifecycle timer must remain detection-only' || return 1
     assert_contains 'command: [root.helperPath, "--config-status"]' "$settings_service" \
-        'general TLP lifecycle detection must use the unprivileged status command'
+        'general TLP lifecycle detection must use the unprivileged status command' || return 1
     assert_contains 'onTriggered: root.refresh()' "$settings_service" \
-        'general TLP lifecycle timer must remain refresh-only'
+        'general TLP lifecycle timer must remain refresh-only' || return 1
     assert_not_contains 'systemctl suspend' "$charge_service" \
-        'Quickshell must not take ownership of TLP suspend/resume'
+        'Quickshell must not take ownership of TLP suspend/resume' || return 1
     assert_not_contains 'power-off-monitors' "$charge_service" \
-        'display power events must not mutate TLP from the battery service'
+        'display power events must not mutate TLP from the battery service' || return 1
     assert_not_contains 'systemctl suspend' "$settings_service" \
-        'the TLP settings UI must not take ownership of suspend/resume'
+        'the TLP settings UI must not take ownership of suspend/resume' || return 1
     assert_not_contains 'power-off-monitors' "$settings_service" \
-        'display power events must not mutate TLP from the settings service'
+        'display power events must not mutate TLP from the settings service' || return 1
 }
 
 test_startup_timer_and_display_polling_are_read_only() {
@@ -1110,18 +1117,37 @@ test_disabled_policy_stays_absent_across_runtime_events() {
         || fail 'general TLP override must survive the disabled battery lifecycle'
 }
 
+test_tlp_settings_boost_transition_reapplies_freq_limits() {
+    reset_case
+    printf '0\n' > "$cpu_boost_ctrl_file"
+    test_behavior=boost-enable-on-start
+
+    tlp_settings_apply \
+        --set CPU_BOOST_ON_AC 1 \
+        --set CPU_SCALING_MAX_FREQ_ON_AC 4200000 >/dev/null 2>&1 \
+        || fail 'boost transition with max freq limits should apply cleanly'
+
+    assert_contains 'CPU_BOOST_ON_AC="1"' "$tlp_settings_config_file" \
+        'boost override must be written'
+    assert_contains 'CPU_SCALING_MAX_FREQ_ON_AC="4200000"' "$tlp_settings_config_file" \
+        'scaling max freq override must be written'
+    assert_eq 2 "$(cat "$calls_file")" \
+        '0->1 boost transition with scaling frequency limits must re-run tlp start once'
+}
+
 run_test() {
     local name=$1
     shift
     tests_run=$((tests_run + 1))
-    if "$@"; then
+    test_failed=0
+    if "$@" && [ "$test_failed" -eq 0 ]; then
         printf 'ok %s - %s\n' "$tests_run" "$name"
     else
         exit 1
     fi
 }
 
-printf '1..35\n'
+printf '1..36\n'
 run_test 'status uses TLP plugin metadata' test_status_uses_tlp_plugin_metadata
 run_test 'generic plugin fails closed' test_generic_plugin_fails_closed
 run_test 'unsupported TLP version fails closed' test_unsupported_tlp_version_fails_closed
@@ -1157,3 +1183,4 @@ run_test 'startup timer and display polling are read-only' test_startup_timer_an
 run_test 'TLP resume preserves persistent Alis policies' test_tlp_resume_preserves_persistent_alis_policies
 run_test 'post-resume hardware drift is repaired transactionally' test_post_resume_hardware_drift_is_repaired_transactionally
 run_test 'disabled policy stays absent across runtime events' test_disabled_policy_stays_absent_across_runtime_events
+run_test 'TLP settings boost 0->1 transition re-applies scaling frequency limits' test_tlp_settings_boost_transition_reapplies_freq_limits

@@ -10,7 +10,15 @@ import qs.modules.common
 Item {
     id: root
     property bool _live: true
-    Component.onDestruction: root._live = false
+    Component.onDestruction: {
+        root._live = false
+        for (const p of [detector, applyProcess, dbusSleepMonitor]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const t of [startupFollowArmTimer, detectorTimeout, applyTimeout, resumeFirstPassTimer, resumeSecondPassTimer, dbusSleepMonitorRestart, statusRefreshTimer]) {
+            try { if (t && t.running) t.stop() } catch (_) {}
+        }
+    }
     property string helperPath: "/usr/libexec/alis-thinkfan"
     readonly property string _legacyHelperPath: "/usr/libexec/" + ["i", "nir"].join("") + "-thinkfan"
     property string privilegeEscalationCommand: "/usr/bin/pkexec"
@@ -205,8 +213,12 @@ Item {
             root._resumeSecondPass = false
             root._reapplyManagedAfterBounce = true
             Qt.callLater(() => {
-                if (root._live && !root.busy)
-                    root.applyProfile("firmware")
+                if (root._live && !root.busy) {
+                    if (!root.applyProfile("firmware"))
+                        root._reapplyManagedAfterBounce = false
+                } else {
+                    root._reapplyManagedAfterBounce = false
+                }
             })
             return
         }
@@ -358,16 +370,19 @@ Item {
             return false
         }
         if (root.busy) {
+            root._reapplyManagedAfterBounce = false
             root.lastApplySucceeded = false
             root.lastApplyError = "apply-busy"
             return false
         }
         if (!root.serviceInstalled) {
+            root._reapplyManagedAfterBounce = false
             root.lastApplySucceeded = false
             root.lastApplyError = "service-unavailable"
             return false
         }
         if (normalized === "managed" && !root.available) {
+            root._reapplyManagedAfterBounce = false
             root.lastApplySucceeded = false
             root.lastApplyError = "thinkfan-unavailable"
             return false
@@ -517,10 +532,13 @@ Item {
     // After startup settles, later user/runtime power-profile changes can follow
     // the configured fan level when the opt-in switch is enabled.
     Timer {
+        id: startupFollowArmTimer
         interval: 5000
         repeat: false
-        running: true
+        running: root._live
         onTriggered: {
+            if (!root._live)
+                return
             root._profileFollowArmed = true
             root._scheduleConfiguredFanLevelApply()
             root._maybeRecoverManagedOnStartup()
@@ -630,6 +648,7 @@ Item {
             root.lastApplySucceeded = false
             root.lastApplyError = "apply-start-failed"
             root.pendingOperation = ""
+            root._reapplyManagedAfterBounce = false
             console.warn("[ThinkFan] Failed to start privileged fan-control helper")
             Qt.callLater(() => { if (root._live) root.refresh() })
         }
@@ -727,16 +746,31 @@ Item {
         }
     }
 
+    readonly property bool _useHostSleepSignal: typeof HostServices.Idle?.prepareForSleep === "function"
+        && root.sleepMonitorCommandOverride.length === 0
+    property string sleepMonitorCommandOverride: ""
+
+    Connections {
+        target: root._useHostSleepSignal ? HostServices.Idle : null
+        ignoreUnknownSignals: true
+        function onPrepareForSleep(goingToSleep: bool): void {
+            if (root._live)
+                root.handlePrepareForSleep(goingToSleep)
+        }
+    }
+
     Process {
         id: dbusSleepMonitor
         property bool awaitingSleepArg: false
         property bool binaryMissing: false
-        running: root._live && root.sleepMonitorEnabled && !dbusSleepMonitor.binaryMissing
+        running: root._live && root.sleepMonitorEnabled && !root._useHostSleepSignal && !dbusSleepMonitor.binaryMissing
         Component.onDestruction: dbusSleepMonitor.running = false
-        command: [
-            "/bin/sh", "-c",
-            "command -v dbus-monitor >/dev/null 2>&1 || exit 127; exec dbus-monitor --system \"type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'\""
-        ]
+        command: root.sleepMonitorCommandOverride.length > 0
+            ? ["/bin/sh", "-c", root.sleepMonitorCommandOverride]
+            : [
+                "/bin/sh", "-c",
+                "command -v dbus-monitor >/dev/null 2>&1 || exit 127; exec dbus-monitor --system \"type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'\""
+            ]
         stdout: SplitParser {
             onRead: data => {
                 const line = String(data ?? "").trim()
@@ -771,7 +805,7 @@ Item {
         interval: 5000
         repeat: false
         onTriggered: {
-            if (root._live && root.sleepMonitorEnabled && !dbusSleepMonitor.binaryMissing && !dbusSleepMonitor.running)
+            if (root._live && root.sleepMonitorEnabled && !root._useHostSleepSignal && !dbusSleepMonitor.binaryMissing && !dbusSleepMonitor.running)
                 dbusSleepMonitor.running = true
         }
     }
@@ -785,7 +819,13 @@ Item {
         // Profile-follow alone uses a sparse safety poll; PowerProfiles/Config
         // changes demand-refresh stale state immediately before applying intent.
         running: root.profileFanControlEnabled || root.active || root.busy
+        onRunningChanged: {
+            if (!running)
+                root._lastWatchdogWallMs = 0
+        }
         onTriggered: {
+            if (!root._live)
+                return
             const now = Date.now()
             if (root._lastWatchdogWallMs > 0 && (now - root._lastWatchdogWallMs) > statusRefreshTimer.interval + 45000) {
                 root._lastWatchdogWallMs = now

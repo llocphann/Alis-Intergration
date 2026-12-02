@@ -35,18 +35,26 @@ Item {
     readonly property var spacedRepetition: spacedRepetitionLoader.item
     readonly property var exercisesTracker: exercisesTrackerLoader.item
     readonly property var localMusic: localMusicLoader.item
+    readonly property bool nexusLoading: nexusLoader.active && nexusLoader.status === Loader.Loading
+    readonly property bool alisFilesLoading: alisFilesLoader.active && alisFilesLoader.status === Loader.Loading
+    readonly property bool exercisesTrackerLoading: exercisesTrackerLoader.active && exercisesTrackerLoader.status === Loader.Loading
+    readonly property bool spacedRepetitionLoading: spacedRepetitionLoader.active && spacedRepetitionLoader.status === Loader.Loading
+    readonly property bool localMusicLoading: localMusicLoader.active && localMusicLoader.status === Loader.Loading
+    readonly property bool _dashSurfaceOpen: Boolean(GlobalStates?.dashboardOpen)
+        || (Boolean(GlobalStates?.overviewOpen) && String(GlobalStates?.overviewMode ?? "dashboard") === "dashboard")
+    readonly property string _dashPageId: String(GlobalStates?.dashboardPageId ?? "dashboard")
     readonly property bool _srWanted: (root.host?.spacedRepetitionEnabled ?? false)
         && ((root.host?.spacedRepetitionDemanded ?? false)
-            || Boolean(GlobalStates?.dashboardOpen)
-            || Boolean(GlobalStates?.settingsOverlayOpen))
+            || (root._dashSurfaceOpen && root._dashPageId === "spacedRepetition"))
     readonly property bool _etWanted: (root.host?.exercisesTrackerEnabled ?? false)
         && ((root.host?.exercisesTrackerDemanded ?? false)
-            || Boolean(GlobalStates?.dashboardOpen)
-            || Boolean(GlobalStates?.settingsOverlayOpen))
+            || (root._dashSurfaceOpen && (root._dashPageId === "exercisesTracker" || root._dashPageId === "weeklyPlanner")))
     readonly property bool _lmWanted: (root.host?.localMusicEnabled ?? false)
         && ((root.host?.localMusicDemanded ?? false)
-            || Boolean(GlobalStates?.dashboardOpen)
-            || Boolean(GlobalStates?.settingsOverlayOpen))
+            || (root.host?.localMusicMprisDemanded ?? false)
+            || (root._dashSurfaceOpen && root._dashPageId === "music"))
+    readonly property bool _lmMprisOnly: Boolean(root.host?.localMusicMprisOnly)
+        && !(root._dashSurfaceOpen && root._dashPageId === "music")
     property bool _srLatched: false
     property bool _etLatched: false
     property bool _lmLatched: false
@@ -162,10 +170,18 @@ Item {
         asynchronous: true
         function syncSource(): void {
             if (active && String(source).length === 0)
-                source = root.pluginUrl("local_music", "services/LocalMusic.qml")
+                setSource(root.pluginUrl("local_music", "services/LocalMusic.qml"), {
+                    mprisOnlyDemand: root._lmMprisOnly
+                })
             else if (!active) source = ""
         }
         onActiveChanged: syncSource()
         Component.onCompleted: syncSource()
+    }
+    Binding {
+        target: localMusicLoader.item
+        when: localMusicLoader.item !== null
+        property: "mprisOnlyDemand"
+        value: root._lmMprisOnly
     }
 }

@@ -132,7 +132,16 @@ Item {
             HostServices.AlisIntergration.nexus.openNote(root.lastCreatedPath.length > 0 ? root.lastCreatedPath : root.lastCreatedFullPath)
             return true
         }
-        Quickshell.execDetached(["xdg-open", root.lastCreatedFullPath])
+        const script =
+            "for _v in MALLOC_CONF MALLOC_ARENA_MAX MALLOC_MMAP_THRESHOLD_ DRIRC_CONFIGDIR "
+            + "QT_SCALE_FACTOR QT_SCALE_FACTOR_ROUNDING_POLICY QSG_ATLAS_WIDTH QSG_ATLAS_HEIGHT "
+            + "QML_USE_GLYPHCACHE_WORKAROUND QT_ENABLE_GLYPH_CACHE_WORKAROUND; do unset \"$_v\"; done; "
+            + "if [ \"${_ALIS_ORIG_MALLOC_CONF_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_MALLOC_CONF:-}\" ]; then export MALLOC_CONF=\"${_ALIS_ORIG_MALLOC_CONF}\"; fi; "
+            + "if [ \"${_ALIS_ORIG_DRIRC_CONFIGDIR_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_DRIRC_CONFIGDIR:-}\" ]; then export DRIRC_CONFIGDIR=\"${_ALIS_ORIG_DRIRC_CONFIGDIR}\"; fi; "
+            + "if [ -x /usr/bin/systemd-run ] && [ -S \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private\" ]; then "
+            + "exec /usr/bin/systemd-run --user --quiet --collect --same-dir --scope --description=\"Open Zettelkasten Note\" -- xdg-open \"$1\"; fi; "
+            + "exec xdg-open \"$1\""
+        Quickshell.execDetached(["/usr/bin/bash", "-c", script, "alis-zettel-open", root.lastCreatedFullPath])
         return true
     }
 

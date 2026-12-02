@@ -1,6 +1,8 @@
 use crate::model::FileEntry;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -67,6 +69,12 @@ pub fn recursive_search(
     results
 }
 
+fn fd_search_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 3).clamp(1, 4))
+        .unwrap_or(2)
+}
+
 fn try_fd_search(
     root: &Path,
     query: &str,
@@ -79,6 +87,8 @@ fn try_fd_search(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .args([
+            "-j",
+            &fd_search_worker_count().to_string(),
             "--fixed-strings",
             "--ignore-case",
             "--color=never",
@@ -126,8 +136,7 @@ fn try_fd_search(
         if raw.is_empty() {
             continue;
         }
-        let s = String::from_utf8_lossy(raw);
-        let p = PathBuf::from(s.as_ref());
+        let p = PathBuf::from(OsStr::from_bytes(raw));
         if let Ok(fe) = FileEntry::from_path(p) {
             entries.push(fe);
         }
@@ -157,5 +166,11 @@ mod tests {
         assert_eq!(dash_hits.len(), 1);
         assert_eq!(dash_hits[0].name, "AlisReport-2026.md");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fd_search_worker_count_caps_cpu_threads() {
+        let workers = fd_search_worker_count();
+        assert!((1..=4).contains(&workers), "expected 1..=4 fd workers, got {workers}");
     }
 }

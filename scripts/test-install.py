@@ -240,4 +240,70 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-install-") as name:
         assert policy.find('.//allow_active').text == "yes"
     assert (stage / "custom/share/alis/tlp-settings-schema.json").is_file()
     assert not (stage / "etc").exists() and not (stage / "custom/etc").exists()
+
+    # 5. Wave 1 installer fixes: install-all rebuilds after base-v2 at same SHA, rollback preserves backup, and prune keeps current/.previous
+    subprocess.run(["git", "-C", str(source), "checkout", "--", "README.md"], check=True)
+    sha_data = private / "install-all-after-base"
+    base_rel = installer.install_base(sha_data, source)
+    assert not (base_rel / "plugins/nexus").exists()
+    full_rel = installer.install(sha_data, source, include_all_plugins=True)
+    assert (full_rel / "plugins/nexus").is_dir() and json.loads((full_rel / "manifest.json").read_text())["layout"] == "split-v2"
+
+    # Simulate failed swap in install_plugin and verify existing plugin_dest stays intact via rollback
+    plugin_data2 = private / "rollback-data"
+    installer.install_plugin(plugin_data2, "nexus", source)
+    marker = plugin_data2 / "plugins/nexus/.rollback-marker"
+    marker.write_text("keep-me", encoding="utf-8")
+    real_replace = installer.os.replace
+    def failing_replace(src_p, dst_p):
+        if Path(dst_p) == (plugin_data2 / "plugins/nexus") and "old" not in str(src_p):
+            raise OSError("Simulated swap failure")
+        return real_replace(src_p, dst_p)
+    installer.os.replace = failing_replace
+    try:
+        try:
+            installer.install_plugin(plugin_data2, "nexus", source, force=True)
+            raise AssertionError("Expected simulated swap failure")
+        except OSError:
+            pass
+    finally:
+        installer.os.replace = real_replace
+    assert marker.is_file() and marker.read_text(encoding="utf-8") == "keep-me"
+
+    # Prune old releases keeps current, .previous (text SHA & symlink), and newest N releases
+    prune_root = private / "prune-root"
+    rel_dir = prune_root / "releases"
+    rel_dir.mkdir(parents=True)
+    for idx in range(6):
+        d = rel_dir / f"rel-{idx}"
+        d.mkdir()
+        (d / "f").write_text(str(idx))
+    (prune_root / "current").symlink_to("releases/rel-0")
+    (prune_root / ".previous").write_text("rel-1\n", encoding="utf-8")
+    installer.prune_old_releases(prune_root, keep=2)
+    remaining = sorted(p.name for p in rel_dir.iterdir())
+    assert "rel-0" in remaining and "rel-1" in remaining and len(remaining) <= 4, remaining
+
+    # Upgrading split-v2 -> base-v2 preserves split plugins and records .previous
+    mig_data = private / "split-to-base"
+    split_rel = installer.install(mig_data, source, include_all_plugins=True)
+    base_rel2 = installer.install_base(mig_data, source, force=True)
+    if split_rel != base_rel2:
+        assert (mig_data / ".previous").read_text(encoding="utf-8").strip() == split_rel.name
+    assert (mig_data / "plugins/nexus").is_dir() and (mig_data / "plugins/thinkfan").is_dir()
+    installed_after, explicit_after = installer.load_installed_plugins(mig_data)
+    assert explicit_after and "nexus" in installed_after and "thinkfan" in installed_after
+
+    # 6. Dirty install_plugin records payload-hashed sourceSha in plugin-manifest.json (consistent with install_base)
+    dirty_plugin_data = private / "dirty-plugin-sha"
+    head_sha = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    (source / "plugins/thinkfan/services/ThinkFanService.qml").write_text(
+        (source / "plugins/thinkfan/services/ThinkFanService.qml").read_text(encoding="utf-8") + "\n// dirty-check\n",
+        encoding="utf-8",
+    )
+    installer.install_plugin(dirty_plugin_data, "thinkfan", source, allow_dirty=True)
+    pm = json.loads((dirty_plugin_data / "plugins/thinkfan/plugin-manifest.json").read_text(encoding="utf-8"))
+    assert pm["sourceSha"] != head_sha and len(pm["sourceSha"]) == 40, pm["sourceSha"]
+    subprocess.run(["git", "-C", str(source), "checkout", "--", "plugins/thinkfan/services/ThinkFanService.qml"], check=True)
+
 print("ALIS_INTERGRATION_INSTALL_PASS base-v2 per-plugin-isolation exact-source immutable-release split-helpers")

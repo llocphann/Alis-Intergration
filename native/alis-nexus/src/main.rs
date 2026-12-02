@@ -9,123 +9,13 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// Compact FIPS 180-4 SHA-256 implementation (zero external crate overhead)
-fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0x00);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-    let mut out = String::with_capacity(64);
-    for word in h {
-        out.push_str(&format!("{:08x}", word));
-    }
-    out
-}
 
-// Compact RFC 3174 SHA-1 implementation for 100% compatibility with existing
-// external note-history directories (`nexus_history/<sha1(vault)[:12]>/<sha1(rel)[:16]>/`).
-fn sha1_hex(data: &[u8]) -> String {
-    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0x00);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5a827999u32),
-                20..=39 => (b ^ c ^ d, 0x6ed9eba1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdcu32),
-                _ => (b ^ c ^ d, 0xca62c1d6u32),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-    }
-    let mut out = String::with_capacity(40);
-    for word in h {
-        out.push_str(&format!("{:08x}", word));
-    }
-    out
-}
+mod hash;
+mod markdown;
+mod serve;
+
+pub use hash::*;
+pub use markdown::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,18 +68,15 @@ pub fn classify_extension(ext: &str) -> (FileCategory, &'static str) {
 pub fn expand_user_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
-        if let Ok(home) = env::var("HOME") {
-            if !home.is_empty() {
+        if let Ok(home) = env::var("HOME")
+            && !home.is_empty() {
                 return PathBuf::from(home);
             }
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
-        if let Ok(home) = env::var("HOME") {
-            if !home.is_empty() {
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+        && let Ok(home) = env::var("HOME")
+            && !home.is_empty() {
                 return PathBuf::from(home).join(rest);
             }
-        }
-    }
     PathBuf::from(trimmed)
 }
 
@@ -300,7 +187,7 @@ pub fn resolve_inside_vault(vault_canon: &Path, rel_str: &str, must_exist: bool)
     }
 }
 
-fn should_skip_entry(name: &str) -> bool {
+pub(crate) fn should_skip_entry(name: &str) -> bool {
     if name.starts_with('.') {
         return true;
     }
@@ -351,61 +238,11 @@ pub struct FlatFileEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HeadingItem {
-    pub level: usize,
-    pub text: String,
-    pub line: usize,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlockItem {
-    pub id: usize,
-    pub kind: String,
-    pub level: usize,
-    pub indent: usize,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub fold_end_line: usize,
-    pub foldable: bool,
-    pub todo_state: String,
-    pub callout_type: String,
+pub(crate) struct ParsedNoteSummary {
+    pub rel_path: String,
+    pub stem: String,
     pub title: String,
-    pub lang: String,
-    pub text: String,
-    pub raw_text: String,
-    pub rich_html: String,
-    pub wikilinks: Vec<String>,
-    pub tags: Vec<String>,
-    pub table_headers: Vec<String>,
-    pub table_rows: Vec<Vec<String>>,
-    pub block_id: String,
-    pub collapsible: bool,
-    pub default_collapsed: bool,
-    pub embed_target: String,
-    pub embed_subpath: String,
-    pub embed_rel_path: String,
-    pub embed_title: String,
-    pub embed_excerpt: String,
-    pub embed_lines: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlashcardCandidate {
-    pub front: String,
-    pub back: String,
-    pub line: usize,
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParsedNoteSummary {
-    rel_path: String,
-    stem: String,
-    title: String,
-    folder: String,
+    pub folder: String,
     top_folder: String,
     mtime_secs: u64,
     frontmatter: BTreeMap<String, String>,
@@ -434,1397 +271,6 @@ struct CachedMarkdownEntry {
     summary: ParsedNoteSummary,
 }
 
-fn html_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 16);
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn encode_wikilink_href_target(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '%' => out.push_str("%25"),
-            ' ' => out.push_str("%20"),
-            '?' => out.push_str("%3F"),
-            '#' => out.push_str("%23"),
-            '\r' | '\n' | '\t' => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn is_image_target(path_str: &str) -> bool {
-    let lower = path_str.trim().to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".ico"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-pub fn extract_wikilinks_from_line(line: &str) -> Vec<(String, String)> {
-    // Returns Vec<(target_note, display_label)>
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 3 < bytes.len() {
-        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            let is_embed = i > 0 && bytes[i - 1] == b'!';
-            if let Some(end_offset) = line[i + 2..].find("]]") {
-                let inner = &line[i + 2..i + 2 + end_offset];
-                if !inner.is_empty()
-                    && !inner.contains('\n')
-                    && !inner.contains('[')
-                    && !inner.contains(']')
-                {
-                    let (target_part, alias_part) = match inner.split_once('|') {
-                        Some((t, a)) => (t.trim(), a.trim()),
-                        None => (inner.trim(), inner.trim()),
-                    };
-                    let base_target = match target_part.split_once('#') {
-                        Some((b, _)) => b.trim(),
-                        None => target_part,
-                    };
-                    if !base_target.is_empty() && !(is_embed && is_image_target(base_target)) && !is_image_target(base_target) {
-                        let label = if alias_part.is_empty() { base_target } else { alias_part };
-                        out.push((base_target.to_string(), label.to_string()));
-                    }
-                    i += 4 + end_offset;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
-pub fn extract_tags_from_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    // Strip inline code `...`
-    let mut cleaned = String::with_capacity(line.len());
-    let mut in_code = false;
-    for ch in line.chars() {
-        if ch == '`' {
-            in_code = !in_code;
-        } else if !in_code {
-            cleaned.push(ch);
-        }
-    }
-    let chars: Vec<char> = cleaned.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '#' {
-            let prev_ok = i == 0 || chars[i - 1].is_whitespace() || matches!(chars[i - 1], '(' | '[' | ',' | ';');
-            if prev_ok && i + 1 < chars.len() {
-                let mut j = i + 1;
-                while j < chars.len()
-                    && (chars[j].is_alphanumeric() || matches!(chars[j], '_' | '-' | '/'))
-                {
-                    j += 1;
-                }
-                if j > i + 1 {
-                    let candidate: String = chars[i + 1..j].iter().collect();
-                    // Reject pure hex/numbers like #123456
-                    let has_alpha = candidate.chars().any(|c| c.is_alphabetic());
-                    if has_alpha {
-                        out.push(candidate);
-                    }
-                    i = j;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
-pub fn render_inline_rich_html(line: &str) -> String {
-    // Converts [[wikilinks]], [[ ]] empty placeholders, [label](url), ![alt](url), <br>, #tags, **bold**, *italic*, _italic_, `code`, ==highlight==, $math$, and \n into styled HTML
-    let mut result = String::with_capacity(line.len() * 2);
-    let chars: Vec<char> = line.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    while i < n {
-        // Check <br>, <br/>, <br />
-        if chars[i] == '<' && i + 3 < n {
-            let rem: String = chars[i.. (i + 7).min(n)].iter().collect();
-            let rem_low = rem.to_ascii_lowercase();
-            if rem_low.starts_with("<br>") {
-                result.push_str("<br/>");
-                i += 4;
-                continue;
-            } else if rem_low.starts_with("<br/>") {
-                result.push_str("<br/>");
-                i += 5;
-                continue;
-            } else if rem_low.starts_with("<br />") {
-                result.push_str("<br/>");
-                i += 6;
-                continue;
-            }
-        }
-        // Check ![[embed]]
-        if i + 4 < n && chars[i] == '!' && chars[i + 1] == '[' && chars[i + 2] == '[' {
-            let mut j = i + 3;
-            while j + 1 < n
-                && !(chars[j] == ']' && chars[j + 1] == ']')
-                && chars[j] != '['
-                && chars[j] != ']'
-                && chars[j] != '\n'
-            {
-                j += 1;
-            }
-            if j + 1 < n && chars[j] == ']' && chars[j + 1] == ']' {
-                let inner: String = chars[i + 3..j].iter().collect();
-                let (target_part, alias_part) = match inner.split_once('|') {
-                    Some((t, a)) => (t.trim(), a.trim()),
-                    None => (inner.trim(), inner.trim()),
-                };
-                if !target_part.contains("Custom_Views/") {
-                    let display = if alias_part.is_empty() || alias_part.chars().all(|c| c.is_ascii_digit()) {
-                        target_part.rsplit('/').next().unwrap_or(target_part)
-                    } else {
-                        alias_part
-                    };
-                    let href_target = encode_wikilink_href_target(target_part);
-                    result.push_str(&format!(
-                        "<a href=\"wikilink:{}\" style=\"color:#38bdf8;text-decoration:none;\">🖼 {}</a>",
-                        html_escape(&href_target),
-                        html_escape(display)
-                    ));
-                }
-                i = j + 2;
-                continue;
-            }
-        }
-        // Check ![alt](url) external image/media link
-        if i + 4 < n && chars[i] == '!' && chars[i + 1] == '[' && chars[i + 2] != '[' {
-            let mut j = i + 2;
-            while j < n && chars[j] != ']' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j + 2 < n && chars[j] == ']' && chars[j + 1] == '(' {
-                let mut k = j + 2;
-                while k < n && chars[k] != ')' && chars[k] != '\n' {
-                    k += 1;
-                }
-                if k < n && chars[k] == ')' {
-                    let label: String = chars[i + 2..j].iter().collect();
-                    let url: String = chars[j + 2..k].iter().collect();
-                    let url_t = url.trim();
-                    let disp = if label.trim().is_empty() { url_t } else { label.trim() };
-                    if !url_t.is_empty() {
-                        result.push_str(&format!(
-                            "<a href=\"{}\" style=\"color:#7dcfff;text-decoration:underline;\">▶ {}</a>",
-                            html_escape(url_t),
-                            html_escape(disp)
-                        ));
-                    }
-                    i = k + 1;
-                    continue;
-                }
-            }
-        }
-        // Check [[wikilink]] or empty [[ ]] placeholder
-        if i + 3 < n && chars[i] == '[' && chars[i + 1] == '[' {
-            let mut j = i + 2;
-            while j + 1 < n
-                && !(chars[j] == ']' && chars[j + 1] == ']')
-                && chars[j] != '['
-                && chars[j] != ']'
-                && chars[j] != '\n'
-            {
-                j += 1;
-            }
-            if j + 1 < n && chars[j] == ']' && chars[j + 1] == ']' {
-                let inner: String = chars[i + 2..j].iter().collect();
-                let (target_part, alias_part) = match inner.split_once('|') {
-                    Some((t, a)) => (t.trim(), a.trim()),
-                    None => (inner.trim(), inner.trim()),
-                };
-                let base_target = match target_part.split_once('#') {
-                    Some((b, _)) => b.trim(),
-                    None => target_part,
-                };
-                let display = if alias_part.is_empty() { base_target } else { alias_part };
-                if base_target.is_empty() && display.is_empty() {
-                    result.push_str(
-                        "<span style=\"background-color:#1e293b;color:#94a3b8;font-style:italic;padding:1px 6px;\">&nbsp;Related note&nbsp;</span>",
-                    );
-                } else {
-                    let href_target = encode_wikilink_href_target(base_target);
-                    result.push_str(&format!(
-                        "<a href=\"wikilink:{}\" style=\"color:#7dd3fc;text-decoration:none;font-weight:600;\">{}</a>",
-                        html_escape(&href_target),
-                        html_escape(display)
-                    ));
-                }
-                i = j + 2;
-                continue;
-            }
-        }
-        // Check standard markdown link [label](url)
-        if chars[i] == '[' && (i + 1 < n && chars[i + 1] != '[') {
-            let mut j = i + 1;
-            while j < n && chars[j] != ']' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j + 2 < n && chars[j] == ']' && chars[j + 1] == '(' {
-                let mut k = j + 2;
-                while k < n && chars[k] != ')' && chars[k] != '\n' {
-                    k += 1;
-                }
-                if k < n && chars[k] == ')' {
-                    let label: String = chars[i + 1..j].iter().collect();
-                    let url: String = chars[j + 2..k].iter().collect();
-                    let label_t = label.trim();
-                    let url_t = url.trim();
-                    if url_t.is_empty() {
-                        let placeholder = if label_t.is_empty() { "Source" } else { label_t };
-                        result.push_str(&format!(
-                            "<span style=\"background-color:#1e293b;color:#94a3b8;font-style:italic;padding:1px 6px;\">&nbsp;{}&nbsp;</span>",
-                            html_escape(placeholder)
-                        ));
-                    } else {
-                        result.push_str(&format!(
-                            "<a href=\"{}\" style=\"color:#7dcfff;text-decoration:underline;\">{}</a>",
-                            html_escape(url_t),
-                            html_escape(if label_t.is_empty() { url_t } else { label_t })
-                        ));
-                    }
-                    i = k + 1;
-                    continue;
-                }
-            }
-        }
-        // Check bare URL https:// or http://
-        if (chars[i] == 'h' || chars[i] == 'H') && i + 8 < n {
-            let prefix: String = chars[i..(i + 8).min(n)].iter().collect();
-            let prefix_low = prefix.to_ascii_lowercase();
-            if prefix_low.starts_with("https://") || prefix_low.starts_with("http://") {
-                let mut j = i;
-                while j < n && !chars[j].is_whitespace() && !matches!(chars[j], ')' | ']' | '>' | '"' | '\'') {
-                    j += 1;
-                }
-                let url_str: String = chars[i..j].iter().collect();
-                result.push_str(&format!(
-                    "<a href=\"{}\" style=\"color:#7dcfff;text-decoration:underline;\">{}</a>",
-                    html_escape(&url_str),
-                    html_escape(&url_str)
-                ));
-                i = j;
-                continue;
-            }
-        }
-        // Check `inline code`
-        if chars[i] == '`' {
-            let mut j = i + 1;
-            while j < n && chars[j] != '`' {
-                j += 1;
-            }
-            if j < n {
-                let code_str: String = chars[i + 1..j].iter().collect();
-                let code_trim = code_str.trim();
-                if code_trim.starts_with('[')
-                    && code_trim.ends_with(')')
-                    && (code_trim.contains("](http://") || code_trim.contains("](https://"))
-                {
-                    result.push_str(&render_inline_rich_html(code_trim));
-                } else {
-                    result.push_str(&format!(
-                        "<span style=\"font-family:monospace;background-color:#1e293b;color:#f8fafc;padding:1px 4px;\">{}</span>",
-                        html_escape(&code_str)
-                    ));
-                }
-                i = j + 1;
-                continue;
-            }
-        }
-        // Check ==highlight==
-        if i + 3 < n && chars[i] == '=' && chars[i + 1] == '=' {
-            let mut j = i + 2;
-            while j + 1 < n && !(chars[j] == '=' && chars[j + 1] == '=') {
-                j += 1;
-            }
-            if j + 1 < n {
-                let hi_str: String = chars[i + 2..j].iter().collect();
-                result.push_str(&format!(
-                    "<span style=\"background-color:#422006;color:#fde047;padding:0px 3px;\">{}</span>",
-                    html_escape(&hi_str)
-                ));
-                i = j + 2;
-                continue;
-            }
-        }
-        // Check **bold**
-        if i + 3 < n && chars[i] == '*' && chars[i + 1] == '*' {
-            let mut j = i + 2;
-            while j + 1 < n && !(chars[j] == '*' && chars[j + 1] == '*') {
-                j += 1;
-            }
-            if j + 1 < n {
-                let bold_str: String = chars[i + 2..j].iter().collect();
-                result.push_str(&format!("<b>{}</b>", render_inline_rich_html(&bold_str)));
-                i = j + 2;
-                continue;
-            }
-        }
-        // Check *italic*
-        if chars[i] == '*' && i + 1 < n && chars[i + 1] != '*' && !chars[i + 1].is_whitespace() {
-            let mut j = i + 1;
-            while j < n && chars[j] != '*' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j < n && j > i + 1 && !chars[j - 1].is_whitespace() {
-                let it_str: String = chars[i + 1..j].iter().collect();
-                result.push_str(&format!("<i>{}</i>", render_inline_rich_html(&it_str)));
-                i = j + 1;
-                continue;
-            }
-        }
-        // Check _italic_ (only at word/punctuation boundaries so snake_case and URLs are untouched)
-        if chars[i] == '_'
-            && i + 1 < n
-            && chars[i + 1] != '_'
-            && !chars[i + 1].is_whitespace()
-            && (i == 0
-                || chars[i - 1].is_whitespace()
-                || matches!(chars[i - 1], '(' | '[' | '>' | '"' | '\'' | '-' | '–' | '—'))
-        {
-            let mut j = i + 1;
-            while j < n && chars[j] != '_' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j < n
-                && j > i + 1
-                && !chars[j - 1].is_whitespace()
-                && (j + 1 == n
-                    || chars[j + 1].is_whitespace()
-                    || matches!(chars[j + 1], '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '<' | '"' | '\'' | '-' | '–' | '—'))
-            {
-                let it_str: String = chars[i + 1..j].iter().collect();
-                result.push_str(&format!("<i>{}</i>", render_inline_rich_html(&it_str)));
-                i = j + 1;
-                continue;
-            }
-        }
-        // Check $math$
-        if chars[i] == '$' && i + 1 < n && chars[i + 1] != ' ' {
-            let mut j = i + 1;
-            while j < n && chars[j] != '$' {
-                j += 1;
-            }
-            if j < n && j > i + 1 {
-                let math_str: String = chars[i + 1..j].iter().collect();
-                result.push_str(&format!(
-                    "<span style=\"font-family:serif;font-style:italic;color:#c084fc;\">∑ {}</span>",
-                    html_escape(&math_str)
-                ));
-                i = j + 1;
-                continue;
-            }
-        }
-        // Check #tag
-        if chars[i] == '#' {
-            let prev_ok = i == 0 || chars[i - 1].is_whitespace();
-            if prev_ok && i + 1 < n {
-                let mut j = i + 1;
-                while j < n && (chars[j].is_alphanumeric() || matches!(chars[j], '_' | '-' | '/')) {
-                    j += 1;
-                }
-                if j > i + 1 {
-                    let candidate: String = chars[i + 1..j].iter().collect();
-                    if candidate.chars().any(|c| c.is_alphabetic()) {
-                        result.push_str(&format!(
-                            "<a href=\"tag:{}\" style=\"color:#38bdf8;text-decoration:none;\">#{}</a>",
-                            html_escape(&candidate),
-                            html_escape(&candidate)
-                        ));
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-        }
-        match chars[i] {
-            '\n' => result.push_str("<br/>"),
-            '\r' => {}
-            '&' => result.push_str("&amp;"),
-            '<' => result.push_str("&lt;"),
-            '>' => result.push_str("&gt;"),
-            '"' => result.push_str("&quot;"),
-            '\'' => result.push_str("&#39;"),
-            ch => result.push(ch),
-        }
-        i += 1;
-    }
-    result
-}
-
-pub fn render_markdown_block_rich_html(raw: &str) -> String {
-    let trimmed_all = raw.trim();
-    if trimmed_all.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(trimmed_all.len() * 2);
-    let mut prev_blank = true;
-    let raw_lines: Vec<&str> = trimmed_all.lines().collect();
-    let mut idx = 0;
-    while idx < raw_lines.len() {
-        let raw_line = raw_lines[idx];
-        let indent_spaces = raw_line
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .fold(0usize, |acc, c| acc + if c == '\t' { 4 } else { 1 });
-        let indent_html = "&nbsp;&nbsp;".repeat((indent_spaces / 2).min(6));
-        let t = raw_line.trim();
-        if t.is_empty() {
-            if !prev_blank {
-                out.push_str("<div style=\"margin-top:4px;margin-bottom:4px;\">&nbsp;</div>");
-                prev_blank = true;
-            }
-            idx += 1;
-            continue;
-        }
-        if t.starts_with("![[") && t.contains("Custom_Views/") {
-            idx += 1;
-            continue;
-        }
-        prev_blank = false;
-
-        // Markdown table block (| col1 | col2 |)
-        if t.starts_with('|') && t.ends_with('|') && t.len() > 2 {
-            let mut table_rows: Vec<&str> = Vec::new();
-            while idx < raw_lines.len() {
-                let row_t = raw_lines[idx].trim();
-                if row_t.starts_with('|') && row_t.ends_with('|') && row_t.len() > 2 {
-                    table_rows.push(row_t);
-                    idx += 1;
-                } else {
-                    break;
-                }
-            }
-            if !table_rows.is_empty() {
-                out.push_str("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"6\" style=\"border-collapse:collapse;margin-top:6px;margin-bottom:6px;border:1px solid #334155;\">");
-                let mut is_header = true;
-                for row in table_rows {
-                    let inner = &row[1..row.len() - 1];
-                    let cells: Vec<&str> = inner.split('|').map(|c| c.trim()).collect();
-                    let is_sep = cells.iter().all(|c| {
-                        !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
-                    });
-                    if is_sep {
-                        is_header = false;
-                        continue;
-                    }
-                    out.push_str("<tr>");
-                    for cell in cells {
-                        if is_header {
-                            out.push_str(&format!(
-                                "<th align=\"left\" style=\"background-color:#1e293b;color:#7dcfff;font-weight:700;padding:6px 8px;border:1px solid #334155;\">{}</th>",
-                                render_inline_rich_html(cell)
-                            ));
-                        } else {
-                            out.push_str(&format!(
-                                "<td style=\"color:#e2e8f0;padding:5px 8px;border:1px solid #1e293b;\">{}</td>",
-                                render_inline_rich_html(cell)
-                            ));
-                        }
-                    }
-                    out.push_str("</tr>");
-                    is_header = false;
-                }
-                out.push_str("</table>");
-                continue;
-            }
-        }
-
-        // Horizontal rule (Qt RichText ignores CSS color on <hr/>; emit a 1px themed rule table
-        // whose #334155 sentinel is re-themed dynamically by Nexus themeRichHtml)
-        if t == "---" || t == "***" || t == "___" {
-            out.push_str("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin-top:8px;margin-bottom:8px;\"><tr><td height=\"1\" style=\"background-color:#334155;font-size:1px;line-height:1px;\"></td></tr></table>");
-            idx += 1;
-            continue;
-        }
-
-        // Heading (# .. ######)
-        let hashes = t.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with(' ')) {
-            let h_title = t[hashes..].trim();
-            if !h_title.is_empty() {
-                let (pt_size, top_m) = match hashes {
-                    1 => ("14pt", "8px"),
-                    2 => ("12pt", "6px"),
-                    3 => ("11pt", "5px"),
-                    _ => ("10pt", "4px"),
-                };
-                out.push_str(&format!(
-                    "<div style=\"margin-top:{};margin-bottom:3px;\"><span style=\"color:#38bdf8;font-weight:700;font-size:{};\">{}</span ></div>",
-                    top_m,
-                    pt_size,
-                    render_inline_rich_html(h_title)
-                ));
-            }
-            idx += 1;
-            continue;
-        }
-
-        // Blockquote / Callout line (> ...)
-        if let Some(after_gt) = t.strip_prefix('>') {
-            let q_trim = after_gt.trim();
-            if q_trim.starts_with("[!multi-column") || q_trim.starts_with("[!blank") {
-                idx += 1;
-                continue;
-            }
-            if let Some(close_idx) = q_trim.strip_prefix("[!").and_then(|s| s.find(']')) {
-                let rest_title = q_trim[2 + close_idx + 1..].trim();
-                if !rest_title.is_empty() {
-                    out.push_str(&format!(
-                        "<div style=\"margin-top:4px;margin-bottom:2px;\"><span style=\"color:#38bdf8;font-weight:700;\">▎ {}</span></div>",
-                        render_inline_rich_html(rest_title)
-                    ));
-                }
-                idx += 1;
-                continue;
-            }
-            if !q_trim.is_empty() {
-                out.push_str(&format!(
-                    "<div style=\"margin-top:2px;margin-bottom:2px;margin-left:6px;\"><span style=\"color:#38bdf8;font-weight:700;\">▎</span>&nbsp;{}</div>",
-                    render_inline_rich_html(q_trim)
-                ));
-            }
-            idx += 1;
-            continue;
-        }
-
-        // Task list item (- [ ] / - [x])
-        if let Some(task_body) = t
-            .strip_prefix("- [ ] ")
-            .or_else(|| t.strip_prefix("* [ ] "))
-            .or_else(|| (t == "- [ ]" || t == "* [ ]").then_some(""))
-        {
-            out.push_str(&format!(
-                "<div style=\"margin-top:2px;margin-bottom:2px;\">{}<span style=\"color:#38bdf8;font-family:monospace;font-weight:700;\">☐</span>&nbsp;&nbsp;{}</div>",
-                indent_html,
-                render_inline_rich_html(task_body.trim())
-            ));
-            idx += 1;
-            continue;
-        }
-        if let Some(done_body) = t
-            .strip_prefix("- [x] ")
-            .or_else(|| t.strip_prefix("- [X] "))
-            .or_else(|| t.strip_prefix("* [x] "))
-            .or_else(|| t.strip_prefix("* [X] "))
-            .or_else(|| (t == "- [x]" || t == "- [X]").then_some(""))
-        {
-            out.push_str(&format!(
-                "<div style=\"margin-top:2px;margin-bottom:2px;\">{}<span style=\"color:#a6e3a1;font-family:monospace;font-weight:700;\">☑</span>&nbsp;&nbsp;<span style=\"color:#94a3b8;text-decoration:line-through;\">{}</span></div>",
-                indent_html,
-                render_inline_rich_html(done_body.trim())
-            ));
-            idx += 1;
-            continue;
-        }
-
-        // Bullet list item (- / * / +) including bare "-" template bullets
-        if let Some(bullet_body) = t
-            .strip_prefix("- ")
-            .or_else(|| t.strip_prefix("* "))
-            .or_else(|| t.strip_prefix("+ "))
-            .or_else(|| (t == "-" || t == "*" || t == "+").then_some(""))
-        {
-            out.push_str(&format!(
-                "<div style=\"margin-top:2px;margin-bottom:2px;\">{}<span style=\"color:#38bdf8;font-weight:700;\">•</span>&nbsp;&nbsp;{}</div>",
-                indent_html,
-                render_inline_rich_html(bullet_body.trim())
-            ));
-            idx += 1;
-            continue;
-        }
-
-        // Numbered list item (1. / 1))
-        let digit_len = t.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digit_len > 0 && (t[digit_len..].starts_with(". ") || t[digit_len..].starts_with(") ")) {
-            let num_prefix = &t[..digit_len + 1];
-            let num_body = t[digit_len + 2..].trim();
-            out.push_str(&format!(
-                "<div style=\"margin-top:2px;margin-bottom:2px;\">{}<span style=\"color:#38bdf8;font-family:monospace;font-weight:700;\">{}</span>&nbsp;&nbsp;{}</div>",
-                indent_html,
-                html_escape(num_prefix),
-                render_inline_rich_html(num_body)
-            ));
-            idx += 1;
-            continue;
-        }
-
-        // Standard paragraph line
-        out.push_str(&format!(
-            "<div style=\"margin-top:2px;margin-bottom:2px;\">{}{}</div>",
-            indent_html,
-            render_inline_rich_html(t)
-        ));
-        idx += 1;
-    }
-    out
-}
-
-pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<String>, Vec<String>, usize) {
-    let mut props = BTreeMap::new();
-    let mut tags = Vec::new();
-    let mut aliases = Vec::new();
-    if lines.is_empty() || lines[0].trim() != "---" {
-        return (props, tags, aliases, 0);
-    }
-    let mut end_idx = None;
-    for (idx, line) in lines.iter().enumerate().skip(1) {
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
-            end_idx = Some(idx);
-            break;
-        }
-    }
-    let Some(end) = end_idx else {
-        return (props, tags, aliases, 0);
-    };
-    let mut current_list_key = String::new();
-    for line in &lines[1..end] {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
-            let item = rest.trim().trim_matches('"').trim_matches('\'').to_string();
-            if !item.is_empty() && !current_list_key.is_empty() {
-                let existing = props.entry(current_list_key.clone()).or_default();
-                if existing.is_empty() {
-                    *existing = item.clone();
-                } else {
-                    existing.push_str(", ");
-                    existing.push_str(&item);
-                }
-                if current_list_key == "tags" || current_list_key == "tag" {
-                    let clean_tag = item.trim_start_matches('#').to_string();
-                    if !clean_tag.is_empty() && !tags.contains(&clean_tag) {
-                        tags.push(clean_tag);
-                    }
-                } else if current_list_key == "aliases" || current_list_key == "alias" {
-                    if !aliases.contains(&item) {
-                        aliases.push(item);
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            current_list_key = key.clone();
-            if val.starts_with('[') && val.ends_with(']') {
-                let inner = &val[1..val.len() - 1];
-                let items: Vec<String> = inner
-                    .split(',')
-                    .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                props.insert(key.clone(), items.join(", "));
-                if key == "tags" || key == "tag" {
-                    for it in items {
-                        let clean = it.trim_start_matches('#').to_string();
-                        if !clean.is_empty() && !tags.contains(&clean) {
-                            tags.push(clean);
-                        }
-                    }
-                } else if key == "aliases" || key == "alias" {
-                    for it in items {
-                        if !aliases.contains(&it) {
-                            aliases.push(it);
-                        }
-                    }
-                }
-            } else if !val.is_empty() {
-                let clean_val = val.trim_matches('"').trim_matches('\'').to_string();
-                props.insert(key.clone(), clean_val.clone());
-                if key == "tags" || key == "tag" {
-                    for part in clean_val.split(|c: char| c == ',' || c.is_whitespace()) {
-                        let clean = part.trim().trim_start_matches('#').to_string();
-                        if !clean.is_empty() && !tags.contains(&clean) {
-                            tags.push(clean);
-                        }
-                    }
-                } else if key == "aliases" || key == "alias" {
-                    if !aliases.contains(&clean_val) {
-                        aliases.push(clean_val);
-                    }
-                }
-            }
-        }
-    }
-    (props, tags, aliases, end + 1)
-}
-
-fn parse_list_or_task_line(line: &str) -> Option<(usize, String, String)> {
-    // Returns Some((indent_spaces, todo_state, text_body))
-    let indent_spaces = line.chars().take_while(|c| *c == ' ' || *c == '\t').fold(0usize, |acc, c| {
-        acc + if c == '\t' { 4 } else { 1 }
-    });
-    let trimmed = line.trim_start();
-    let bullet_rest = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))
-        .or_else(|| trimmed.strip_prefix("+ "))
-        .or_else(|| {
-            let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
-            if digits > 0 && trimmed[digits..].starts_with(". ") {
-                Some(&trimmed[digits + 2..])
-            } else {
-                None
-            }
-        });
-    if let Some(rest) = bullet_rest {
-        if let Some(after) = rest.strip_prefix("[ ] ") {
-            return Some((indent_spaces / 2, "TODO".to_string(), after.to_string()));
-        }
-        if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
-            return Some((indent_spaces / 2, "DONE".to_string(), after.to_string()));
-        }
-        if let Some(after) = rest.strip_prefix("[-] ").or_else(|| rest.strip_prefix("[/] ")) {
-            return Some((indent_spaces / 2, "DOING".to_string(), after.to_string()));
-        }
-        for kw in ["TODO ", "DONE ", "DOING ", "LATER ", "NOW "] {
-            if let Some(after) = rest.strip_prefix(kw) {
-                return Some((indent_spaces / 2, kw.trim().to_string(), after.to_string()));
-            }
-        }
-        return Some((indent_spaces / 2, String::new(), rest.to_string()));
-    }
-    // Logseq top-level TODO / DONE without bullet
-    for kw in ["TODO ", "DONE ", "DOING ", "LATER ", "NOW "] {
-        if let Some(after) = trimmed.strip_prefix(kw) {
-            return Some((indent_spaces / 2, kw.trim().to_string(), after.to_string()));
-        }
-    }
-    None
-}
-
-pub fn split_trailing_block_id(raw: &str) -> (String, String) {
-    let trimmed = raw.trim_end();
-    if let Some(pos) = trimmed.rfind(" ^") {
-        let candidate = &trimmed[pos + 2..];
-        if candidate.len() >= 2
-            && candidate.len() <= 64
-            && candidate.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return (trimmed[..pos].trim_end().to_string(), candidate.to_string());
-        }
-    }
-    (trimmed.to_string(), String::new())
-}
-
-pub fn parse_blocks(
-    lines: &[String],
-    body_start: usize,
-) -> (Vec<BlockItem>, Vec<HeadingItem>, Vec<FlashcardCandidate>, usize, usize) {
-    let mut blocks: Vec<BlockItem> = Vec::new();
-    let mut outline: Vec<HeadingItem> = Vec::new();
-    let mut flashcards: Vec<FlashcardCandidate> = Vec::new();
-    let mut open_tasks = 0usize;
-    let mut done_tasks = 0usize;
-
-    let mut i = body_start;
-    let n = lines.len();
-    while i < n {
-        let line = &lines[i];
-        let trimmed = line.trim();
-        let line_1based = i + 1;
-
-        if trimmed.is_empty() {
-            i += 1;
-            continue;
-        }
-
-        // Check flashcard inline pattern: `front :: back`
-        if let Some((left, right)) = trimmed.split_once(" :: ") {
-            let front = left.trim_start_matches("- ").trim().to_string();
-            let back = right.trim().to_string();
-            if !front.is_empty() && !back.is_empty() {
-                flashcards.push(FlashcardCandidate {
-                    front,
-                    back,
-                    line: line_1based,
-                    kind: "basic".to_string(),
-                });
-            }
-        } else if trimmed.contains("{{c1::") {
-            flashcards.push(FlashcardCandidate {
-                front: trimmed.trim_start_matches("- ").to_string(),
-                back: String::new(),
-                line: line_1based,
-                kind: "cloze".to_string(),
-            });
-        }
-
-        // 1. Code fence ```
-        if let Some(fence_lang) = trimmed.strip_prefix("```") {
-            let lang = fence_lang.trim().to_string();
-            let mut j = i + 1;
-            let mut code_lines = Vec::new();
-            while j < n && !lines[j].trim().starts_with("```") {
-                code_lines.push(lines[j].clone());
-                j += 1;
-            }
-            let end_line = if j < n { j + 1 } else { n };
-            let body = code_lines.join("\n");
-            let is_dataview_widget = (lang.eq_ignore_ascii_case("dataviewjs") || lang.eq_ignore_ascii_case("dataview"))
-                && (body.contains("dv.view(")
-                    || body.contains("dv.current()")
-                    || body.contains("obsidian-HTML-Widgets"));
-            if !is_dataview_widget {
-                let id = blocks.len();
-                blocks.push(BlockItem {
-                    id,
-                    kind: "code".to_string(),
-                    line_start: line_1based,
-                    line_end: end_line,
-                    fold_end_line: end_line,
-                    foldable: code_lines.len() > 1,
-                    title: if lang.is_empty() { "code".to_string() } else { lang.clone() },
-                    lang,
-                    text: body.clone(),
-                    raw_text: lines[i..end_line].join("\n"),
-                    rich_html: html_escape(&body),
-                    ..Default::default()
-                });
-            }
-            i = if j < n { j + 1 } else { n };
-            continue;
-        }
-
-        // 2. Math block $$
-        if trimmed.starts_with("$$") {
-            let mut j = i;
-            let mut math_lines = Vec::new();
-            if trimmed.len() >= 4 && trimmed.ends_with("$$") {
-                let inner = trimmed[2..trimmed.len() - 2].trim().to_string();
-                math_lines.push(inner);
-            } else {
-                if trimmed.len() > 2 {
-                    math_lines.push(trimmed[2..].to_string());
-                }
-                j += 1;
-                while j < n && !lines[j].trim().ends_with("$$") {
-                    math_lines.push(lines[j].clone());
-                    j += 1;
-                }
-                if j < n {
-                    let last = lines[j].trim().trim_end_matches("$$").trim();
-                    if !last.is_empty() {
-                        math_lines.push(last.to_string());
-                    }
-                }
-            }
-            let end_line = (j + 1).min(n);
-            let body = math_lines.join("\n");
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "math".to_string(),
-                line_start: line_1based,
-                line_end: end_line,
-                fold_end_line: end_line,
-                title: "LaTeX".to_string(),
-                lang: "latex".to_string(),
-                text: body.clone(),
-                raw_text: lines[i..end_line].join("\n"),
-                rich_html: html_escape(&body),
-                ..Default::default()
-            });
-            i = end_line;
-            continue;
-        }
-
-        // 2B. HTML <details><summary>Toggle</summary> ... </details>
-        if trimmed.to_ascii_lowercase().starts_with("<details") {
-            let default_collapsed = !trimmed.to_ascii_lowercase().contains("open");
-            let mut j = i + 1;
-            let mut title = String::from("Toggle");
-            let mut body_lines = Vec::new();
-            while j < n {
-                let lt = lines[j].trim();
-                let lt_low = lt.to_ascii_lowercase();
-                if lt_low.starts_with("</details>") {
-                    j += 1;
-                    break;
-                }
-                if let Some(s_pos) = lt_low.find("<summary>") {
-                    if let Some(e_pos) = lt_low.find("</summary>") {
-                        if e_pos > s_pos + 9 {
-                            title = lt[s_pos + 9..e_pos].trim().to_string();
-                            let after = lt[e_pos + 10..].trim();
-                            if !after.is_empty() {
-                                body_lines.push(after.to_string());
-                            }
-                            j += 1;
-                            continue;
-                        }
-                    }
-                }
-                if !lt.is_empty() {
-                    body_lines.push(lt.to_string());
-                }
-                j += 1;
-            }
-            let end_line = j.max(i + 1);
-            let body = body_lines.join("\n");
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "callout".to_string(),
-                line_start: line_1based,
-                line_end: end_line,
-                fold_end_line: end_line,
-                foldable: true,
-                collapsible: true,
-                default_collapsed,
-                callout_type: "TOGGLE".to_string(),
-                title,
-                text: body.clone(),
-                raw_text: lines[i..end_line].join("\n"),
-                rich_html: render_inline_rich_html(&body),
-                ..Default::default()
-            });
-            i = end_line;
-            continue;
-        }
-
-        // 3. Callout > [!TYPE] Title
-        if trimmed.starts_with("> [!") {
-            if let Some(close_bracket) = trimmed.find(']') {
-                if close_bracket >= 4 {
-                    let after_bracket = trimmed[close_bracket + 1..].trim_start();
-                    let fold_char = after_bracket.chars().next();
-                    let collapsible = matches!(fold_char, Some('+') | Some('-'));
-                    let default_collapsed = fold_char == Some('-');
-                    let rest_after_fold = if collapsible {
-                        after_bracket[1..].trim()
-                    } else {
-                        trimmed[close_bracket + 1..].trim()
-                    };
-                    let raw_type_inner = trimmed[4..close_bracket].trim();
-                    let type_collapsible = raw_type_inner.ends_with('-') || raw_type_inner.ends_with('+');
-                    let ctype = raw_type_inner
-                        .trim_end_matches('+')
-                        .trim_end_matches('-')
-                        .to_ascii_uppercase();
-                    let mut ctitle = rest_after_fold.to_string();
-                    let mut j = i + 1;
-                    let mut body_lines = Vec::new();
-                    let mut in_nested_fence = false;
-                    while j < n && lines[j].trim().starts_with('>') {
-                        let stripped = lines[j]
-                            .trim()
-                            .trim_start_matches('>')
-                            .trim()
-                            .to_string();
-                        j += 1;
-                        if stripped.starts_with("```") {
-                            in_nested_fence = !in_nested_fence;
-                            continue;
-                        }
-                        if in_nested_fence {
-                            continue;
-                        }
-                        if stripped.starts_with("[!blank") || stripped.starts_with("[!multi-column") {
-                            continue;
-                        }
-                        if let Some(h3) = stripped.strip_prefix("### ") {
-                            if ctitle.is_empty() {
-                                ctitle = h3.trim().to_string();
-                                continue;
-                            }
-                        }
-                        if !stripped.is_empty() {
-                            body_lines.push(stripped);
-                        }
-                    }
-                    let end_line = j;
-                    let body = body_lines.join("\n");
-                    if ctype == "MULTI-COLUMN" && body.trim().is_empty() {
-                        i = j;
-                        continue;
-                    }
-                    let wlinks: Vec<String> = lines[i..end_line]
-                        .iter()
-                        .flat_map(|l| extract_wikilinks_from_line(l).into_iter().map(|(t, _)| t))
-                        .collect();
-                    let btags: Vec<String> = lines[i..end_line]
-                        .iter()
-                        .flat_map(|l| extract_tags_from_line(l))
-                        .collect();
-                    let id = blocks.len();
-                    blocks.push(BlockItem {
-                        id,
-                        kind: "callout".to_string(),
-                        line_start: line_1based,
-                        line_end: end_line,
-                        fold_end_line: end_line,
-                        foldable: true,
-                        collapsible: collapsible || type_collapsible,
-                        default_collapsed: default_collapsed || raw_type_inner.ends_with('-'),
-                        callout_type: ctype.clone(),
-                        title: if ctitle.is_empty() {
-                            if ctype == "MULTI-COLUMN" { "Overview".to_string() } else { ctype }
-                        } else {
-                            ctitle
-                        },
-                        text: body.clone(),
-                        raw_text: lines[i..end_line].join("\n"),
-                        rich_html: render_inline_rich_html(&body),
-                        wikilinks: wlinks,
-                        tags: btags,
-                        ..Default::default()
-                    });
-                    i = j;
-                    continue;
-                }
-            }
-        }
-
-        // 4. Table | col1 | col2 |
-        if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 2 {
-            let mut j = i;
-            let mut raw_rows = Vec::new();
-            while j < n {
-                let r = lines[j].trim();
-                if r.starts_with('|') && r.ends_with('|') {
-                    raw_rows.push(r.to_string());
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            let parse_cells = |row_str: &str| -> Vec<String> {
-                row_str[1..row_str.len() - 1]
-                    .split('|')
-                    .map(|c| c.trim().to_string())
-                    .collect()
-            };
-            let headers = if !raw_rows.is_empty() {
-                parse_cells(&raw_rows[0])
-            } else {
-                Vec::new()
-            };
-            let mut data_rows = Vec::new();
-            for (r_idx, r_str) in raw_rows.iter().enumerate().skip(1) {
-                let cells = parse_cells(r_str);
-                // Skip separator row |---|---|
-                let is_sep = cells
-                    .iter()
-                    .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')));
-                if r_idx == 1 && is_sep {
-                    continue;
-                }
-                data_rows.push(cells);
-            }
-            let end_line = j;
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "table".to_string(),
-                line_start: line_1based,
-                line_end: end_line,
-                fold_end_line: end_line,
-                foldable: data_rows.len() > 2,
-                title: format!("Table ({} rows)", data_rows.len()),
-                text: raw_rows.join("\n"),
-                raw_text: raw_rows.join("\n"),
-                table_headers: headers,
-                table_rows: data_rows,
-                ..Default::default()
-            });
-            i = j;
-            continue;
-        }
-
-        // 5. Heading # .. ######
-        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
-            let (h_text, block_id) = split_trailing_block_id(trimmed[hashes..].trim());
-            outline.push(HeadingItem {
-                level: hashes,
-                text: h_text.clone(),
-                line: line_1based,
-            });
-            let wlinks = extract_wikilinks_from_line(&h_text)
-                .into_iter()
-                .map(|(t, _)| t)
-                .collect();
-            let btags = extract_tags_from_line(&h_text);
-            let h_trim = h_text.trim();
-            let cornell_marker = if hashes == 3 {
-                if h_trim == "?" || h_trim.starts_with("? ") {
-                    "CORNELL_QUESTION"
-                } else if h_trim == "!" || h_trim.starts_with("! ") {
-                    "CORNELL_IMPORTANT"
-                } else if h_trim == "." || h_trim.starts_with(". ") {
-                    "CORNELL_KEY"
-                } else if h_trim.eq_ignore_ascii_case("E-")
-                    || h_trim.get(..3).map_or(false, |p| p.eq_ignore_ascii_case("E- "))
-                {
-                    "CORNELL_EXAMPLE"
-                } else if h_trim.eq_ignore_ascii_case("V-")
-                    || h_trim.get(..3).map_or(false, |p| p.eq_ignore_ascii_case("V- "))
-                {
-                    "CORNELL_VOCAB"
-                } else if h_trim.eq_ignore_ascii_case("X-")
-                    || h_trim.get(..3).map_or(false, |p| p.eq_ignore_ascii_case("X- "))
-                {
-                    "CORNELL_REF"
-                } else if h_trim.eq_ignore_ascii_case("R-")
-                    || h_trim.get(..3).map_or(false, |p| p.eq_ignore_ascii_case("R- "))
-                {
-                    "CORNELL_RESEARCH"
-                } else if h_trim == "*" || h_trim.starts_with("* ") {
-                    "CORNELL_GENERAL"
-                } else if h_trim.eq_ignore_ascii_case("Summary") {
-                    "CORNELL_SUMMARY"
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            };
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "heading".to_string(),
-                level: hashes,
-                line_start: line_1based,
-                line_end: line_1based,
-                fold_end_line: line_1based,
-                foldable: true,
-                callout_type: cornell_marker.to_string(),
-                title: h_text.clone(),
-                text: h_text.clone(),
-                raw_text: line.clone(),
-                rich_html: render_inline_rich_html(&h_text),
-                wikilinks: wlinks,
-                tags: btags,
-                block_id,
-                ..Default::default()
-            });
-            i += 1;
-            continue;
-        }
-
-        // 6. Horizontal rule --- or ***
-        if (trimmed == "---" || trimmed == "***" || trimmed == "___") && i > body_start {
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "divider".to_string(),
-                line_start: line_1based,
-                line_end: line_1based,
-                fold_end_line: line_1based,
-                text: "---".to_string(),
-                raw_text: line.clone(),
-                ..Default::default()
-            });
-            i += 1;
-            continue;
-        }
-
-        // 7. Standalone image OR note/block transclusion embed ![[target(#subpath)?|alias]]
-        if trimmed.starts_with("![[") && trimmed.ends_with("]]") && trimmed.len() > 5 {
-            let inner = &trimmed[3..trimmed.len() - 2];
-            let (target_and_sub, size_or_alt) = match inner.split_once('|') {
-                Some((t, a)) => (t.trim(), a.trim()),
-                None => (inner.trim(), ""),
-            };
-            if is_image_target(target_and_sub) {
-                let id = blocks.len();
-                blocks.push(BlockItem {
-                    id,
-                    kind: "image".to_string(),
-                    line_start: line_1based,
-                    line_end: line_1based,
-                    fold_end_line: line_1based,
-                    callout_type: size_or_alt.to_string(),
-                    title: target_and_sub.rsplit('/').next().unwrap_or(target_and_sub).to_string(),
-                    text: target_and_sub.to_string(),
-                    raw_text: line.clone(),
-                    rich_html: render_inline_rich_html(trimmed),
-                    ..Default::default()
-                });
-                i += 1;
-                continue;
-            }
-            let (embed_target, embed_subpath) = match target_and_sub.split_once('#') {
-                Some((t, sub)) => (t.trim().to_string(), sub.trim().to_string()),
-                None => (target_and_sub.to_string(), String::new()),
-            };
-            let display_title = if !size_or_alt.is_empty() {
-                size_or_alt.to_string()
-            } else if !embed_subpath.is_empty() {
-                format!("{} #{}", embed_target, embed_subpath)
-            } else {
-                embed_target.clone()
-            };
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "embed".to_string(),
-                line_start: line_1based,
-                line_end: line_1based,
-                fold_end_line: line_1based,
-                title: display_title,
-                text: target_and_sub.to_string(),
-                raw_text: line.clone(),
-                rich_html: render_inline_rich_html(trimmed),
-                embed_target,
-                embed_subpath,
-                ..Default::default()
-            });
-            i += 1;
-            continue;
-        }
-
-        // 8. Outliner Bullet / Task item
-        if let Some((indent, todo_state, raw_item_text)) = parse_list_or_task_line(line) {
-            if !todo_state.is_empty() {
-                if todo_state == "DONE" {
-                    done_tasks += 1;
-                } else {
-                    open_tasks += 1;
-                }
-            }
-            let (item_text, block_id) = split_trailing_block_id(&raw_item_text);
-            let wlinks = extract_wikilinks_from_line(&item_text)
-                .into_iter()
-                .map(|(t, _)| t)
-                .collect();
-            let btags = extract_tags_from_line(&item_text);
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: if todo_state.is_empty() {
-                    "bullet".to_string()
-                } else {
-                    "todo".to_string()
-                },
-                indent,
-                line_start: line_1based,
-                line_end: line_1based,
-                fold_end_line: line_1based,
-                todo_state,
-                text: item_text.clone(),
-                raw_text: line.clone(),
-                rich_html: render_inline_rich_html(&item_text),
-                wikilinks: wlinks,
-                tags: btags,
-                block_id,
-                ..Default::default()
-            });
-            i += 1;
-            continue;
-        }
-
-        // 9. Quote > ...
-        if let Some(q_rest) = trimmed.strip_prefix("> ").or_else(|| trimmed.strip_prefix('>')) {
-            let (q_text, block_id) = split_trailing_block_id(q_rest.trim());
-            let wlinks = extract_wikilinks_from_line(&q_text)
-                .into_iter()
-                .map(|(t, _)| t)
-                .collect();
-            let btags = extract_tags_from_line(&q_text);
-            let id = blocks.len();
-            blocks.push(BlockItem {
-                id,
-                kind: "quote".to_string(),
-                line_start: line_1based,
-                line_end: line_1based,
-                fold_end_line: line_1based,
-                text: q_text.clone(),
-                raw_text: line.clone(),
-                rich_html: render_inline_rich_html(&q_text),
-                wikilinks: wlinks,
-                tags: btags,
-                block_id,
-                ..Default::default()
-            });
-            i += 1;
-            continue;
-        }
-
-        // 10. Paragraph line
-        let (p_text, block_id) = split_trailing_block_id(trimmed);
-        let wlinks = extract_wikilinks_from_line(&p_text)
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect();
-        let btags = extract_tags_from_line(&p_text);
-        let id = blocks.len();
-        blocks.push(BlockItem {
-            id,
-            kind: "paragraph".to_string(),
-            line_start: line_1based,
-            line_end: line_1based,
-            fold_end_line: line_1based,
-            text: p_text.clone(),
-            raw_text: line.clone(),
-            rich_html: render_inline_rich_html(&p_text),
-            wikilinks: wlinks,
-            tags: btags,
-            block_id,
-            ..Default::default()
-        });
-        i += 1;
-    }
-
-    // Compute hierarchical fold ranges for headings and indented outliner blocks
-    let block_count = blocks.len();
-    for idx in 0..block_count {
-        if blocks[idx].kind == "heading" {
-            let h_level = blocks[idx].level;
-            let mut fold_end = blocks[idx].line_end;
-            for next in (idx + 1)..block_count {
-                if blocks[next].kind == "heading" && blocks[next].level <= h_level {
-                    break;
-                }
-                fold_end = blocks[next].line_end;
-            }
-            blocks[idx].fold_end_line = fold_end;
-            blocks[idx].foldable = fold_end > blocks[idx].line_end;
-        } else if blocks[idx].kind == "bullet" || blocks[idx].kind == "todo" {
-            let base_indent = blocks[idx].indent;
-            let mut fold_end = blocks[idx].line_end;
-            for next in (idx + 1)..block_count {
-                if (blocks[next].kind == "bullet" || blocks[next].kind == "todo")
-                    && blocks[next].indent > base_indent
-                {
-                    fold_end = blocks[next].line_end;
-                } else {
-                    break;
-                }
-            }
-            blocks[idx].fold_end_line = fold_end;
-            blocks[idx].foldable = fold_end > blocks[idx].line_end;
-        }
-    }
-
-    (blocks, outline, flashcards, open_tasks, done_tasks)
-}
 
 // Civil calendar utilities
 pub fn is_leap_year(year: i32) -> bool {
@@ -1939,45 +385,39 @@ pub fn detect_journal_date_from_path(rel_path: &str, stem: &str) -> Option<Strin
             let s: String = window.iter().collect();
             let b = s.as_bytes();
             // YYYY-MM-DD or YYYY_MM_DD
-            if (b[4] == b'-' || b[4] == b'_') && (b[7] == b'-' || b[7] == b'_') {
-                if let (Ok(y), Ok(m), Ok(d)) = (
+            if (b[4] == b'-' || b[4] == b'_') && (b[7] == b'-' || b[7] == b'_')
+                && let (Ok(y), Ok(m), Ok(d)) = (
                     s[0..4].parse::<i32>(),
                     s[5..7].parse::<u32>(),
                     s[8..10].parse::<u32>(),
-                ) {
-                    if (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                )
+                    && (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
                         return Some(format!("{:04}-{:02}-{:02}", y, m, d));
                     }
-                }
-            }
             // DD-MM-YYYY or DD_MM_YYYY
-            if (b[2] == b'-' || b[2] == b'_') && (b[5] == b'-' || b[5] == b'_') {
-                if let (Ok(d), Ok(m), Ok(y)) = (
+            if (b[2] == b'-' || b[2] == b'_') && (b[5] == b'-' || b[5] == b'_')
+                && let (Ok(d), Ok(m), Ok(y)) = (
                     s[0..2].parse::<u32>(),
                     s[3..5].parse::<u32>(),
                     s[6..10].parse::<i32>(),
-                ) {
-                    if (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                )
+                    && (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
                         return Some(format!("{:04}-{:02}-{:02}", y, m, d));
                     }
-                }
-            }
         }
     }
     let lower = rel_path.to_ascii_lowercase();
     if lower.contains("journal") || lower.contains("daily") {
         // Check if stem is YYYYMMDD
-        if stem.len() == 8 && stem.chars().all(|c| c.is_ascii_digit()) {
-            if let (Ok(y), Ok(m), Ok(d)) = (
+        if stem.len() == 8 && stem.chars().all(|c| c.is_ascii_digit())
+            && let (Ok(y), Ok(m), Ok(d)) = (
                 stem[0..4].parse::<i32>(),
                 stem[4..6].parse::<u32>(),
                 stem[6..8].parse::<u32>(),
-            ) {
-                if (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            )
+                && (1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
                     return Some(format!("{:04}-{:02}-{:02}", y, m, d));
                 }
-            }
-        }
     }
     None
 }
@@ -2153,23 +593,20 @@ fn parse_markdown_note_file(
             }
         }
         let lb = t.as_bytes();
-        if matches!(lb.first(), Some(b'-' | b'*' | b'+' | b'T' | b'D')) {
-            if let Some((_, todo_st, _)) = parse_list_or_task_line(line) {
-                if !todo_st.is_empty() {
+        if matches!(lb.first(), Some(b'-' | b'*' | b'+' | b'T' | b'D'))
+            && let Some((_, todo_st, _)) = parse_list_or_task_line(line)
+                && !todo_st.is_empty() {
                     if todo_st == "DONE" {
                         done_tasks += 1;
                     } else {
                         open_tasks += 1;
                     }
                 }
-            }
-        }
     }
-    if snippet.is_empty() {
-        if let Some(plot) = props.get("plot").or_else(|| props.get("description")) {
+    if snippet.is_empty()
+        && let Some(plot) = props.get("plot").or_else(|| props.get("description")) {
             snippet = plot.chars().take(140).collect();
         }
-    }
     let title = props
         .get("title")
         .or_else(|| props.get("name"))
@@ -2204,7 +641,7 @@ fn parse_markdown_note_file(
     })
 }
 
-fn scan_directory_recursive(
+pub(crate) fn scan_directory_recursive(
     vault_canon: &Path,
     dir: &Path,
     flat_files: &mut Vec<FlatFileEntry>,
@@ -2220,9 +657,11 @@ fn scan_directory_recursive(
         None,
         &mut stats,
         true,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_directory_collect_jobs(
     vault_canon: &Path,
     dir: &Path,
@@ -2232,7 +671,7 @@ fn walk_directory_collect_jobs(
     prev_cache: Option<&HashMap<String, CachedMarkdownEntry>>,
     mut next_cache: Option<&mut BTreeMap<String, CachedMarkdownEntry>>,
     cache_stats: &mut (usize, usize),
-    retain_lines: bool,
+    mut cached_rels: Option<&mut HashSet<String>>,
 ) -> TreeNode {
     let rel_dir = dir
         .strip_prefix(vault_canon)
@@ -2277,7 +716,7 @@ fn walk_directory_collect_jobs(
                     prev_cache,
                     next_cache.as_deref_mut(),
                     cache_stats,
-                    retain_lines,
+                    cached_rels.as_deref_mut(),
                 );
                 subdirs.push(child_node);
             } else if ft.is_file() {
@@ -2337,47 +776,47 @@ fn walk_directory_collect_jobs(
                 });
 
                 if cat_enum == FileCategory::Markdown && size_bytes <= 4 * 1024 * 1024 {
-                    if !retain_lines {
-                        if let Some(cached) = prev_cache.and_then(|m| m.get(&rel_path)) {
-                            if cached.mtime_secs == mtime_secs
-                                && cached.mtime_nanos == mtime_nanos
-                                && cached.size_bytes == size_bytes
-                            {
-                                cache_stats.0 += 1;
-                                let mut reused = cached.summary.clone();
-                                reused.rel_path = rel_path.clone();
-                                reused.mtime_secs = mtime_secs;
-                                if let Some(nc) = next_cache.as_deref_mut() {
-                                    nc.insert(
-                                        rel_path.clone(),
-                                        CachedMarkdownEntry {
-                                            mtime_secs,
-                                            mtime_nanos,
-                                            size_bytes,
-                                            summary: reused.clone(),
-                                        },
-                                    );
-                                }
-                                note_slots.push(Some(reused));
-                                files.push(TreeNode {
-                                    name: fname,
-                                    rel_path,
-                                    is_dir: false,
-                                    category: cat_str.to_string(),
-                                    ext,
-                                    mtime_secs,
-                                    size_bytes,
-                                    note_count: 1,
-                                    prefix_code: String::new(),
-                                    color_hex: String::new(),
-                                    text_color_hex: String::new(),
-                                    icon_name: String::new(),
-                                    children: Vec::new(),
-                                });
-                                continue;
+                    if let Some(cached) = prev_cache.and_then(|m| m.get(&rel_path))
+                        && cached.mtime_secs == mtime_secs
+                            && cached.mtime_nanos == mtime_nanos
+                            && cached.size_bytes == size_bytes
+                        {
+                            cache_stats.0 += 1;
+                            if let Some(cr) = cached_rels.as_deref_mut() {
+                                cr.insert(rel_path.clone());
                             }
+                            let mut reused = cached.summary.clone();
+                            reused.rel_path = rel_path.clone();
+                            reused.mtime_secs = mtime_secs;
+                            if let Some(nc) = next_cache.as_deref_mut() {
+                                nc.insert(
+                                    rel_path.clone(),
+                                    CachedMarkdownEntry {
+                                        mtime_secs,
+                                        mtime_nanos,
+                                        size_bytes,
+                                        summary: reused.clone(),
+                                    },
+                                );
+                            }
+                            note_slots.push(Some(reused));
+                            files.push(TreeNode {
+                                name: fname,
+                                rel_path,
+                                is_dir: false,
+                                category: cat_str.to_string(),
+                                ext,
+                                mtime_secs,
+                                size_bytes,
+                                note_count: 1,
+                                prefix_code: String::new(),
+                                color_hex: String::new(),
+                                text_color_hex: String::new(),
+                                icon_name: String::new(),
+                                children: Vec::new(),
+                            });
+                            continue;
                         }
-                    }
 
                     let slot_idx = note_slots.len();
                     note_slots.push(None);
@@ -2435,6 +874,7 @@ fn walk_directory_collect_jobs(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_directory_recursive_with_cache(
     vault_canon: &Path,
     dir: &Path,
@@ -2444,6 +884,7 @@ fn scan_directory_recursive_with_cache(
     mut next_cache: Option<&mut BTreeMap<String, CachedMarkdownEntry>>,
     cache_stats: &mut (usize, usize),
     retain_lines: bool,
+    cached_rels: Option<&mut HashSet<String>>,
 ) -> TreeNode {
     let mut note_slots: Vec<Option<ParsedNoteSummary>> = Vec::new();
     let mut uncached_jobs: Vec<UncachedMarkdownJob> = Vec::new();
@@ -2456,13 +897,13 @@ fn scan_directory_recursive_with_cache(
         prev_cache,
         next_cache.as_deref_mut(),
         cache_stats,
-        retain_lines,
+        cached_rels,
     );
 
     if !uncached_jobs.is_empty() {
         let worker_count = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8))
-            .unwrap_or(4);
+            .map(|n| (n.get() / 3).clamp(1, 4))
+            .unwrap_or(2);
         let parsed_results: Vec<Option<ParsedNoteSummary>> = if uncached_jobs.len() < 8 || worker_count <= 1 {
             uncached_jobs
                 .iter()
@@ -2512,7 +953,7 @@ fn scan_directory_recursive_with_cache(
             })
         };
 
-        for (job, parsed_opt) in uncached_jobs.into_iter().zip(parsed_results.into_iter()) {
+        for (job, parsed_opt) in uncached_jobs.into_iter().zip(parsed_results) {
             if let Some(summary) = parsed_opt {
                 cache_stats.1 += 1;
                 if let Some(nc) = next_cache.as_deref_mut() {
@@ -2600,14 +1041,13 @@ fn map_lucide_icon_to_material(lucide_id: &str) -> &'static str {
 }
 
 fn apply_vault_folder_icons_recursive(node: &mut TreeNode, icon_map: &HashMap<String, String>) {
-    if node.is_dir && !node.rel_path.is_empty() {
-        if let Some(lucide) = icon_map.get(&node.rel_path) {
+    if node.is_dir && !node.rel_path.is_empty()
+        && let Some(lucide) = icon_map.get(&node.rel_path) {
             let mapped = map_lucide_icon_to_material(lucide);
             if mapped != "folder" || node.icon_name.is_empty() {
                 node.icon_name = mapped.to_string();
             }
         }
-    }
     for child in &mut node.children {
         if child.is_dir {
             apply_vault_folder_icons_recursive(child, icon_map);
@@ -2639,7 +1079,7 @@ fn read_vault_folder_icons(vault_canon: &Path) -> HashMap<String, String> {
     out
 }
 
-fn build_note_lookup(notes: &[ParsedNoteSummary]) -> HashMap<String, usize> {
+pub(crate) fn build_note_lookup(notes: &[ParsedNoteSummary]) -> HashMap<String, usize> {
     let mut map = HashMap::new();
     for (idx, note) in notes.iter().enumerate() {
         map.insert(note.rel_path.to_ascii_lowercase(), idx);
@@ -3145,7 +1585,7 @@ fn build_note_dossier_with_index(
     let mut ingredients_val: Vec<String> = frontmatter
         .get("ingredients")
         .map(|raw| {
-            raw.split(|c| c == ',' || c == '\n')
+            raw.split([',', '\n'])
                 .map(|s| strip_wikilink_brackets(s).trim().trim_start_matches('-').trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect()
@@ -3184,8 +1624,8 @@ fn build_note_dossier_with_index(
     } else {
         "report"
     };
-    if ingredients_val.is_empty() && note_kind == "recipe" {
-        if let Ok(raw_md) = fs::read_to_string(vault_canon.join(rel_path)) {
+    if ingredients_val.is_empty() && note_kind == "recipe"
+        && let Ok(raw_md) = fs::read_to_string(vault_canon.join(rel_path)) {
             let mut in_ing = false;
             for line in raw_md.lines() {
                 let t = line.trim();
@@ -3194,8 +1634,8 @@ fn build_note_dossier_with_index(
                     in_ing = h.contains("ingredient") || h.contains("nguyên liệu");
                     continue;
                 }
-                if in_ing {
-                    if let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("- [x] ")).or_else(|| t.strip_prefix("- [X] ")).or_else(|| t.strip_prefix("- ")).or_else(|| t.strip_prefix("* ")) {
+                if in_ing
+                    && let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("- [x] ")).or_else(|| t.strip_prefix("- [X] ")).or_else(|| t.strip_prefix("- ")).or_else(|| t.strip_prefix("* ")) {
                         let cleaned = strip_wikilink_brackets(rest).trim().to_string();
                         if !cleaned.is_empty() {
                             ingredients_val.push(cleaned);
@@ -3204,10 +1644,8 @@ fn build_note_dossier_with_index(
                             }
                         }
                     }
-                }
             }
         }
-    }
 
     let dossier = json!({
         "kind": note_kind,
@@ -3465,12 +1903,11 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
         let mut best_len = 1usize;
         for tag in &note.tags {
             let clean_key = tag.trim().trim_start_matches('#').to_ascii_lowercase();
-            if let Some((_, members)) = tag_members.get(&clean_key) {
-                if members.len() > best_len {
+            if let Some((_, members)) = tag_members.get(&clean_key)
+                && members.len() > best_len {
                     best_len = members.len();
                     best_key = Some(clean_key);
                 }
-            }
         }
         if let Some(chosen_key) = best_key {
             has_tag_hub[idx] = true;
@@ -3662,6 +2099,7 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
     let mut pos_x = vec![0.5f64; n];
     let mut pos_y = vec![0.5f64; n];
     let mut pos_z = vec![0.5f64; n];
+    #[allow(clippy::excessive_precision)]
     let golden = 2.39996322972865332f64;
 
     if n > 0 && n <= 12 {
@@ -3799,6 +2237,7 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
                 let k = rank as f64;
                 let theta = k * golden + (c_idx as f64) * 0.61 + 0.065 * ((k * 1.37).cos());
                 let u_norm = ((k + 0.65) / sat_count).sqrt();
+                #[allow(clippy::approx_constant)]
                 let jitter = 1.0 + 0.055 * ((k * 1.618).sin()) + 0.035 * ((k * 2.718).cos());
                 let r = if adj[u].len() >= 4 {
                     radius * (0.26 + 0.36 * u_norm) * jitter
@@ -4424,8 +2863,8 @@ fn parse_js_quote_line(line: &str) -> Option<(String, String)> {
             return Some((t, author.trim().to_string()));
         }
     }
-    if let (Some(t_pos), Some(a_pos)) = (line.find("text:"), line.find("author:")) {
-        if t_pos + 5 <= a_pos {
+    if let (Some(t_pos), Some(a_pos)) = (line.find("text:"), line.find("author:"))
+        && t_pos + 5 <= a_pos {
             let t_part = &line[t_pos + 5..a_pos];
             let a_part = &line[a_pos + 7..];
             let text = t_part
@@ -4449,7 +2888,6 @@ fn parse_js_quote_line(line: &str) -> Option<(String, String)> {
                 return Some((text, author.to_string()));
             }
         }
-    }
     None
 }
 
@@ -4528,8 +2966,8 @@ fn compute_vault_finance_summary(notes: &[ParsedNoteSummary]) -> Value {
                             .split('|')
                             .map(|c| c.trim())
                             .collect();
-                        if cols.len() >= 4 && !cols[0].contains("---") && !cols[0].eq_ignore_ascii_case("date") {
-                            if let Ok(amt) = cols[3].replace(',', "").parse::<f64>() {
+                        if cols.len() >= 4 && !cols[0].contains("---") && !cols[0].eq_ignore_ascii_case("date")
+                            && let Ok(amt) = cols[3].replace(',', "").parse::<f64>() {
                                 if mode == "income" {
                                     total_income += amt;
                                 } else {
@@ -4549,7 +2987,6 @@ fn compute_vault_finance_summary(notes: &[ParsedNoteSummary]) -> Value {
                                     "status": "cleared",
                                 }));
                             }
-                        }
                     }
                 }
             }
@@ -4712,6 +3149,34 @@ fn ui_sidecar_cache_path(cache_path_str: &str) -> String {
     }
 }
 
+fn summary_sidecar_cache_path(cache_path_str: &str) -> String {
+    let norm = normalize_cache_path(cache_path_str);
+    if norm.is_empty() {
+        String::new()
+    } else {
+        format!("{}.summary.json", norm)
+    }
+}
+
+fn build_scan_summary_payload(payload: &Value) -> Value {
+    json!({
+        "ok": true,
+        "summaryOnly": true,
+        "vaultPath": payload.get("vaultPath").cloned().unwrap_or(Value::Null),
+        "vaultName": payload.get("vaultName").cloned().unwrap_or(Value::Null),
+        "todayJournal": payload.get("todayJournal").cloned().unwrap_or(Value::Null),
+        "dailySchedule": payload.get("dailySchedule").cloned().unwrap_or(Value::Null),
+        "allWeekdaysSchedule": payload.get("allWeekdaysSchedule").cloned().unwrap_or(Value::Null),
+        "financeSummary": payload.get("financeSummary").cloned().unwrap_or(Value::Null),
+        "stats": payload.get("stats").cloned().unwrap_or(Value::Null),
+        "weatherLocation": payload.get("weatherLocation").cloned().unwrap_or(Value::Null),
+        "homepageCoverUrl": payload.get("homepageCoverUrl").cloned().unwrap_or(Value::Null),
+        "homepagePhotoUrl": payload.get("homepagePhotoUrl").cloned().unwrap_or(Value::Null),
+        "vaultHotkeys": payload.get("vaultHotkeys").cloned().unwrap_or(Value::Null),
+        "globeSettings": payload.get("globeSettings").cloned().unwrap_or(Value::Null),
+    })
+}
+
 #[derive(Deserialize)]
 struct ScanCacheEnvelope {
     #[serde(rename = "vaultPath", default)]
@@ -4742,29 +3207,6 @@ fn load_cached_markdown_entries_and_sig(
     (env.cached_entries, env.scan_signature)
 }
 
-fn fnv1a_update_bytes(hash: &mut u64, bytes: &[u8]) {
-    for &b in bytes {
-        *hash ^= b as u64;
-        *hash = hash.wrapping_mul(0x100000001b3);
-    }
-}
-
-fn fnv1a_update_meta(hash: &mut u64, path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
-        let (mtime_secs, mtime_nanos) = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| (d.as_secs(), d.subsec_nanos()))
-            .unwrap_or((0, 0));
-        fnv1a_update_bytes(hash, &1u8.to_le_bytes());
-        fnv1a_update_bytes(hash, &meta.len().to_le_bytes());
-        fnv1a_update_bytes(hash, &mtime_secs.to_le_bytes());
-        fnv1a_update_bytes(hash, &mtime_nanos.to_le_bytes());
-    } else {
-        fnv1a_update_bytes(hash, &0u8.to_le_bytes());
-    }
-}
 
 fn parse_scan_today_iso(date_opt: Option<&str>, now_secs: u64) -> Result<String, String> {
     let (ty, tm, td) = civil_from_days((now_secs / 86400) as i64);
@@ -4858,11 +3300,10 @@ fn write_json_cache_atomically(cache_path_str: &str, payload: &Value) -> Result<
     if cache_path.as_os_str().is_empty() {
         return Ok(());
     }
-    if let Some(parent) = cache_path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = cache_path.parent()
+        && !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("Cannot create cache parent dir: {}", e))?;
         }
-    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -4907,11 +3348,54 @@ pub fn cmd_scan_for_date_with_cache_opts(
     cache_file_opt: Option<&str>,
     skip_if_unchanged: bool,
 ) -> Result<Value, String> {
+    cmd_scan_with_options(vault_str, date_opt, cache_file_opt, skip_if_unchanged, false, false)
+}
+
+pub fn cmd_scan_with_options(
+    vault_str: &str,
+    date_opt: Option<&str>,
+    cache_file_opt: Option<&str>,
+    skip_if_unchanged: bool,
+    summary_only: bool,
+    write_cache_only: bool,
+) -> Result<Value, String> {
+    cmd_scan_with_snapshot(
+        vault_str,
+        date_opt,
+        cache_file_opt,
+        skip_if_unchanged,
+        summary_only,
+        write_cache_only,
+        false,
+    )
+    .map(|(val, _, _, _, _, _, _)| val)
+}
+
+pub(crate) type ScanSnapshotResult = (
+    Value,
+    PathBuf,
+    Vec<FlatFileEntry>,
+    Vec<ParsedNoteSummary>,
+    HashMap<String, usize>,
+    bool,
+    HashSet<String>,
+);
+
+pub(crate) fn cmd_scan_with_snapshot(
+    vault_str: &str,
+    date_opt: Option<&str>,
+    cache_file_opt: Option<&str>,
+    skip_if_unchanged: bool,
+    summary_only: bool,
+    write_cache_only: bool,
+    retain_lines: bool,
+) -> Result<ScanSnapshotResult, String> {
     let vault_canon = resolve_vault_root(vault_str)?;
     let (prev_cache, prev_sig) = load_cached_markdown_entries_and_sig(cache_file_opt, &vault_canon);
     let use_cache = cache_file_opt.map(|s| !s.trim().is_empty()).unwrap_or(false);
     let mut next_cache: BTreeMap<String, CachedMarkdownEntry> = BTreeMap::new();
     let mut cache_stats = (0usize, 0usize);
+    let mut cached_rels: HashSet<String> = HashSet::new();
     let mut flat_files = Vec::new();
     let mut notes = Vec::new();
     let mut tree = scan_directory_recursive_with_cache(
@@ -4922,8 +3406,10 @@ pub fn cmd_scan_for_date_with_cache_opts(
         if use_cache { Some(&prev_cache) } else { None },
         if use_cache { Some(&mut next_cache) } else { None },
         &mut cache_stats,
-        false,
+        retain_lines,
+        if retain_lines { Some(&mut cached_rels) } else { None },
     );
+    let has_lines = retain_lines && cached_rels.is_empty();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -4940,23 +3426,34 @@ pub fn cmd_scan_for_date_with_cache_opts(
         && cache_stats.1 == 0
         && prev_cache.len() == next_cache.len()
         && prev_sig.as_deref() == Some(scan_signature.as_str())
-    {
-        if let Some(cache_path_str) = cache_file_opt.map(normalize_cache_path).filter(|s| !s.is_empty()) {
+        && let Some(cache_path_str) = cache_file_opt.map(normalize_cache_path).filter(|s| !s.is_empty()) {
             let ui_path = ui_sidecar_cache_path(cache_path_str);
-            if Path::new(cache_path_str).is_file() && Path::new(&ui_path).is_file() {
-                return Ok(json!({
-                    "ok": true,
-                    "unchanged": true,
-                    "vaultPath": vault_canon.to_string_lossy(),
-                    "scanSignature": scan_signature,
-                    "stats": {
-                        "cacheHits": cache_stats.0,
-                        "parsedNotes": 0,
-                    }
-                }));
+            let summary_path = summary_sidecar_cache_path(cache_path_str);
+            if Path::new(cache_path_str).is_file()
+                && Path::new(&ui_path).is_file()
+                && Path::new(&summary_path).is_file()
+            {
+                let lookup = build_note_lookup(&notes);
+                return Ok((
+                    json!({
+                        "ok": true,
+                        "unchanged": true,
+                        "vaultPath": vault_canon.to_string_lossy(),
+                        "scanSignature": scan_signature,
+                        "stats": {
+                            "cacheHits": cache_stats.0,
+                            "parsedNotes": 0,
+                        }
+                    }),
+                    vault_canon,
+                    flat_files,
+                    notes,
+                    lookup,
+                    has_lines,
+                    cached_rels,
+                ));
             }
         }
-    }
 
     let folder_icons = read_vault_folder_icons(&vault_canon);
     apply_vault_folder_icons_recursive(&mut tree, &folder_icons);
@@ -5196,7 +3693,7 @@ pub fn cmd_scan_for_date_with_cache_opts(
         .filter(|n| !is_template_note_summary(n))
         .cloned()
         .collect();
-    sorted_notes.sort_by(|a, b| b.mtime_secs.cmp(&a.mtime_secs));
+    sorted_notes.sort_by_key(|b| std::cmp::Reverse(b.mtime_secs));
     let recent_notes: Vec<Value> = sorted_notes
         .iter()
         .take(16)
@@ -5401,13 +3898,25 @@ pub fn cmd_scan_for_date_with_cache_opts(
             "parsedNotes": cache_stats.1,
         }
     });
+    let summary_payload = if summary_only || use_cache {
+        Some(build_scan_summary_payload(&payload))
+    } else {
+        None
+    };
+    let mut wrote_cache = false;
     if let Some(cache_path_str) = cache_file_opt.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(ref summary) = summary_payload {
+            let summary_cache_path = summary_sidecar_cache_path(cache_path_str);
+            if !summary_cache_path.is_empty() {
+                let _ = write_json_cache_atomically(&summary_cache_path, summary);
+            }
+        }
         let ui_cache_path = ui_sidecar_cache_path(cache_path_str);
         if !ui_cache_path.is_empty() {
-            let _ = write_json_cache_atomically(&ui_cache_path, &payload);
+            wrote_cache = write_json_cache_atomically(&ui_cache_path, &payload).is_ok();
         }
         if let Some(obj) = payload.as_object_mut() {
-            obj.insert("_scanSignature".to_string(), Value::String(scan_signature));
+            obj.insert("_scanSignature".to_string(), Value::String(scan_signature.clone()));
             if let Ok(entries_json) = serde_json::to_value(&next_cache) {
                 obj.insert("_cachedEntries".to_string(), entries_json);
             }
@@ -5418,7 +3927,34 @@ pub fn cmd_scan_for_date_with_cache_opts(
             obj.remove("_cachedEntries");
         }
     }
-    Ok(payload)
+    if write_cache_only && wrote_cache {
+        return Ok((
+            json!({
+                "ok": true,
+                "writtenToCache": true,
+                "unchanged": false,
+                "vaultPath": vault_canon.to_string_lossy(),
+                "vaultName": vault_name,
+                "scanSignature": scan_signature,
+                "todayJournal": payload.get("todayJournal").cloned().unwrap_or(Value::Null),
+                "stats": {
+                    "cacheHits": cache_stats.0,
+                    "parsedNotes": cache_stats.1,
+                }
+            }),
+            vault_canon,
+            flat_files,
+            notes,
+            lookup,
+            has_lines,
+            cached_rels,
+        ));
+    }
+    if summary_only
+        && let Some(summary) = summary_payload {
+            return Ok((summary, vault_canon, flat_files, notes, lookup, has_lines, cached_rels));
+        }
+    Ok((payload, vault_canon, flat_files, notes, lookup, has_lines, cached_rels))
 }
 
 fn extract_embed_lines_from_lines(lines: &[String], subpath: &str) -> Vec<String> {
@@ -5512,8 +4048,8 @@ fn nearest_heading_and_context(lines: &[String], line_1based: usize) -> (String,
         }
     }
     let mut ctx_after = String::new();
-    for fwd in (idx + 1)..lines.len().min(idx + 4) {
-        let t = lines[fwd].trim();
+    for line in &lines[(idx + 1)..lines.len().min(idx + 4)] {
+        let t = line.trim();
         if !t.is_empty() && t != "---" {
             ctx_after = t.chars().take(140).collect();
             break;
@@ -5694,8 +4230,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                     b.lang = resolve_vault_asset_url_with_index(&vault_canon, &b.text, &asset_index);
                 } else if b.kind == "embed" && !b.embed_target.is_empty() {
                     let t_key = b.embed_target.trim().trim_end_matches(".md").to_ascii_lowercase();
-                    if let Some(&e_idx) = lookup.get(&t_key) {
-                        if Some(e_idx) != current_idx_for_embed && notes[e_idx].rel_path != rel_norm {
+                    if let Some(&e_idx) = lookup.get(&t_key)
+                        && Some(e_idx) != current_idx_for_embed && notes[e_idx].rel_path != rel_norm {
                             let target_note = &notes[e_idx];
                             b.embed_rel_path = target_note.rel_path.clone();
                             b.embed_title = target_note.title.clone();
@@ -5703,7 +4239,6 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                             b.embed_excerpt = extracted.join("\n");
                             b.embed_lines = extracted;
                         }
-                    }
                 }
             }
 
@@ -5724,8 +4259,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
             );
 
             // If a frontmatter-driven note (Movie, TV Series, Place, etc.) has 0 body blocks, synthesize overview blocks
-            if blocks.is_empty() && !frontmatter.is_empty() {
-                if let Some(plot) = frontmatter.get("plot").or_else(|| frontmatter.get("description")) {
+            if blocks.is_empty() && !frontmatter.is_empty()
+                && let Some(plot) = frontmatter.get("plot").or_else(|| frontmatter.get("description")) {
                     let clean_plot = strip_wikilink_brackets(plot);
                     if !clean_plot.is_empty() {
                         blocks.push(BlockItem {
@@ -5744,7 +4279,6 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                         });
                     }
                 }
-            }
 
             // Build Custom View domain-specific payloads
             let journal_view = if note_kind == "journal" {
@@ -5957,7 +4491,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 let mut h2_section = "";
                 let mut in_objectives_inline = false;
                 let mut in_cornell_fence = false;
-                let mut current_cue: Option<(usize, String, String, String, String, String, Vec<String>, usize)> = None;
+                type CornellCueState = (usize, String, String, String, String, String, Vec<String>, usize);
+                let mut current_cue: Option<CornellCueState> = None;
 
                 let classify_cornell_cue = |raw_heading: &str| -> (String, String, String, String) {
                     let t = raw_heading.trim();
@@ -6010,7 +4545,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                     }
                 };
 
-                let flush_cue = |cue_opt: &mut Option<(usize, String, String, String, String, String, Vec<String>, usize)>, out: &mut Vec<Value>| {
+                let flush_cue = |cue_opt: &mut Option<CornellCueState>, out: &mut Vec<Value>| {
                     if let Some((cid, ctype, marker, label, raw_title, clean_cue, body_parts, lstart)) = cue_opt.take() {
                         let trimmed_parts: Vec<String> = body_parts
                             .into_iter()
@@ -6254,8 +4789,6 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                                     h2_section = "objectives";
                                 } else if h_low.contains("active recall") || h_low.contains("review question") || h_low.contains("self-test") {
                                     h2_section = "recall";
-                                } else if h_low.contains("cue") || h_low.contains("note") || h_low.contains("key point") {
-                                    h2_section = "cues";
                                 } else {
                                     h2_section = "cues";
                                 }
@@ -6561,7 +5094,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                             // "## CỤM 6: NỘI DUNG GIÁO DỤC..." or "# 1. Mục tiêu (SMART Goal)" are preserved.
                             let is_structural_heading = !clean_h.contains(':')
                                 && clean_h.chars().count() <= 36
-                                && !clean_h.chars().next().map_or(false, |c| c.is_ascii_digit());
+                                && !clean_h.chars().next().is_some_and(|c| c.is_ascii_digit());
                             let is_core = is_structural_heading
                                 && (clean_h.contains("core")
                                     || clean_h.contains("claim")
@@ -6672,16 +5205,16 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
 
                 let mut core_lines = sec_map.get("core").cloned().unwrap_or_default();
                 let mut content_lines = sec_map.get("content").cloned().unwrap_or_default();
-                while core_lines.first().map_or(false, |l| l.trim().is_empty()) {
+                while core_lines.first().is_some_and(|l| l.trim().is_empty()) {
                     core_lines.remove(0);
                 }
-                while core_lines.last().map_or(false, |l| l.trim().is_empty()) {
+                while core_lines.last().is_some_and(|l| l.trim().is_empty()) {
                     core_lines.pop();
                 }
-                while content_lines.first().map_or(false, |l| l.trim().is_empty()) {
+                while content_lines.first().is_some_and(|l| l.trim().is_empty()) {
                     content_lines.remove(0);
                 }
-                while content_lines.last().map_or(false, |l| l.trim().is_empty()) {
+                while content_lines.last().is_some_and(|l| l.trim().is_empty()) {
                     content_lines.pop();
                 }
 
@@ -6689,7 +5222,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 // and left Content/Nội dung empty, split after the lead overview block so both
                 // Core Idea and Content & Elaboration are populated without duplicating any lines.
                 if content_lines.is_empty() && core_lines.len() > 3 {
-                    let starts_with_heading = core_lines.first().map_or(false, |l| l.trim().starts_with('#'));
+                    let starts_with_heading = core_lines.first().is_some_and(|l| l.trim().starts_with('#'));
                     let mut seen_non_heading = false;
                     let mut split_idx: Option<usize> = None;
                     for (idx, line) in core_lines.iter().enumerate() {
@@ -7191,11 +5724,10 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
             if let Some(c_idx) = current_idx {
                 for (target_raw, _, _) in &notes[c_idx].outgoing_links {
                     let key = target_raw.trim().trim_end_matches(".md").to_ascii_lowercase();
-                    if let Some(&dst_idx) = lookup.get(&key) {
-                        if dst_idx != c_idx && !is_template_note_summary(&notes[dst_idx]) {
+                    if let Some(&dst_idx) = lookup.get(&key)
+                        && dst_idx != c_idx && !is_template_note_summary(&notes[dst_idx]) {
                             neighbors_1hop.insert(dst_idx);
                         }
-                    }
                 }
             }
 
@@ -7259,8 +5791,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                             continue;
                         }
                         for (term, bracketed_term) in &search_terms {
-                            if term.len() >= 3 && contains_ascii_case_insensitive(t, term) {
-                                if !contains_ascii_case_insensitive(t, bracketed_term) {
+                            if term.len() >= 3 && contains_ascii_case_insensitive(t, term)
+                                && !contains_ascii_case_insensitive(t, bracketed_term) {
                                     unlinked_mentions.push(json!({
                                         "relPath": other.rel_path,
                                         "title": other.title,
@@ -7270,7 +5802,6 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                                     }));
                                     break;
                                 }
-                            }
                         }
                         if unlinked_mentions.len() >= 25 {
                             break;
@@ -7327,8 +5858,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
 
                 for (t_raw, _, _) in &n_note.outgoing_links {
                     let key = t_raw.trim().trim_end_matches(".md").to_ascii_lowercase();
-                    if let Some(&h2_idx) = lookup.get(&key) {
-                        if Some(h2_idx) != current_idx
+                    if let Some(&h2_idx) = lookup.get(&key)
+                        && Some(h2_idx) != current_idx
                             && !neighbors_1hop.contains(&h2_idx)
                             && !is_template_note_summary(&notes[h2_idx])
                             && (hop2_parent_angles.len() < 16 || hop2_parent_angles.contains_key(&h2_idx))
@@ -7339,12 +5870,11 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                                 "target": notes[h2_idx].rel_path,
                             }));
                         }
-                    }
                 }
             }
 
             let mut hop2_set: BTreeSet<usize> = BTreeSet::new();
-            for (h2_idx, _) in &hop2_parent_angles {
+            for h2_idx in hop2_parent_angles.keys() {
                 hop2_set.insert(*h2_idx);
             }
             let mut hop3_parent_angles: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
@@ -7368,8 +5898,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
 
                 for (t3_raw, _, _) in &h2_note.outgoing_links {
                     let key3 = t3_raw.trim().trim_end_matches(".md").to_ascii_lowercase();
-                    if let Some(&h3_idx) = lookup.get(&key3) {
-                        if Some(h3_idx) != current_idx
+                    if let Some(&h3_idx) = lookup.get(&key3)
+                        && Some(h3_idx) != current_idx
                             && !neighbors_1hop.contains(&h3_idx)
                             && !hop2_set.contains(&h3_idx)
                             && !is_template_note_summary(&notes[h3_idx])
@@ -7381,7 +5911,6 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                                 "target": notes[h3_idx].rel_path,
                             }));
                         }
-                    }
                 }
             }
 
@@ -7572,15 +6101,12 @@ fn try_load_vault_template(vault_canon: &Path, template_kind: &str, title: &str,
         "Templates".to_string(),
     ];
     let obs_tpl_cfg = vault_canon.join(".obsidian/templates.json");
-    if let Ok(cfg_raw) = fs::read_to_string(&obs_tpl_cfg) {
-        if let Ok(cfg_val) = serde_json::from_str::<Value>(&cfg_raw) {
-            if let Some(folder) = cfg_val["folder"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                if !candidate_dirs.iter().any(|d| d == folder) {
+    if let Ok(cfg_raw) = fs::read_to_string(&obs_tpl_cfg)
+        && let Ok(cfg_val) = serde_json::from_str::<Value>(&cfg_raw)
+            && let Some(folder) = cfg_val["folder"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty())
+                && !candidate_dirs.iter().any(|d| d == folder) {
                     candidate_dirs.insert(0, folder.to_string());
                 }
-            }
-        }
-    }
     let aliases: &[&str] = match kind_norm.as_str() {
         "tvseries" => &["tvseries", "tv series", "tv_series", "tv"],
         "movie" => &["movie", "movies", "film"],
@@ -7601,8 +6127,8 @@ fn try_load_vault_template(vault_canon: &Path, template_kind: &str, title: &str,
             }
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim().to_ascii_lowercase();
             let clean_stem = stem.trim_end_matches(" template").trim_end_matches("_template").trim();
-            if aliases.iter().any(|a| *a == stem || *a == clean_stem) {
-                if let Ok(raw) = fs::read_to_string(&p) {
+            if aliases.iter().any(|a| *a == stem || *a == clean_stem)
+                && let Ok(raw) = fs::read_to_string(&p) {
                     if raw.contains("<%") && raw.contains("%>") {
                         continue;
                     }
@@ -7613,7 +6139,6 @@ fn try_load_vault_template(vault_canon: &Path, template_kind: &str, title: &str,
                         .replace("{{Date}}", date_str);
                     return Some(expanded);
                 }
-            }
         }
     }
     None
@@ -7811,8 +6336,8 @@ pub fn cmd_create_with_candidate(
         }
     };
 
-    if let Some(cand_str) = candidate_json_opt.filter(|s| !s.trim().is_empty()) {
-        if let Ok(cand_val) = serde_json::from_str::<Value>(cand_str) {
+    if let Some(cand_str) = candidate_json_opt.filter(|s| !s.trim().is_empty())
+        && let Ok(cand_val) = serde_json::from_str::<Value>(cand_str) {
             if let Some(fm_obj) = cand_val.get("frontmatter").and_then(|v| v.as_object()) {
                 initial_content = apply_frontmatter_updates_to_content(&initial_content, fm_obj);
             }
@@ -7826,23 +6351,19 @@ pub fn cmd_create_with_candidate(
                     .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
                     .unwrap_or_default();
                 initial_content = inject_recipe_markdown_sections_if_missing(&initial_content, &ing_list, &ins_list);
-            } else if tpl_norm == "book" {
-                if let Some(syn) = cand_val["body_sections"]["synopsis"]
+            } else if tpl_norm == "book"
+                && let Some(syn) = cand_val["body_sections"]["synopsis"]
                     .as_str()
                     .or_else(|| cand_val["overview"].as_str())
                     .filter(|s| !s.trim().is_empty())
-                {
-                    if initial_content.contains("## Synopsis\n\n##") {
+                    && initial_content.contains("## Synopsis\n\n##") {
                         initial_content = initial_content.replacen(
                             "## Synopsis\n\n##",
                             &format!("## Synopsis\n{}\n\n##", syn.trim()),
                             1,
                         );
                     }
-                }
-            }
         }
-    }
 
     let (_, saved_rel) = atomic_write_inside_vault(&vault_canon, &rel_norm, &initial_content)?;
     cmd_read(vault_str, &saved_rel)
@@ -8025,13 +6546,12 @@ fn read_calendar_plugin_settings(vault_canon: &Path) -> (usize, bool, String) {
     let mut show_weekly = false;
     let mut week_start = "monday".to_string();
     let cfg_path = vault_canon.join(".obsidian/plugins/calendar/data.json");
-    if let Ok(raw) = fs::read_to_string(&cfg_path) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(wpd) = val.get("wordsPerDot").and_then(|v| v.as_u64()) {
-                if wpd > 0 {
+    if let Ok(raw) = fs::read_to_string(&cfg_path)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(wpd) = val.get("wordsPerDot").and_then(|v| v.as_u64())
+                && wpd > 0 {
                     words_per_dot = (wpd as usize).clamp(1, 10000);
                 }
-            }
             if let Some(sw) = val.get("showWeeklyNote").and_then(|v| v.as_bool()) {
                 show_weekly = sw;
             }
@@ -8042,7 +6562,6 @@ fn read_calendar_plugin_settings(vault_canon: &Path) -> (usize, bool, String) {
                 }
             }
         }
-    }
     (words_per_dot, show_weekly, week_start)
 }
 
@@ -8114,13 +6633,25 @@ fn collect_calendar_journal_tasks_recursive(
                 continue;
             }
             let Ok(content) = fs::read_to_string(&full_path) else { continue };
-            let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-            let (_, _, _, body_start) = parse_frontmatter(&lines);
+            let mut body_start = 0usize;
+            {
+                let mut line_iter = content.lines();
+                if let Some(first) = line_iter.next()
+                    && first.trim() == "---" {
+                        for (idx, line) in line_iter.enumerate() {
+                            let trimmed = line.trim();
+                            if trimmed == "---" || trimmed == "..." {
+                                body_start = idx + 2;
+                                break;
+                            }
+                        }
+                    }
+            }
             let mut open_tasks = 0usize;
             let mut done_tasks = 0usize;
             let mut word_count = 0usize;
             let mut in_fence = false;
-            for line in lines.iter().skip(body_start) {
+            for line in content.lines().skip(body_start) {
                 let t = line.trim();
                 if t.starts_with("```") {
                     in_fence = !in_fence;
@@ -8133,16 +6664,11 @@ fn collect_calendar_journal_tasks_recursive(
                     .split_whitespace()
                     .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
                     .count();
-                let lb = t.as_bytes();
-                if matches!(lb.first(), Some(b'-' | b'*' | b'+' | b'T' | b'D')) {
-                    if let Some((_, todo_st, _)) = parse_list_or_task_line(line) {
-                        if !todo_st.is_empty() {
-                            if todo_st == "DONE" {
-                                done_tasks += 1;
-                            } else {
-                                open_tasks += 1;
-                            }
-                        }
+                if let Some(todo_st) = markdown::parse_task_state_str(line) {
+                    if todo_st == "DONE" {
+                        done_tasks += 1;
+                    } else {
+                        open_tasks += 1;
                     }
                 }
             }
@@ -8151,23 +6677,28 @@ fn collect_calendar_journal_tasks_recursive(
     }
 }
 
-pub fn cmd_calendar(vault_str: &str, year: i32, month: u32) -> Result<Value, String> {
-    cmd_calendar_with_today(vault_str, year, month, None)
+pub type CalendarJournalMap = HashMap<String, (String, usize, usize, usize)>;
+pub type CalendarVaultData = (usize, bool, String, CalendarJournalMap);
+
+pub fn load_calendar_vault_data(vault_canon: &Path) -> CalendarVaultData {
+    let (words_per_dot, show_weekly, week_start) = read_calendar_plugin_settings(vault_canon);
+    let mut journal_by_date: HashMap<String, (String, usize, usize, usize)> = HashMap::new();
+    collect_calendar_journal_tasks_recursive(vault_canon, vault_canon, &mut journal_by_date);
+    (words_per_dot, show_weekly, week_start, journal_by_date)
 }
 
-pub fn cmd_calendar_with_today(
-    vault_str: &str,
+pub fn build_calendar_response(
     year: i32,
     month: u32,
     today_opt: Option<&str>,
+    words_per_dot: usize,
+    show_weekly: bool,
+    week_start: &str,
+    journal_by_date: &HashMap<String, (String, usize, usize, usize)>,
 ) -> Result<Value, String> {
     if !(1..=12).contains(&month) {
         return Err("Month must be between 1 and 12".to_string());
     }
-    let vault_canon = resolve_vault_root(vault_str)?;
-    let (words_per_dot, show_weekly, week_start) = read_calendar_plugin_settings(&vault_canon);
-    let mut journal_by_date: HashMap<String, (String, usize, usize, usize)> = HashMap::new();
-    collect_calendar_journal_tasks_recursive(&vault_canon, &vault_canon, &mut journal_by_date);
 
     let first_wd_mon = weekday_monday_zero(year, month, 1); // 0 = Mon .. 6 = Sun
     let first_wd = if week_start == "sunday" {
@@ -8256,6 +6787,32 @@ pub fn cmd_calendar_with_today(
         "weekStart": week_start,
         "cells": cells,
     }))
+}
+
+pub fn cmd_calendar(vault_str: &str, year: i32, month: u32) -> Result<Value, String> {
+    cmd_calendar_with_today(vault_str, year, month, None)
+}
+
+pub fn cmd_calendar_with_today(
+    vault_str: &str,
+    year: i32,
+    month: u32,
+    today_opt: Option<&str>,
+) -> Result<Value, String> {
+    if !(1..=12).contains(&month) {
+        return Err("Month must be between 1 and 12".to_string());
+    }
+    let vault_canon = resolve_vault_root(vault_str)?;
+    let (words_per_dot, show_weekly, week_start, journal_by_date) = load_calendar_vault_data(&vault_canon);
+    build_calendar_response(
+        year,
+        month,
+        today_opt,
+        words_per_dot,
+        show_weekly,
+        &week_start,
+        &journal_by_date,
+    )
 }
 
 pub fn toggle_line_todo_syntax(line: &str) -> String {
@@ -8359,13 +6916,20 @@ pub fn cmd_link_mention(
 
 pub fn cmd_search(vault_str: &str, query: &str) -> Result<Value, String> {
     let vault_canon = resolve_vault_root(vault_str)?;
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
+    if query.trim().is_empty() {
         return Ok(json!({ "ok": true, "results": [] }));
     }
     let mut flat_files = Vec::new();
     let mut notes = Vec::new();
     let _ = scan_directory_recursive(&vault_canon, &vault_canon, &mut flat_files, &mut notes);
+    cmd_search_with_notes(&notes, query)
+}
+
+pub(crate) fn cmd_search_with_notes(notes: &[ParsedNoteSummary], query: &str) -> Result<Value, String> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Ok(json!({ "ok": true, "results": [] }));
+    }
 
     let clean_q_tag = q.trim_start_matches('#');
     let score_note = |(orig_idx, note): (usize, &ParsedNoteSummary)| -> Option<(i64, usize, Value)> {
@@ -8421,8 +6985,8 @@ pub fn cmd_search(vault_str: &str, query: &str) -> Result<Value, String> {
     };
 
     let worker_count = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 8))
-        .unwrap_or(4);
+        .map(|n| (n.get() / 3).clamp(1, 4))
+        .unwrap_or(2);
     let mut results: Vec<(i64, usize, Value)> = if notes.len() < 32 || worker_count <= 1 {
         notes.iter().enumerate().filter_map(score_note).collect()
     } else {
@@ -8646,6 +7210,156 @@ pub fn cmd_delete_with_cache(
     }))
 }
 
+fn history_state_root_existing(vault_canon: &Path, norm_rel: &str) -> PathBuf {
+    let xdg_state = env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            PathBuf::from(home).join(".local").join("state")
+        });
+    let v_hash = &sha1_hex(vault_canon.to_string_lossy().as_bytes())[..12];
+    let n_hash = &sha1_hex(norm_rel.as_bytes())[..16];
+    xdg_state
+        .join("quickshell")
+        .join("user")
+        .join("nexus_history")
+        .join(v_hash)
+        .join(n_hash)
+}
+
+fn move_dir_contents(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Cannot create history parent: {}", e))?;
+    }
+    if !dst.exists()
+        && fs::rename(src, dst).is_ok() {
+            return Ok(());
+        }
+    fs::create_dir_all(dst).map_err(|e| format!("Cannot create history dir: {}", e))?;
+    if let Ok(entries) = fs::read_dir(src) {
+        for ent in entries.flatten() {
+            let from = ent.path();
+            let to = dst.join(ent.file_name());
+            if from.is_dir() {
+                move_dir_contents(&from, &to)?;
+            } else if !to.exists()
+                && fs::rename(&from, &to).is_err() {
+                    let _ = fs::copy(&from, &to);
+                    let _ = fs::remove_file(&from);
+                }
+        }
+    }
+    let _ = fs::remove_dir_all(src);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_wikilinks_for_note_rename(
+    content: &str,
+    old_no_ext: &str,
+    old_rel: &str,
+    old_stem: &str,
+    rewrite_bare_stem: bool,
+    new_no_ext: &str,
+    new_rel: &str,
+    new_stem: &str,
+) -> (String, usize) {
+    let mut out = String::with_capacity(content.len());
+    let mut count = 0usize;
+    let mut in_fence = false;
+    let mut fence_char = '\0';
+    let mut pos = 0usize;
+
+    while pos < content.len() {
+        let line_end = content[pos..]
+            .find('\n')
+            .map(|rel| pos + rel + 1)
+            .unwrap_or(content.len());
+        let line = &content[pos..line_end];
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fc = trimmed.chars().next().unwrap_or('`');
+            if !in_fence {
+                in_fence = true;
+                fence_char = fc;
+            } else if fc == fence_char {
+                in_fence = false;
+            }
+            out.push_str(line);
+            pos = line_end;
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            pos = line_end;
+            continue;
+        }
+        let mut cursor = 0usize;
+        while let Some(rel_open) = line[cursor..].find("[[") {
+            let open_idx = cursor + rel_open;
+            let search_from = open_idx + 2;
+            if let Some(rel_close) = line[search_from..].find("]]") {
+                let close_idx = search_from + rel_close;
+                let inner = &line[search_from..close_idx];
+                if !inner.contains('\n') {
+                    let (target_and_sub, alias_part) = match inner.find('|') {
+                        Some(p) => (&inner[..p], Some(&inner[p..])),
+                        None => (inner, None),
+                    };
+                    let (raw_target, sub_part) = match target_and_sub.find('#') {
+                        Some(p) => (&target_and_sub[..p], Some(&target_and_sub[p..])),
+                        None => (target_and_sub, None),
+                    };
+                    let trimmed_target = raw_target.trim();
+                    let norm_target = trimmed_target.trim_start_matches("./").replace('\\', "/");
+                    let had_md = norm_target.to_ascii_lowercase().ends_with(".md");
+                    let new_target_opt: Option<&str> = if norm_target.eq_ignore_ascii_case(old_rel) {
+                        Some(new_rel)
+                    } else if norm_target.eq_ignore_ascii_case(old_no_ext) {
+                        Some(if had_md { new_rel } else { new_no_ext })
+                    } else if rewrite_bare_stem
+                        && !norm_target.contains('/')
+                        && (norm_target.eq_ignore_ascii_case(old_stem)
+                            || norm_target.eq_ignore_ascii_case(&format!("{}.md", old_stem)))
+                    {
+                        if old_rel.contains('/') || new_rel.contains('/') {
+                            Some(if had_md { new_rel } else { new_no_ext })
+                        } else {
+                            Some(if had_md { new_rel } else { new_stem })
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(replacement_target) = new_target_opt {
+                        out.push_str(&line[cursor..search_from]);
+                        out.push_str(replacement_target);
+                        if let Some(sub) = sub_part {
+                            out.push_str(sub);
+                        }
+                        if let Some(alias) = alias_part {
+                            out.push_str(alias);
+                        }
+                        out.push_str("]]");
+                        count += 1;
+                        cursor = close_idx + 2;
+                        continue;
+                    }
+                }
+            }
+            out.push_str(&line[cursor..open_idx + 2]);
+            cursor = open_idx + 2;
+        }
+        out.push_str(&line[cursor..]);
+        pos = line_end;
+    }
+    (out, count)
+}
+
 pub fn cmd_rename(vault_str: &str, old_rel_str: &str, new_rel_str: &str) -> Result<Value, String> {
     let vault_canon = resolve_vault_root(vault_str)?;
     let (old_target_path, old_rel_norm) = resolve_inside_vault(&vault_canon, old_rel_str, true)?;
@@ -8661,10 +7375,79 @@ pub fn cmd_rename(vault_str: &str, old_rel_str: &str, new_rel_str: &str) -> Resu
     }
     fs::rename(&old_target_path, &new_target_path)
         .map_err(|e| format!("Cannot rename '{}' to '{}': {}", old_rel_norm, new_rel_norm, e))?;
+
+    // Migrate revision history (external state dir + vault-local `.nexus-history` if present)
+    if old_rel_norm != new_rel_norm {
+        let old_hist = history_state_root_existing(&vault_canon, &old_rel_norm);
+        let new_hist = history_state_root_existing(&vault_canon, &new_rel_norm);
+        if old_hist != new_hist && old_hist.exists() {
+            let _ = move_dir_contents(&old_hist, &new_hist);
+        }
+        let vault_old_hist = vault_canon.join(".nexus-history").join(&old_rel_norm);
+        let vault_new_hist = vault_canon.join(".nexus-history").join(&new_rel_norm);
+        if vault_old_hist.exists() {
+            let _ = move_dir_contents(&vault_old_hist, &vault_new_hist);
+        }
+    }
+
+    // Rewrite inbound [[wikilinks]] across markdown notes when renaming a note
+    let mut links_updated = 0usize;
+    let mut notes_updated = 0usize;
+    if old_rel_norm.to_ascii_lowercase().ends_with(".md")
+        && new_rel_norm.to_ascii_lowercase().ends_with(".md")
+    {
+        let old_no_ext = old_rel_norm[..old_rel_norm.len() - 3].to_string();
+        let new_no_ext = new_rel_norm[..new_rel_norm.len() - 3].to_string();
+        let old_stem = Path::new(&old_no_ext)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| old_no_ext.clone());
+        let new_stem = Path::new(&new_no_ext)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| new_no_ext.clone());
+        let mut md_files: Vec<(PathBuf, String)> = Vec::new();
+        collect_vault_markdown_files_for_tags(&vault_canon, &vault_canon, &mut md_files);
+        let stem_collision = md_files.iter().any(|(_, rel)| {
+            if *rel == new_rel_norm {
+                return false;
+            }
+            Path::new(rel)
+                .file_stem()
+                .map(|s| s.to_string_lossy().eq_ignore_ascii_case(&old_stem))
+                .unwrap_or(false)
+        });
+        let rewrite_bare = !stem_collision;
+        for (full, rel) in md_files {
+            let Ok(meta) = fs::metadata(&full) else { continue };
+            if meta.len() > 4 * 1024 * 1024 {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&full) else { continue };
+            let (rewritten, count) = rewrite_wikilinks_for_note_rename(
+                &raw,
+                &old_no_ext,
+                &old_rel_norm,
+                &old_stem,
+                rewrite_bare,
+                &new_no_ext,
+                &new_rel_norm,
+                &new_stem,
+            );
+            if count > 0 && rewritten != raw
+                && atomic_write_inside_vault(&vault_canon, &rel, &rewritten).is_ok() {
+                    links_updated += count;
+                    notes_updated += 1;
+                }
+        }
+    }
+
     Ok(json!({
         "ok": true,
         "oldPath": old_rel_norm,
         "newPath": new_rel_norm,
+        "wikilinksUpdated": links_updated,
+        "notesUpdated": notes_updated,
     }))
 }
 
@@ -8732,7 +7515,7 @@ fn format_yaml_scalar(v: &Value) -> String {
         }
         Value::Null => String::new(),
         Value::String(s) => {
-            let collapsed = s.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let collapsed = s.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let trimmed = collapsed.trim();
             let is_finite_num = trimmed.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false);
             if trimmed.is_empty() {
@@ -8779,7 +7562,7 @@ fn format_yaml_scalar(v: &Value) -> String {
                 .iter()
                 .map(|x| match x {
                     Value::String(s) => {
-                        let collapsed = s.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+                        let collapsed = s.replace("\r\n", " ").replace(['\n', '\r'], " ");
                         format!("\"{}\"", collapsed.replace('\\', "\\\\").replace('"', "\\\""))
                     }
                     other => other.to_string(),
@@ -8794,7 +7577,7 @@ fn format_yaml_scalar(v: &Value) -> String {
 fn format_yaml_list_item(item: &Value) -> String {
     match item {
         Value::String(s) => {
-            let collapsed = s.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let collapsed = s.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let t = collapsed.trim();
             if t.is_empty()
                 || t == "---"
@@ -8937,8 +7720,8 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
     let trailing_newline = body_raw.ends_with('\n');
     let lines: Vec<String> = body_raw.lines().map(|s| s.to_string()).collect();
 
-    if lines.first().map(|s| s.trim()) == Some("---") {
-        if let Some(end_idx) = lines.iter().skip(1).position(|s| {
+    if lines.first().map(|s| s.trim()) == Some("---")
+        && let Some(end_idx) = lines.iter().skip(1).position(|s| {
             let t = s.trim();
             t == "---" || t == "..."
         }) {
@@ -8950,8 +7733,8 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
             while i < fm_end {
                 let line = &lines[i];
                 let trimmed = line.trim();
-                if !trimmed.starts_with('-') && !line.starts_with(' ') && !line.starts_with('\t') {
-                    if let Some((k_raw, _)) = trimmed.split_once(':') {
+                if !trimmed.starts_with('-') && !line.starts_with(' ') && !line.starts_with('\t')
+                    && let Some((k_raw, _)) = trimmed.split_once(':') {
                         let k_clean = k_raw.trim();
                         if let Some((u_key, u_val)) = updates
                             .iter()
@@ -8974,7 +7757,6 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
                             continue;
                         }
                     }
-                }
                 new_fm.push(line.clone());
                 i += 1;
             }
@@ -8993,7 +7775,6 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
             }
             return out;
         }
-    }
 
     // No existing frontmatter: prepend a new YAML frontmatter block
     let mut new_lines: Vec<String> = Vec::new();
@@ -9043,12 +7824,16 @@ fn run_curl_json(url: &str) -> Option<Value> {
 }
 
 fn run_curl_json_with_headers(url: &str, headers: &[(&str, &str)]) -> Option<Value> {
+    let clean_url = url.trim();
+    if !(clean_url.starts_with("https://") || clean_url.starts_with("http://")) {
+        return None;
+    }
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "-L", "--max-time", "7"]);
+    cmd.args(["-sS", "-L", "--proto", "=https,http", "--max-time", "7", "--max-filesize", "16777216"]);
     for (k, v) in headers {
         cmd.arg("-H").arg(format!("{}: {}", k, v));
     }
-    cmd.arg(url);
+    cmd.arg("--").arg(clean_url);
     let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
@@ -9117,11 +7902,10 @@ fn read_mock_api_json(kind: &str, suffix: &str) -> Option<Value> {
     };
     for fname in candidates {
         let p = base.join(fname);
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+        if let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 return Some(val);
             }
-        }
     }
     None
 }
@@ -9272,11 +8056,10 @@ fn search_api_candidates_internal(
 
     let mock_opt = read_mock_api_json(kind, mock_suffix)
         .or_else(|| if mock_suffix != "search" { read_mock_api_json(kind, "search") } else { None });
-    if let Some(ref mv) = mock_opt {
-        if let Some(direct) = normalize_mock_or_candidate_list(mv, limit) {
+    if let Some(ref mv) = mock_opt
+        && let Some(direct) = normalize_mock_or_candidate_list(mv, limit) {
             return direct;
         }
-    }
     let offline_mock_mode = env::var("ALIS_NEXUS_MOCK_API_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -9311,8 +8094,8 @@ fn search_api_candidates_internal(
                     tmdb_key.trim(),
                     url_encode_simple(q)
                 );
-                if let Some(resp) = run_curl_json(&url) {
-                    if let Some(arr) = resp["results"].as_array() {
+                if let Some(resp) = run_curl_json(&url)
+                    && let Some(arr) = resp["results"].as_array() {
                         for item in arr.iter().take(limit) {
                             let title = item["title"].as_str().unwrap_or("").trim().to_string();
                             if title.is_empty() {
@@ -9364,7 +8147,6 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
             if out.is_empty() && !omdb_key.is_empty() && !offline_mock_mode {
                 let url = format!(
@@ -9372,8 +8154,8 @@ fn search_api_candidates_internal(
                     omdb_key.trim(),
                     url_encode_simple(q)
                 );
-                if let Some(resp) = run_curl_json(&url) {
-                    if let Some(arr) = resp["Search"].as_array() {
+                if let Some(resp) = run_curl_json(&url)
+                    && let Some(arr) = resp["Search"].as_array() {
                         for item in arr.iter().take(limit) {
                             let title = item["Title"].as_str().unwrap_or("").trim().to_string();
                             if title.is_empty() { continue; }
@@ -9401,7 +8183,6 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
             if out.is_empty() {
                 let itunes_resp = if let Some(ref mv) = mock_opt {
@@ -9416,8 +8197,8 @@ fn search_api_candidates_internal(
                 } else {
                     None
                 };
-                if let Some(resp) = itunes_resp {
-                    if let Some(arr) = resp["results"].as_array() {
+                if let Some(resp) = itunes_resp
+                    && let Some(arr) = resp["results"].as_array() {
                         for item in arr.iter().take(limit) {
                             let title = item["trackName"]
                                 .as_str()
@@ -9496,7 +8277,6 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
         }
         "tv" => {
@@ -9506,8 +8286,8 @@ fn search_api_candidates_internal(
                     tmdb_key.trim(),
                     url_encode_simple(q)
                 );
-                if let Some(resp) = run_curl_json(&url) {
-                    if let Some(arr) = resp["results"].as_array() {
+                if let Some(resp) = run_curl_json(&url)
+                    && let Some(arr) = resp["results"].as_array() {
                         for item in arr.iter().take(limit) {
                             let title = item["name"].as_str().unwrap_or("").trim().to_string();
                             if title.is_empty() { continue; }
@@ -9553,7 +8333,6 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
             if out.is_empty() {
                 let tvmaze_resp = if let Some(ref mv) = mock_opt {
@@ -9653,8 +8432,8 @@ fn search_api_candidates_internal(
             } else {
                 None
             };
-            if let Some(resp) = ol_resp {
-                if let Some(docs) = resp["docs"].as_array() {
+            if let Some(resp) = ol_resp
+                && let Some(docs) = resp["docs"].as_array() {
                     for doc in docs.iter().take(limit) {
                         let title = doc["title"].as_str().unwrap_or("").trim().to_string();
                         if title.is_empty() { continue; }
@@ -9728,7 +8507,6 @@ fn search_api_candidates_internal(
                         }));
                     }
                 }
-            }
             // Google Books fallback or enrichment when OpenLibrary has no overview/results
             let needs_gb = !offline_mock_mode
                 && (out.is_empty()
@@ -9748,8 +8526,8 @@ fn search_api_candidates_internal(
             } else {
                 None
             };
-            if let Some(resp) = gb_resp {
-                if let Some(items) = resp["items"].as_array() {
+            if let Some(resp) = gb_resp
+                && let Some(items) = resp["items"].as_array() {
                     if !out.is_empty() {
                         if let Some(vi) = items.first().and_then(|it| it.get("volumeInfo")) {
                             let desc = vi["description"].as_str().unwrap_or("").trim().to_string();
@@ -9772,13 +8550,11 @@ fn search_api_candidates_internal(
                                         fm.insert("Cover".into(), json!(thumb));
                                     }
                                 }
-                                if pages > 0 {
-                                    if let Some(fm) = first_mut["frontmatter"].as_object_mut() {
-                                        if !fm.contains_key("TotalPages") {
+                                if pages > 0
+                                    && let Some(fm) = first_mut["frontmatter"].as_object_mut()
+                                        && !fm.contains_key("TotalPages") {
                                             fm.insert("TotalPages".into(), json!(pages));
                                         }
-                                    }
-                                }
                             }
                         }
                     } else {
@@ -9841,7 +8617,6 @@ fn search_api_candidates_internal(
                         }
                     }
                 }
-            }
         }
         "game" => {
             if !rawg_key.is_empty() && !offline_mock_mode {
@@ -9851,8 +8626,8 @@ fn search_api_candidates_internal(
                     limit,
                     url_encode_simple(q)
                 );
-                if let Some(resp) = run_curl_json(&url) {
-                    if let Some(arr) = resp["results"].as_array() {
+                if let Some(resp) = run_curl_json(&url)
+                    && let Some(arr) = resp["results"].as_array() {
                         for item in arr.iter().take(limit) {
                             let title = item["name"].as_str().unwrap_or("").trim().to_string();
                             if title.is_empty() { continue; }
@@ -9890,11 +8665,10 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
             if out.is_empty() {
-                let steam_resp = if let Some(ref mv) = mock_opt.as_ref().filter(|v| v.get("items").is_some()) {
-                    Some((*mv).clone())
+                let steam_resp = if let Some(mv) = mock_opt.as_ref().filter(|v| v.get("items").is_some()) {
+                    Some(mv.clone())
                 } else if let Some(search_mv) = read_mock_api_json("game", "search").filter(|v| v.get("items").is_some()) {
                     Some(search_mv)
                 } else if !offline_mock_mode {
@@ -9906,8 +8680,8 @@ fn search_api_candidates_internal(
                 } else {
                     None
                 };
-                if let Some(resp) = steam_resp {
-                    if let Some(items) = resp["items"].as_array() {
+                if let Some(resp) = steam_resp
+                    && let Some(items) = resp["items"].as_array() {
                         for (idx, item) in items.iter().take(limit).enumerate() {
                             let title = item["name"].as_str().unwrap_or("").trim().to_string();
                             if title.is_empty() { continue; }
@@ -9949,8 +8723,8 @@ fn search_api_candidates_internal(
                             let mut overview = item["short_description"].as_str().unwrap_or("").trim().to_string();
                             let mut genres: Vec<String> = Vec::new();
 
-                            if idx == 0 && !app_id.is_empty() {
-                                if let Some(details) = enrich_steam_appdetails(&app_id) {
+                            if idx == 0 && !app_id.is_empty()
+                                && let Some(details) = enrich_steam_appdetails(&app_id) {
                                     if dev.is_empty() {
                                         dev = details["developers"]
                                             .as_array()
@@ -9975,13 +8749,11 @@ fn search_api_candidates_internal(
                                     if mc == 0 {
                                         mc = details["metacritic"]["score"].as_i64().unwrap_or(0);
                                     }
-                                    if year.is_empty() {
-                                        if let Some(rd) = details["release_date"]["date"].as_str() {
-                                            if let Some(y4) = rd.split(|c: char| !c.is_ascii_digit()).find(|seg| seg.len() == 4) {
+                                    if year.is_empty()
+                                        && let Some(rd) = details["release_date"]["date"].as_str()
+                                            && let Some(y4) = rd.split(|c: char| !c.is_ascii_digit()).find(|seg| seg.len() == 4) {
                                                 year = y4.to_string();
                                             }
-                                        }
-                                    }
                                     if let Some(ga) = details["genres"].as_array() {
                                         genres = ga
                                             .iter()
@@ -9989,7 +8761,6 @@ fn search_api_candidates_internal(
                                             .collect();
                                     }
                                 }
-                            }
 
                             let mut fm = serde_json::Map::new();
                             fm.insert("title".into(), json!(title));
@@ -10025,7 +8796,6 @@ fn search_api_candidates_internal(
                             }));
                         }
                     }
-                }
             }
         }
         "recipe" => {
@@ -10040,8 +8810,8 @@ fn search_api_candidates_internal(
             } else {
                 None
             };
-            if let Some(resp) = meal_resp {
-                if let Some(meals) = resp["meals"].as_array() {
+            if let Some(resp) = meal_resp
+                && let Some(meals) = resp["meals"].as_array() {
                     for meal in meals.iter().take(limit) {
                         let title = meal["strMeal"].as_str().unwrap_or("").trim().to_string();
                         if title.is_empty() { continue; }
@@ -10094,7 +8864,6 @@ fn search_api_candidates_internal(
                         }));
                     }
                 }
-            }
         }
         "place" => {
             let nom_resp = if let Some(ref mv) = mock_opt {
@@ -10362,11 +9131,10 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .is_some();
-            if let Some(mock_w) = read_mock_api_json("weather", "sync") {
-                if let Some(ws) = mock_w["weather"].as_str().filter(|s| !s.is_empty()) {
+            if let Some(mock_w) = read_mock_api_json("weather", "sync")
+                && let Some(ws) = mock_w["weather"].as_str().filter(|s| !s.is_empty()) {
                     weather_summary = ws.to_string();
                 }
-            }
             if weather_summary.is_empty() && !offline_mock_mode && !owm_key.is_empty() {
                 let url = if let Some((la, lo)) = coords.split_once(',') {
                     format!(
@@ -10382,8 +9150,8 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                         owm_key.trim()
                     )
                 };
-                if let Some(resp) = run_curl_json(&url) {
-                    if let Some(temp) = resp["main"]["temp"].as_f64() {
+                if let Some(resp) = run_curl_json(&url)
+                    && let Some(temp) = resp["main"]["temp"].as_f64() {
                         let desc = resp["weather"]
                             .as_array()
                             .and_then(|a| a.first())
@@ -10392,12 +9160,11 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                         let hum = resp["main"]["humidity"].as_i64().unwrap_or(0);
                         weather_summary = format!("{:.0}°C · {} ({}% RH)", temp, desc, hum);
                     }
-                }
             }
             if weather_summary.is_empty() && !offline_mock_mode {
                 let wttr_url = format!("https://wttr.in/{}?format=j1", url_encode_simple(&city));
-                if let Some(resp) = run_curl_json(&wttr_url) {
-                    if let Some(cur) = resp["current_condition"].as_array().and_then(|a| a.first()) {
+                if let Some(resp) = run_curl_json(&wttr_url)
+                    && let Some(cur) = resp["current_condition"].as_array().and_then(|a| a.first()) {
                         let temp = cur["temp_C"].as_str().unwrap_or("28");
                         let desc = cur["weatherDesc"]
                             .as_array()
@@ -10406,7 +9173,6 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                             .unwrap_or("Partly cloudy");
                         weather_summary = format!("{}°C · {}", temp, desc);
                     }
-                }
             }
             if !weather_summary.is_empty() {
                 updates.insert("weather".to_string(), Value::String(weather_summary));
@@ -10436,18 +9202,16 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                 .or_else(|| frontmatter.get("steam_id"))
                 .cloned()
                 .unwrap_or_default();
-            if app_id.trim().is_empty() {
-                if let Some(cand) = search_api_candidates_internal("game", &title, 1, &settings_props, "sync").first() {
+            if app_id.trim().is_empty()
+                && let Some(cand) = search_api_candidates_internal("game", &title, 1, &settings_props, "sync").first() {
                     merge_candidate_into_updates(cand, &mut updates);
-                    if let Some(found_id) = cand["id"].as_str().filter(|s| !s.is_empty()) {
-                        if cand["source"].as_str() == Some("Steam") {
+                    if let Some(found_id) = cand["id"].as_str().filter(|s| !s.is_empty())
+                        && cand["source"].as_str() == Some("Steam") {
                             app_id = found_id.to_string();
                         }
-                    }
                 }
-            }
-            if !app_id.trim().is_empty() {
-                if let Some(data) = enrich_steam_appdetails(&app_id) {
+            if !app_id.trim().is_empty()
+                && let Some(data) = enrich_steam_appdetails(&app_id) {
                     let cover = format!(
                         "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg",
                         app_id.trim()
@@ -10477,13 +9241,11 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                     if let Some(mc) = data["metacritic"]["score"].as_i64() {
                         updates.insert("metacritic".to_string(), Value::Number(mc.into()));
                     }
-                    if let Some(rd) = data["release_date"]["date"].as_str() {
-                        if let Some(y4) = rd.split(|c: char| !c.is_ascii_digit()).find(|seg| seg.len() == 4) {
+                    if let Some(rd) = data["release_date"]["date"].as_str()
+                        && let Some(y4) = rd.split(|c: char| !c.is_ascii_digit()).find(|seg| seg.len() == 4) {
                             updates.insert("release_year".to_string(), Value::String(y4.to_string()));
                         }
-                    }
                 }
-            }
         }
         "recipe" | "recipes" => {
             let meal_id = frontmatter.get("meal_id").cloned().unwrap_or_default();
@@ -10497,8 +9259,8 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                     "https://www.themealdb.com/api/json/v1/1/lookup.php?i={}",
                     url_encode_simple(meal_id.trim())
                 );
-                if let Some(resp) = run_curl_json(&lookup_url) {
-                    if let Some(meal) = resp["meals"].as_array().and_then(|a| a.first()) {
+                if let Some(resp) = run_curl_json(&lookup_url)
+                    && let Some(meal) = resp["meals"].as_array().and_then(|a| a.first()) {
                         let (ings, ins) = extract_meal_ingredients_and_steps(meal);
                         let mut fm = serde_json::Map::new();
                         if let Some(c) = meal["strMealThumb"].as_str().filter(|s| !s.is_empty()) {
@@ -10521,7 +9283,6 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                             }
                         }));
                     }
-                }
             }
             if matched_cand.is_none() {
                 matched_cand = search_api_candidates_internal("recipe", &title, 1, &settings_props, "sync")
@@ -10645,7 +9406,7 @@ pub fn cmd_finance_add(
     cmd_read(vault_str, &saved_rel)
 }
 
-fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+pub(crate) fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     for i in 0..args.len() {
         if args[i] == flag && i + 1 < args.len() {
             return Some(args[i + 1].as_str());
@@ -10658,7 +9419,7 @@ fn run_cli_args(args: &[String], stdin_override: Option<&str>) -> Result<Value, 
     run_cli_args_inner(args, stdin_override, true)
 }
 
-fn run_cli_args_inner(
+pub(crate) fn run_cli_args_inner(
     args: &[String],
     stdin_override: Option<&str>,
     allow_process_stdin: bool,
@@ -10685,11 +9446,13 @@ fn run_cli_args_inner(
     let vault = parse_flag(args, "--vault").ok_or_else(|| "Missing --vault <path>".to_string())?;
 
     match cmd {
-        "scan" => cmd_scan_for_date_with_cache_opts(
+        "scan" => cmd_scan_with_options(
             vault,
             parse_flag(args, "--date"),
             parse_flag(args, "--cache-file"),
             args.iter().any(|arg| arg == "--skip-if-unchanged"),
+            args.iter().any(|arg| arg == "--summary-only"),
+            args.iter().any(|arg| arg == "--write-cache-only"),
         ),
         "journal-weather" => {
             let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
@@ -10718,25 +9481,25 @@ fn run_cli_args_inner(
             cmd_write(vault, path, &content)
         }
         "create" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let title = parse_flag(&args, "--title");
-            let template = parse_flag(&args, "--template")
-                .or_else(|| parse_flag(&args, "--kind"))
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let title = parse_flag(args, "--title");
+            let template = parse_flag(args, "--template")
+                .or_else(|| parse_flag(args, "--kind"))
                 .unwrap_or("standard");
-            let candidate_json = parse_flag(&args, "--candidate-json");
+            let candidate_json = parse_flag(args, "--candidate-json");
             cmd_create_with_candidate(vault, path, title, template, candidate_json)
         }
         "create-folder" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
             cmd_create_folder(vault, path)
         }
         "daily" => {
-            let date = parse_flag(&args, "--date");
-            let folder = parse_flag(&args, "--folder");
-            let format = parse_flag(&args, "--format");
-            let mood = parse_flag(&args, "--mood");
-            let energy = parse_flag(&args, "--energy");
-            let weight = parse_flag(&args, "--weight");
+            let date = parse_flag(args, "--date");
+            let folder = parse_flag(args, "--folder");
+            let format = parse_flag(args, "--format");
+            let mood = parse_flag(args, "--mood");
+            let energy = parse_flag(args, "--energy");
+            let weight = parse_flag(args, "--weight");
             cmd_daily_with_check_in(vault, date, folder, format, mood, energy, weight)
         }
         "calendar" => {
@@ -10745,36 +9508,36 @@ fn run_cli_args_inner(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let (cur_y, cur_m, _) = civil_from_days((now_secs / 86400) as i64);
-            let year = parse_flag(&args, "--year")
+            let year = parse_flag(args, "--year")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(cur_y);
-            let month = parse_flag(&args, "--month")
+            let month = parse_flag(args, "--month")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(cur_m);
-            let today_opt = parse_flag(&args, "--today").or_else(|| parse_flag(&args, "--date"));
+            let today_opt = parse_flag(args, "--today").or_else(|| parse_flag(args, "--date"));
             cmd_calendar_with_today(vault, year, month, today_opt)
         }
         "toggle-todo" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let line = parse_flag(&args, "--line")
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let line = parse_flag(args, "--line")
                 .and_then(|s| s.parse::<usize>().ok())
                 .ok_or_else(|| "Missing or invalid --line <1-indexed>".to_string())?;
             cmd_toggle_todo(vault, path, line)
         }
         "update-block" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let start = parse_flag(&args, "--start")
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let start = parse_flag(args, "--start")
                 .and_then(|s| s.parse::<usize>().ok())
                 .ok_or_else(|| "Missing or invalid --start <1-indexed>".to_string())?;
-            let end = parse_flag(&args, "--end")
+            let end = parse_flag(args, "--end")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(start);
-            let content = parse_flag(&args, "--content").unwrap_or("");
+            let content = parse_flag(args, "--content").unwrap_or("");
             cmd_update_block(vault, path, start, end, content)
         }
         "journal-save-log" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let content = parse_flag(&args, "--content").unwrap_or("");
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let content = parse_flag(args, "--content").unwrap_or("");
             let doc = cmd_read(vault, path)?;
             let start = doc["journalView"]["dailyLogLineStart"]
                 .as_u64()
@@ -10785,48 +9548,47 @@ fn run_cli_args_inner(
             cmd_update_block(vault, path, start, end.max(start), content)
         }
         "link-mention" => {
-            let source = parse_flag(&args, "--source").ok_or_else(|| "Missing --source <rel_path>".to_string())?;
-            let line = parse_flag(&args, "--line")
+            let source = parse_flag(args, "--source").ok_or_else(|| "Missing --source <rel_path>".to_string())?;
+            let line = parse_flag(args, "--line")
                 .and_then(|s| s.parse::<usize>().ok())
                 .ok_or_else(|| "Missing or invalid --line <1-indexed>".to_string())?;
-            let target = parse_flag(&args, "--target").ok_or_else(|| "Missing --target <title>".to_string())?;
+            let target = parse_flag(args, "--target").ok_or_else(|| "Missing --target <title>".to_string())?;
             cmd_link_mention(vault, source, line, target)
         }
         "search" => {
-            let query = parse_flag(&args, "--query").unwrap_or("");
+            let query = parse_flag(args, "--query").unwrap_or("");
             cmd_search(vault, query)
         }
         "delete" | "trash" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            cmd_delete_with_cache(vault, path, parse_flag(&args, "--cache-file"))
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            cmd_delete_with_cache(vault, path, parse_flag(args, "--cache-file"))
         }
         "rename" => {
-            let old_path = parse_flag(&args, "--from")
-                .or_else(|| parse_flag(&args, "--old"))
-                .or_else(|| parse_flag(&args, "--path"))
+            let old_path = parse_flag(args, "--from")
+                .or_else(|| parse_flag(args, "--old"))
+                .or_else(|| parse_flag(args, "--path"))
                 .ok_or_else(|| "Missing --from <old_path>".to_string())?;
-            let new_path = parse_flag(&args, "--to")
-                .or_else(|| parse_flag(&args, "--new"))
+            let new_path = parse_flag(args, "--to")
+                .or_else(|| parse_flag(args, "--new"))
                 .ok_or_else(|| "Missing --to <new_path>".to_string())?;
             cmd_rename(vault, old_path, new_path)
         }
         "duplicate" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
             cmd_duplicate(vault, path)
         }
         "hotkeys" => cmd_hotkeys(vault),
         "set-frontmatter" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            if let Some(updates) = parse_flag(&args, "--updates").or_else(|| parse_flag(&args, "--json")) {
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            if let Some(updates) = parse_flag(args, "--updates").or_else(|| parse_flag(args, "--json")) {
                 cmd_set_frontmatter(vault, path, updates)
             } else {
                 let mut map = serde_json::Map::new();
                 for i in 0..args.len() {
-                    if args[i] == "--set" && i + 1 < args.len() {
-                        if let Some((k, v)) = args[i + 1].split_once('=') {
+                    if args[i] == "--set" && i + 1 < args.len()
+                        && let Some((k, v)) = args[i + 1].split_once('=') {
                             map.insert(k.trim().to_string(), Value::String(v.to_string()));
                         }
-                    }
                 }
                 if map.is_empty() {
                     return Err("Missing --updates <json> or --set <k=v>".to_string());
@@ -10836,79 +9598,79 @@ fn run_cli_args_inner(
             }
         }
         "search-api" => {
-            let kind = parse_flag(&args, "--kind")
-                .or_else(|| parse_flag(&args, "--type"))
+            let kind = parse_flag(args, "--kind")
+                .or_else(|| parse_flag(args, "--type"))
                 .unwrap_or("movie");
-            let query = parse_flag(&args, "--query")
-                .or_else(|| parse_flag(&args, "--q"))
+            let query = parse_flag(args, "--query")
+                .or_else(|| parse_flag(args, "--q"))
                 .unwrap_or("");
-            let limit = parse_flag(&args, "--limit")
+            let limit = parse_flag(args, "--limit")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
             cmd_search_api(vault, kind, query, limit)
         }
         "sync-api" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let kind = parse_flag(&args, "--kind")
-                .or_else(|| parse_flag(&args, "--api"))
-                .or_else(|| parse_flag(&args, "--source"))
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let kind = parse_flag(args, "--kind")
+                .or_else(|| parse_flag(args, "--api"))
+                .or_else(|| parse_flag(args, "--source"))
                 .unwrap_or("quote");
             cmd_sync_api(vault, path, kind)
         }
         "finance-add" => {
-            let record_type = parse_flag(&args, "--record-type").unwrap_or("transaction");
-            let title = parse_flag(&args, "--title")
-                .or_else(|| parse_flag(&args, "--description"))
+            let record_type = parse_flag(args, "--record-type").unwrap_or("transaction");
+            let title = parse_flag(args, "--title")
+                .or_else(|| parse_flag(args, "--description"))
                 .unwrap_or("Expense");
-            let amount = parse_flag(&args, "--amount")
+            let amount = parse_flag(args, "--amount")
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(0.0);
-            let tx_type = parse_flag(&args, "--tx-type")
-                .or_else(|| parse_flag(&args, "--kind"))
+            let tx_type = parse_flag(args, "--tx-type")
+                .or_else(|| parse_flag(args, "--kind"))
                 .unwrap_or("expense");
-            let category = parse_flag(&args, "--category").unwrap_or("General");
-            let account = parse_flag(&args, "--account").unwrap_or("Cash");
+            let category = parse_flag(args, "--category").unwrap_or("General");
+            let account = parse_flag(args, "--account").unwrap_or("Cash");
             cmd_finance_add(vault, record_type, title, amount, tx_type, category, account)
         }
         "tag-rename" | "tag-merge" => {
-            let from_tag = parse_flag(&args, "--from")
-                .or_else(|| parse_flag(&args, "--old"))
+            let from_tag = parse_flag(args, "--from")
+                .or_else(|| parse_flag(args, "--old"))
                 .ok_or_else(|| "Missing --from <tag>".to_string())?;
-            let to_tag = parse_flag(&args, "--to")
-                .or_else(|| parse_flag(&args, "--new"))
+            let to_tag = parse_flag(args, "--to")
+                .or_else(|| parse_flag(args, "--new"))
                 .ok_or_else(|| "Missing --to <tag>".to_string())?;
-            let include_subtags = parse_flag(&args, "--include-subtags")
+            let include_subtags = parse_flag(args, "--include-subtags")
                 .map(|s| !s.eq_ignore_ascii_case("false") && s != "0")
                 .unwrap_or(true);
             cmd_tag_rename(vault, from_tag, to_tag, include_subtags)
         }
         "tag-remove" => {
-            let tag = parse_flag(&args, "--tag")
+            let tag = parse_flag(args, "--tag")
                 .ok_or_else(|| "Missing --tag <tag>".to_string())?;
-            let path_opt = parse_flag(&args, "--path");
-            let include_subtags = parse_flag(&args, "--include-subtags")
+            let path_opt = parse_flag(args, "--path");
+            let include_subtags = parse_flag(args, "--include-subtags")
                 .map(|s| !s.eq_ignore_ascii_case("false") && s != "0")
                 .unwrap_or(false);
             cmd_tag_remove(vault, tag, path_opt, include_subtags)
         }
         "tag-page" => {
-            let tag = parse_flag(&args, "--tag")
+            let tag = parse_flag(args, "--tag")
                 .ok_or_else(|| "Missing --tag <tag>".to_string())?;
-            let folder_opt = parse_flag(&args, "--folder");
+            let folder_opt = parse_flag(args, "--folder");
             cmd_tag_page(vault, tag, folder_opt)
         }
         "preview" => {
-            let target = parse_flag(&args, "--target")
-                .or_else(|| parse_flag(&args, "--path"))
+            let target = parse_flag(args, "--target")
+                .or_else(|| parse_flag(args, "--path"))
                 .ok_or_else(|| "Missing --target <wikilink_or_rel_path>".to_string())?;
             cmd_preview(vault, target)
         }
         "query" => {
-            let folder_opt = parse_flag(&args, "--folder");
-            let tag_opt = parse_flag(&args, "--tag");
-            let sort_opt = parse_flag(&args, "--sort");
-            let group_opt = parse_flag(&args, "--group-by");
-            let limit = parse_flag(&args, "--limit")
+            let folder_opt = parse_flag(args, "--folder");
+            let tag_opt = parse_flag(args, "--tag");
+            let sort_opt = parse_flag(args, "--sort");
+            let group_opt = parse_flag(args, "--group-by");
+            let limit = parse_flag(args, "--limit")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(500);
             let mut where_filters: Vec<String> = Vec::new();
@@ -10920,22 +9682,22 @@ fn run_cli_args_inner(
             cmd_query(vault, folder_opt, tag_opt, &where_filters, sort_opt, group_opt, limit)
         }
         "history-snapshot" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let label = parse_flag(&args, "--label").unwrap_or("Manual snapshot");
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let label = parse_flag(args, "--label").unwrap_or("Manual snapshot");
             cmd_history_snapshot(vault, path, label)
         }
         "history-list" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
             cmd_history_list(vault, path)
         }
         "history-diff" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let rev = parse_flag(&args, "--rev").ok_or_else(|| "Missing --rev <rev_id>".to_string())?;
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let rev = parse_flag(args, "--rev").ok_or_else(|| "Missing --rev <rev_id>".to_string())?;
             cmd_history_diff(vault, path, rev)
         }
         "history-restore" => {
-            let path = parse_flag(&args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
-            let rev = parse_flag(&args, "--rev").ok_or_else(|| "Missing --rev <rev_id>".to_string())?;
+            let path = parse_flag(args, "--path").ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let rev = parse_flag(args, "--rev").ok_or_else(|| "Missing --rev <rev_id>".to_string())?;
             cmd_history_restore(vault, path, rev)
         }
         other => Err(format!("Unknown command '{}'", other)),
@@ -11174,8 +9936,8 @@ fn history_read_revision(vault_canon: &Path, norm_rel: &str, rev_id: &str) -> Re
     if rev_id.starts_with("snap:") {
         let hist_dir = history_state_root(vault_canon, norm_rel)?;
         for item in history_load_index(&hist_dir) {
-            if item.get("revId").and_then(|v| v.as_str()) == Some(rev_id) {
-                if let Some(fname) = item.get("file").and_then(|v| v.as_str()) {
+            if item.get("revId").and_then(|v| v.as_str()) == Some(rev_id)
+                && let Some(fname) = item.get("file").and_then(|v| v.as_str()) {
                     let safe_name = Path::new(fname)
                         .file_name()
                         .ok_or_else(|| format!("Invalid snapshot file: {}", fname))?;
@@ -11185,7 +9947,6 @@ fn history_read_revision(vault_canon: &Path, norm_rel: &str, rev_id: &str) -> Re
                             .map_err(|e| format!("Failed reading snapshot: {}", e));
                     }
                 }
-            }
         }
         return Err(format!("Snapshot not found: {}", rev_id));
     }
@@ -11345,8 +10106,8 @@ pub fn cmd_history_snapshot(vault_str: &str, rel_str: &str, label: &str) -> Resu
     let digest = sha1_hex(content.as_bytes())[..12].to_string();
     let hist_dir = history_state_root(&vault_canon, &norm_rel)?;
     let mut snaps = history_load_index(&hist_dir);
-    if let Some(first) = snaps.first() {
-        if first.get("sha1").and_then(|v| v.as_str()) == Some(digest.as_str()) {
+    if let Some(first) = snaps.first()
+        && first.get("sha1").and_then(|v| v.as_str()) == Some(digest.as_str()) {
             return Ok(json!({
                 "ok": true,
                 "created": false,
@@ -11354,7 +10115,6 @@ pub fn cmd_history_snapshot(vault_str: &str, rel_str: &str, label: &str) -> Resu
                 "relPath": norm_rel,
             }));
         }
-    }
     let (compact, iso, display) = history_now_parts();
     let rev_id = format!("snap:{}_{}", compact, &digest[..6]);
     let fname = format!("{}.txt", rev_id.replace(':', "_"));
@@ -11375,13 +10135,11 @@ pub fn cmd_history_snapshot(vault_str: &str, rel_str: &str, label: &str) -> Resu
         }),
     );
     while snaps.len() > HISTORY_MAX_SNAPSHOTS {
-        if let Some(dropped) = snaps.pop() {
-            if let Some(old_name) = dropped.get("file").and_then(|v| v.as_str()) {
-                if let Some(safe) = Path::new(old_name).file_name() {
+        if let Some(dropped) = snaps.pop()
+            && let Some(old_name) = dropped.get("file").and_then(|v| v.as_str())
+                && let Some(safe) = Path::new(old_name).file_name() {
                     let _ = fs::remove_file(hist_dir.join(safe));
                 }
-            }
-        }
     }
     history_save_index(&hist_dir, &snaps)?;
     Ok(json!({
@@ -11447,19 +10205,7 @@ pub fn cmd_history_restore(vault_str: &str, rel_str: &str, rev_id: &str) -> Resu
             &format!("Pre-restore backup before {}", short_rev),
         );
     }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Cannot create parent dir: {}", e))?;
-    }
-    let fname = target
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "note".to_string());
-    let tmp = target.with_file_name(format!(".{}.{}.tmp", fname, std::process::id()));
-    fs::write(&tmp, &rev_text).map_err(|e| format!("Failed writing restore temp: {}", e))?;
-    fs::rename(&tmp, &target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed committing restore: {}", e)
-    })?;
+    atomic_write_inside_vault(&vault_canon, &norm_rel, &rev_text)?;
     Ok(json!({
         "ok": true,
         "relPath": norm_rel,
@@ -11469,6 +10215,20 @@ pub fn cmd_history_restore(vault_str: &str, rel_str: &str, rev_id: &str) -> Resu
 }
 
 pub fn cmd_preview(vault_str: &str, target_raw: &str) -> Result<Value, String> {
+    cmd_preview_with_notes(vault_str, target_raw, None)
+}
+
+pub(crate) type PreviewNotesCache<'a> = (
+    &'a [ParsedNoteSummary],
+    &'a [FlatFileEntry],
+    &'a HashMap<String, usize>,
+);
+
+pub(crate) fn cmd_preview_with_notes(
+    vault_str: &str,
+    target_raw: &str,
+    cached: Option<PreviewNotesCache<'_>>,
+) -> Result<Value, String> {
     let vault_canon = resolve_vault_root(vault_str)?;
     let cleaned = target_raw.trim().trim_start_matches('[').trim_end_matches(']');
     let (target_part, subpath) = match cleaned.split_once('#') {
@@ -11491,26 +10251,33 @@ pub fn cmd_preview(vault_str: &str, target_raw: &str) -> Result<Value, String> {
     let (target_path, rel_norm) = if let Some(pair) = resolved_path {
         pair
     } else {
-        let mut flat_files = Vec::new();
-        let mut notes = Vec::new();
-        let mut stats = (0usize, 0usize);
-        let _ = scan_directory_recursive_with_cache(
-            &vault_canon,
-            &vault_canon,
-            &mut flat_files,
-            &mut notes,
-            None,
-            None,
-            &mut stats,
-            false,
-        );
+        let mut owned_flat = Vec::new();
+        let mut owned_notes = Vec::new();
+        let owned_lookup: HashMap<String, usize>;
+        let (notes_ref, flat_ref, lookup_ref) = if let Some((cn, cf, cl)) = cached {
+            (cn, cf, cl)
+        } else {
+            let mut stats = (0usize, 0usize);
+            let _ = scan_directory_recursive_with_cache(
+                &vault_canon,
+                &vault_canon,
+                &mut owned_flat,
+                &mut owned_notes,
+                None,
+                None,
+                &mut stats,
+                false,
+                None,
+            );
+            owned_lookup = build_note_lookup(&owned_notes);
+            (owned_notes.as_slice(), owned_flat.as_slice(), &owned_lookup)
+        };
         let key = target_part.trim_end_matches(".md").to_ascii_lowercase();
         let mut found_rel = String::new();
-        let lookup = build_note_lookup(&notes);
-        if let Some(&idx) = lookup.get(&key) {
-            found_rel = notes[idx].rel_path.clone();
+        if let Some(&idx) = lookup_ref.get(&key) {
+            found_rel = notes_ref[idx].rel_path.clone();
         } else {
-            for f in &flat_files {
+            for f in flat_ref {
                 let f_stem = f.stem.to_ascii_lowercase();
                 let f_rel = f.rel_path.trim_end_matches(".md").to_ascii_lowercase();
                 if f_stem == key || f_rel == key || f.name.eq_ignore_ascii_case(target_part) {
@@ -11687,8 +10454,20 @@ pub fn cmd_query(
         None,
         &mut stats,
         false,
+        None,
     );
+    cmd_query_with_notes(&notes, folder_opt, tag_opt, where_filters, sort_opt, group_by_opt, limit)
+}
 
+pub(crate) fn cmd_query_with_notes(
+    notes: &[ParsedNoteSummary],
+    folder_opt: Option<&str>,
+    tag_opt: Option<&str>,
+    where_filters: &[String],
+    sort_opt: Option<&str>,
+    group_by_opt: Option<&str>,
+    limit: usize,
+) -> Result<Value, String> {
     let folder_filter = folder_opt.unwrap_or("").trim().trim_matches('/').to_ascii_lowercase();
     let tag_filter = tag_opt.unwrap_or("").trim().trim_start_matches('#').to_ascii_lowercase();
     let parsed_wheres: Vec<(String, String, String)> = where_filters
@@ -11698,7 +10477,7 @@ pub fn cmd_query(
 
     let mut schema_set: BTreeSet<String> = BTreeSet::new();
     let mut matched: Vec<&ParsedNoteSummary> = Vec::new();
-    for n in &notes {
+    for n in notes {
         if is_template_note_summary(n) {
             continue;
         }
@@ -11791,12 +10570,11 @@ pub fn cmd_query(
             let vb = get_val(b);
             let sort_key = |raw: &str| -> (u8, f64, String) {
                 let t = raw.trim();
-                if let Ok(n) = t.parse::<f64>() {
-                    if n.is_finite() {
+                if let Ok(n) = t.parse::<f64>()
+                    && n.is_finite() {
                         let norm = if n == 0.0 { 0.0 } else { n };
                         return (0, norm, t.to_ascii_lowercase());
                     }
-                }
                 (1, 0.0, t.to_ascii_lowercase())
             };
             let ka = sort_key(&va);
@@ -11829,15 +10607,14 @@ pub fn cmd_query(
             *group_counts.entry(g_val).or_insert(0) += 1;
         }
         for (k, v) in &n.frontmatter {
-            if let Ok(num) = v.trim().parse::<f64>() {
-                if num.is_finite() {
+            if let Ok(num) = v.trim().parse::<f64>()
+                && num.is_finite() {
                     let entry = numeric_agg.entry(k.clone()).or_insert((0, 0.0, num, num));
                     entry.0 += 1;
                     entry.1 += num;
                     if num < entry.2 { entry.2 = num; }
                     if num > entry.3 { entry.3 = num; }
                 }
-            }
         }
         rows.push(json!({
             "relPath": n.rel_path,
@@ -12018,11 +10795,10 @@ fn rewrite_markdown_tags(
                                     line_changed = true;
                                     replacements += 1;
                                 }
-                                if let Some(mapped) = mapped_opt {
-                                    if seen_fm_tags.insert(mapped.to_lowercase()) {
+                                if let Some(mapped) = mapped_opt
+                                    && seen_fm_tags.insert(mapped.to_lowercase()) {
                                         new_items.push(mapped);
                                     }
-                                }
                             }
                             if line_changed {
                                 out_lines.push(format!("{}: {}", k, new_items.join(", ")));
@@ -12052,8 +10828,8 @@ fn rewrite_markdown_tags(
                     let (mapped_opt, changed) = rewrite_tag_token(unq, &from_lower, to_clean, include_subtags);
                     if changed {
                         replacements += 1;
-                        if let Some(mapped) = mapped_opt {
-                            if seen_fm_tags.insert(mapped.to_lowercase()) {
+                        if let Some(mapped) = mapped_opt
+                            && seen_fm_tags.insert(mapped.to_lowercase()) {
                                 let formatted = if had_hash { format!("#{}", mapped) } else { mapped };
                                 let rendered = if let Some(q) = quote {
                                     format!("{}{}{}", q, formatted, q)
@@ -12062,7 +10838,6 @@ fn rewrite_markdown_tags(
                                 };
                                 out_lines.push(format!("{}{}{}", &line[..prefix_len], leading_ws, rendered));
                             }
-                        }
                         // else: deleted (removed or deduplicated)
                     } else {
                         let keep_key = unq.trim_start_matches('#').to_lowercase();
@@ -12184,20 +10959,20 @@ fn collect_vault_markdown_files_for_tags(vault_canon: &Path, dir: &Path, out: &m
     }
 }
 
-fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "Invalid target parent".to_string())?;
-    let fname = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "note.md".to_string());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(".{}.tmp.{}.{}", fname, std::process::id(), nanos));
-    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("Failed writing temp file: {}", e))?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed committing atomic rename: {}", e));
+fn yaml_escape_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
     }
-    Ok(())
+    out
 }
 
 pub fn cmd_tag_rename(
@@ -12235,7 +11010,8 @@ pub fn cmd_tag_rename(
         let Ok(raw) = fs::read_to_string(&full) else { continue };
         let (rewritten, count) = rewrite_markdown_tags(&raw, &from_clean, Some(&to_clean), include_subtags);
         if count > 0 && rewritten != raw {
-            atomic_write_text(&full, &rewritten)?;
+            let _ = cmd_history_snapshot(vault_str, &rel, &format!("Before tag-rename #{} -> #{}", from_clean, to_clean));
+            atomic_write_inside_vault(&vault_canon, &rel, &rewritten)?;
             total_replaced += count;
             updated_paths.push(rel);
         }
@@ -12276,7 +11052,8 @@ pub fn cmd_tag_remove(
         let Ok(raw) = fs::read_to_string(&full) else { continue };
         let (rewritten, count) = rewrite_markdown_tags(&raw, &tag_clean, None, include_subtags);
         if count > 0 && rewritten != raw {
-            atomic_write_text(&full, &rewritten)?;
+            let _ = cmd_history_snapshot(vault_str, &rel, &format!("Before tag-remove #{}", tag_clean));
+            atomic_write_inside_vault(&vault_canon, &rel, &rewritten)?;
             total_removed += count;
             updated_paths.push(rel);
         }
@@ -12307,14 +11084,12 @@ pub fn cmd_tag_page(
     let candidate_rel = format!("{}/{}.md", base_folder, safe_stem);
     let (target_path, rel_norm) = resolve_inside_vault(&vault_canon, &candidate_rel, false)?;
     let created = if !target_path.exists() {
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Cannot create folder: {}", e))?;
-        }
+        let escaped_tag = yaml_escape_double_quoted(&tag_clean);
         let body = format!(
-            "---\ntitle: \"#{}\"\ntags:\n  - {}\naliases:\n  - \"{}\"\n---\n\n# #{}\n\n> Tag page managed by Nexus Tag Wrangler.\n\n## Notes\n",
-            tag_clean, tag_clean, tag_clean, tag_clean
+            "---\ntitle: \"#{}\"\ntags:\n  - \"{}\"\naliases:\n  - \"{}\"\n---\n\n# #{}\n\n> Tag page managed by Nexus Tag Wrangler.\n\n## Notes\n",
+            escaped_tag, escaped_tag, escaped_tag, tag_clean
         );
-        atomic_write_text(&target_path, &body)?;
+        atomic_write_inside_vault(&vault_canon, &rel_norm, &body)?;
         true
     } else {
         false
@@ -12328,57 +11103,11 @@ pub fn cmd_tag_page(
     }))
 }
 
-fn handle_serve_line(line: &str) -> Value {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return json!({ "ok": false, "error": "empty_request" });
-    }
-    let parsed: Value = match serde_json::from_str(trimmed) {
-        Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "error": format!("invalid_json: {}", e) }),
-    };
-    let req_id = parsed.get("id").cloned().unwrap_or(Value::Null);
-    if parsed.get("op").and_then(|v| v.as_str()) == Some("ping") {
-        return json!({ "id": req_id, "ok": true, "result": { "pong": true } });
-    }
-    let req_args: Vec<String> = match parsed.get("args").and_then(|v| v.as_array()) {
-        Some(arr) => arr
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect(),
-        None => {
-            return json!({ "id": req_id, "ok": false, "error": "missing_args_array" });
-        }
-    };
-    let stdin_ov = parsed.get("stdin").and_then(|v| v.as_str());
-    match run_cli_args_inner(&req_args, stdin_ov, false) {
-        Ok(payload) => json!({ "id": req_id, "ok": true, "result": payload }),
-        Err(err) => json!({ "id": req_id, "ok": false, "error": err }),
-    }
-}
-
-fn run_serve_loop() {
-    use std::io::BufRead;
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = std::io::BufWriter::new(stdout.lock());
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
-            break;
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let resp = handle_serve_line(&line);
-        let _ = writeln!(out, "{}", resp);
-        let _ = out.flush();
-    }
-}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(|s| s.as_str()) == Some("--serve") {
-        run_serve_loop();
+        serve::run_serve_loop();
         return;
     }
     match run_cli_args(&args, None) {
@@ -12399,6 +11128,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::handle_serve_line;
 
     fn make_temp_vault(prefix: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(
@@ -13246,6 +11976,42 @@ mod tests {
             .iter()
             .any(|f| f["relPath"] == "Notes/Alpha.md"));
 
+        // e) Summary sidecar + --summary-only + --write-cache-only + legacy backfill
+        let summary_sidecar = PathBuf::from(format!("{}.summary.json", cache_file.to_str().unwrap()));
+        assert!(summary_sidecar.is_file());
+        let raw_summary: Value = serde_json::from_str(&fs::read_to_string(&summary_sidecar).unwrap()).unwrap();
+        assert_eq!(raw_summary["ok"], true);
+        assert_eq!(raw_summary["summaryOnly"], true);
+        assert!(raw_summary.get("tree").is_none());
+        assert!(raw_summary.get("files").is_none());
+        assert!(raw_summary.get("collections").is_none());
+        assert!(raw_summary.get("graph").is_none());
+        assert_eq!(raw_summary["todayJournal"]["date"], "2026-10-19");
+        assert!(raw_summary.get("stats").is_some());
+        assert!(raw_summary.get("dailySchedule").is_some());
+        assert!(raw_summary.get("allWeekdaysSchedule").is_some());
+        assert!(raw_summary.get("financeSummary").is_some());
+        assert!(raw_summary.get("vaultHotkeys").is_some());
+        assert!(raw_summary.get("globeSettings").is_some());
+
+        // Legacy cache backfill: deleting .summary.json forces --skip-if-unchanged to regenerate it
+        fs::remove_file(&summary_sidecar).unwrap();
+        let backfill = cmd_scan_with_options(v_str, Some("2026-10-19"), Some(c_str), true, true, false).unwrap();
+        assert_eq!(backfill["ok"], true);
+        assert_eq!(backfill["summaryOnly"], true);
+        assert!(backfill.get("tree").is_none());
+        assert!(summary_sidecar.is_file());
+
+        // --write-cache-only emits tiny ACK while writing .ui.json and .summary.json
+        let ack = cmd_scan_with_options(v_str, Some("2026-10-20"), Some(c_str), false, false, true).unwrap();
+        assert_eq!(ack["ok"], true);
+        assert_eq!(ack["writtenToCache"], true);
+        assert!(ack.get("tree").is_none());
+        assert!(ack.get("files").is_none());
+        assert_eq!(ack["todayJournal"]["date"], "2026-10-20");
+        let refreshed_summary: Value = serde_json::from_str(&fs::read_to_string(&summary_sidecar).unwrap()).unwrap();
+        assert_eq!(refreshed_summary["todayJournal"]["date"], "2026-10-20");
+
         let _ = fs::remove_dir_all(&vault);
         let _ = fs::remove_dir_all(&cache_dir);
     }
@@ -13835,12 +12601,56 @@ mod tests {
         assert!(cmd_history_snapshot(v_str, "../escape.md", "Bad").is_err());
 
         // Cleanup external snapshot state directory for this temp vault
-        if let Ok(canon) = resolve_vault_root(v_str) {
-            if let Ok(hdir) = history_state_root(&canon, "Note.md") {
-                if let Some(parent) = hdir.parent() {
+        if let Ok(canon) = resolve_vault_root(v_str)
+            && let Ok(hdir) = history_state_root(&canon, "Note.md")
+                && let Some(parent) = hdir.parent() {
                     let _ = fs::remove_dir_all(parent);
                 }
-            }
+        let _ = fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn test_wave3_rename_rewrites_wikilinks_migrates_history_and_tag_snapshot_yaml() {
+        let vault = make_temp_vault("wave3_rename_tags");
+        let v_str = vault.to_str().unwrap();
+        fs::create_dir_all(vault.join("Folder")).unwrap();
+        fs::write(vault.join("Folder/Old Note.md"), "# Old\nBody #alpha\n").unwrap();
+        fs::write(
+            vault.join("Ref.md"),
+            "See [[Folder/Old Note]], [[Old Note#Sec|Alias]], [[Folder/Old Note.md]].\n```\n[[Old Note]]\n```\n",
+        )
+        .unwrap();
+
+        let snap = cmd_history_snapshot(v_str, "Folder/Old Note.md", "v1").unwrap();
+        assert_eq!(snap["ok"], Value::Bool(true));
+
+        let ren = cmd_rename(v_str, "Folder/Old Note.md", "Archive/New Note.md").unwrap();
+        assert_eq!(ren["ok"], Value::Bool(true));
+        assert!(ren["wikilinksUpdated"].as_u64().unwrap() >= 3);
+        let ref_after = fs::read_to_string(vault.join("Ref.md")).unwrap();
+        assert!(ref_after.contains("[[Archive/New Note]]"));
+        assert!(ref_after.contains("[[Archive/New Note#Sec|Alias]]"));
+        assert!(ref_after.contains("[[Archive/New Note.md]]"));
+        assert!(ref_after.contains("```\n[[Old Note]]\n```"));
+
+        let hist_after = cmd_history_list(v_str, "Archive/New Note.md").unwrap();
+        assert_eq!(hist_after["revisions"].as_array().unwrap().len(), 1);
+
+        // Modify note so tag_rename snapshot does not deduplicate against initial snapshot
+        fs::write(vault.join("Archive/New Note.md"), "# New Title\nUpdated line #alpha\n").unwrap();
+
+        // Tag rename snapshots modified note before rewriting
+        let tr = cmd_tag_rename(v_str, "alpha", "beta", false).unwrap();
+        assert_eq!(tr["filesUpdated"], Value::Number(1.into()));
+        assert!(fs::read_to_string(vault.join("Archive/New Note.md")).unwrap().contains("#beta"));
+        let hist_tag = cmd_history_list(v_str, "Archive/New Note.md").unwrap();
+        assert!(hist_tag["revisions"].as_array().unwrap().len() >= 2);
+
+        // YAML double-quoted escaping in cmd_tag_page
+        assert_eq!(yaml_escape_double_quoted("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+
+        if let Ok(canon) = resolve_vault_root(v_str) {
+            let _ = fs::remove_dir_all(history_state_root_existing(&canon, "Archive/New Note.md").parent().unwrap());
         }
         let _ = fs::remove_dir_all(&vault);
     }

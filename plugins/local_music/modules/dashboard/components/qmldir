@@ -1,0 +1,8 @@
+MusicScrollBar 1.0 MusicScrollBar.qml
+MusicCoverArtBox 1.0 MusicCoverArtBox.qml
+MusicPillButton 1.0 MusicPillButton.qml
+MusicSidebarNavItem 1.0 MusicSidebarNavItem.qml
+MusicHomeGridView 1.0 MusicHomeGridView.qml
+MusicAmbientOverlay 1.0 MusicAmbientOverlay.qml
+MusicPlaylistDialog 1.0 MusicPlaylistDialog.qml
+MusicContextMenu 1.0 MusicContextMenu.qml

@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
+import Quickshell.Services.UPower
 import qs
 import qs.modules.common
 import qs.modules.common.widgets
@@ -758,11 +760,13 @@ Item {
         }
     }
 
-    // Auto-rotation timer (~25 FPS smooth spin when autoRotate === true in Globe mode, transition settled, and not taking screenshot)
+    readonly property bool isPowerSaving: typeof PowerProfiles !== "undefined" && PowerProfiles !== null && PowerProfiles.profile === PowerProfile.PowerSaver
+
+    // Auto-rotation timer (~25 FPS smooth spin when autoRotate === true in Globe mode, throttled in PowerSaver)
     Timer {
         id: spinTimer
         objectName: "nexusGlobeSpinTimer"
-        interval: 40
+        interval: root.isPowerSaving ? 120 : 40
         repeat: true
         running: root.visible && root.active && root.autoRotate && !root.isMapMode && !globeMouse.pressed && Boolean(root.nexus ? root.nexus.isOpen : true) && root.hostSettled && Boolean(root.workspace ? root.workspace.surfaceActive : true) && !Boolean(GlobalStates.screenLocked) && !Boolean(GlobalStates.regionSelectorOpen) && !Boolean(GlobalStates.annotationEditorOpen) && (root.Window.window?.visible ?? true)
         onTriggered: {
@@ -770,7 +774,7 @@ Item {
             if (now < root.pauseUntilMs)
                 return;
             const speedFactor = 1.0 / Math.pow(Math.max(1.0, root.zoom), 0.72);
-            root.centerLon = root.wrapLon(root.centerLon + 40.0 * 0.0019 * 4.5 * speedFactor);
+            root.centerLon = root.wrapLon(root.centerLon + spinTimer.interval * 0.0019 * 4.5 * speedFactor);
             root.requestPaint();
         }
     }
@@ -1915,6 +1919,7 @@ Item {
             readonly property bool mapShaderSupported: GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Null
             layer.enabled: mapShaderSupported && root.mapStyle === "themed" && hasReadyTile
             layer.effect: ShaderEffect {
+                property var source
                 fragmentShader: Qt.resolvedUrl("NexusMapTheme.frag.qsb")
                 readonly property color colWater: root.ccStop(1)
                 readonly property color colLand: root.ccStop(3)
@@ -1948,6 +1953,7 @@ Item {
                     height: tileLayerHost.underlayTilePx + 0.75
                     z: 1
                     source: url
+                    sourceSize: Qt.size(512, 512)
                     asynchronous: true
                     cache: true
                     smooth: true
@@ -1988,6 +1994,7 @@ Item {
                     height: tileLayerHost.tilePx + 0.75
                     z: 2
                     source: url
+                    sourceSize: Qt.size(512, 512)
                     asynchronous: true
                     cache: true
                     smooth: true

@@ -780,26 +780,58 @@ fn handle_call(
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
         }
         (IFACE_PLAYER | "", "SetPosition") => {
-            if let Some(pos_us) = msg.body.get(1).and_then(DBusValue::as_i64) {
-                let sec = (pos_us.max(0) as f64) / 1_000_000.0;
+            let req_track = msg.body.first().and_then(DBusValue::as_str);
+            if req_track == Some(state.track_id.as_str())
+                && let Some(pos_us) = msg.body.get(1).and_then(DBusValue::as_i64)
+            {
+                let clamped_us = if state.length_us > 0 {
+                    pos_us.clamp(0, state.length_us)
+                } else {
+                    pos_us.max(0)
+                };
+                let sec = (clamped_us as f64) / 1_000_000.0;
                 let arg = format!("{sec:.3}");
                 let _ = manager.with_client(|c, _, _| c.command("seekcur", [arg.as_str()]));
+                let emitted_pos = if let Some(refreshed) = fetch_state(manager) {
+                    let p = refreshed.position_us;
+                    *state = refreshed;
+                    *fetched_at = Instant::now();
+                    p
+                } else {
+                    clamped_us
+                };
                 let _ = conn.send_signal(
                     MPRIS_PATH,
                     IFACE_PLAYER,
                     "Seeked",
                     "x",
-                    &[DBusValue::Int64(pos_us.max(0))],
+                    &[DBusValue::Int64(emitted_pos)],
                 );
             }
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
         }
         (IFACE_PLAYER | "", "OpenUri") => {
             if let Some(uri) = msg.body.first().and_then(DBusValue::as_str) {
-                let clean = uri.strip_prefix("file://").unwrap_or(uri);
-                let _ = manager.with_client(|c, _, _| {
-                    let _ = c.command("add", [clean]);
-                    c.command("play", std::iter::empty::<&str>())
+                let decoded_file = decode_open_uri_file_path(uri);
+                let _ = manager.with_client(|c, root, _| {
+                    let arg = open_uri_mpd_target(uri, decoded_file.as_deref(), root);
+                    let Some(target) = arg else {
+                        return Ok(Vec::new());
+                    };
+                    let added = c.command("addid", [target.as_str()])?;
+                    let song_id = added
+                        .iter()
+                        .find_map(|line| {
+                            line.split_once(": ")
+                                .filter(|(k, _)| k.eq_ignore_ascii_case("id"))
+                                .map(|(_, v)| v.trim().to_owned())
+                        })
+                        .filter(|id| !id.is_empty());
+                    if let Some(id) = song_id {
+                        c.command("playid", [id.as_str()])
+                    } else {
+                        c.command("play", std::iter::empty::<&str>())
+                    }
                 });
             }
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
@@ -815,41 +847,169 @@ fn handle_call(
     }
 }
 
+pub(crate) fn decode_open_uri_file_path(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+    let raw = trimmed
+        .strip_prefix("file://localhost")
+        .or_else(|| trimmed.strip_prefix("file://"))?;
+    if !raw.starts_with('/') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            if val == 0 {
+                return None;
+            }
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+pub(crate) fn open_uri_mpd_target(
+    raw_uri: &str,
+    decoded_file: Option<&str>,
+    music_root: &str,
+) -> Option<String> {
+    let trimmed = raw_uri.trim();
+    if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+    if let Some(abs) = decoded_file {
+        let root_trim = music_root.trim();
+        if !root_trim.is_empty()
+            && let Ok(rel) = Path::new(abs).strip_prefix(Path::new(root_trim))
+        {
+            let rel_s = rel.to_string_lossy();
+            if !rel_s.is_empty() {
+                return Some(rel_s.into_owned());
+            }
+        }
+        return Some(format!("file://{abs}"));
+    }
+    Some(trimmed.to_owned())
+}
+
 pub(crate) fn run_mpris_bridge(manager: Arc<MpdManager>, preferred_name: Option<&str>) -> Result<()> {
     let mut conn = DBusConnection::connect_session()?;
     let primary_name = preferred_name.unwrap_or("org.mpris.MediaPlayer2.mpd");
-    // DBUS_NAME_FLAG_DO_NOT_QUEUE = 4; reply 1 = PRIMARY_OWNER, 4 = ALREADY_OWNER
-    let res = conn.request_name(primary_name, 4)?;
-    if res != 1 && res != 4 {
+    // DBUS_NAME_FLAG_DO_NOT_QUEUE = 4; reply 1 = PRIMARY_OWNER, 4 = ALREADY_OWNER.
+    // Retry briefly in case a standalone bridge just yielded to the unified daemon.
+    let mut owned = false;
+    for attempt in 0..5 {
+        let res = conn.request_name(primary_name, 4)?;
+        if res == 1 || res == 4 {
+            owned = true;
+            break;
+        }
+        if attempt + 1 < 5 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if !owned {
         // Another MPRIS bridge (e.g. embedded alis-mpdd or external mpd-mpris) already owns
         // this exact bus name. Exit cleanly rather than registering a duplicate player.
         return Ok(());
     }
 
+    if manager.mark_idle_watcher() {
+        let idle_mgr = manager.clone();
+        let _ = std::thread::Builder::new()
+            .name("alis-mpdd-mpris-idle".into())
+            .spawn(move || idle_mgr.run_mpris_idle_watcher());
+    }
+
     let mut state = fetch_state(&manager).unwrap_or_default();
     let mut fetched_at = Instant::now();
     let mut last_poll = Instant::now();
+    manager.drain_wake();
+    let mut last_gen = manager.state_generation();
+    const SAFETY_RESYNC: Duration = Duration::from_secs(10);
 
     loop {
-        match conn.read_message_timeout(250)? {
-            Some(msg) if msg.msg_type == MSG_METHOD_CALL => {
+        let mut handled_call = false;
+        while let Some(msg) = conn.read_message_timeout(0)? {
+            if msg.msg_type == MSG_METHOD_CALL {
                 handle_call(&mut conn, &msg, &manager, &mut state, &mut fetched_at);
-                let next = fetch_state(&manager).unwrap_or_default();
-                emit_changes(&mut conn, &state, &next);
-                state = next;
-                fetched_at = Instant::now();
-                last_poll = Instant::now();
+                handled_call = true;
             }
-            Some(_) => {}
-            None => {}
+        }
+        if handled_call {
+            manager.bump_state_generation();
+            manager.drain_wake();
+            last_gen = manager.state_generation();
+            let next = fetch_state(&manager).unwrap_or_default();
+            emit_changes(&mut conn, &state, &next);
+            state = next;
+            fetched_at = Instant::now();
+            last_poll = Instant::now();
+            continue;
         }
 
-        if last_poll.elapsed() >= Duration::from_millis(800) {
+        let cur_gen = manager.state_generation();
+        let elapsed = last_poll.elapsed();
+        if cur_gen != last_gen || elapsed >= SAFETY_RESYNC {
+            manager.drain_wake();
+            last_gen = manager.state_generation();
             last_poll = Instant::now();
             let next = fetch_state(&manager).unwrap_or_default();
             emit_changes(&mut conn, &state, &next);
             state = next;
             fetched_at = Instant::now();
+            continue;
+        }
+
+        let remaining_ms = SAFETY_RESYNC
+            .saturating_sub(elapsed)
+            .as_millis()
+            .clamp(1, 10_000) as libc::c_int;
+
+        let (wait_ms, nfds) = match manager.wake_fd() {
+            Some(_) => (remaining_ms, 2 as libc::nfds_t),
+            None => (remaining_ms.min(150), 1 as libc::nfds_t),
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: conn.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: manager.wake_fd().unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds, wait_ms) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(err.into());
+            }
+            continue;
+        }
+        if (fds[0].revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            anyhow::bail!("D-Bus socket error");
+        }
+        if (fds[0].revents & libc::POLLHUP) != 0 && (fds[0].revents & libc::POLLIN) == 0 {
+            anyhow::bail!("D-Bus bus closed connection");
+        }
+        if nfds == 2 && (fds[1].revents & libc::POLLIN) != 0 {
+            manager.drain_wake();
         }
     }
 }
@@ -1114,5 +1274,30 @@ mod tests {
         drop(mgr);
         let _ = std::fs::remove_dir_all(&tmp_cache);
         server.join().expect("join fake albumart mpd server");
+    }
+
+    #[test]
+    fn decodes_open_uri_paths_and_strips_music_root() {
+        assert_eq!(
+            super::decode_open_uri_file_path("file:///home/user/My%20Music/track%231.flac").as_deref(),
+            Some("/home/user/My Music/track#1.flac")
+        );
+        assert_eq!(super::decode_open_uri_file_path("file:///bad%00path.flac"), None);
+        assert_eq!(
+            super::open_uri_mpd_target(
+                "file:///srv/music/Rock/Song.mp3",
+                Some("/srv/music/Rock/Song.mp3"),
+                "/srv/music"
+            ).as_deref(),
+            Some("Rock/Song.mp3")
+        );
+        assert_eq!(
+            super::open_uri_mpd_target(
+                "file:///other/Rock/Song.mp3",
+                Some("/other/Rock/Song.mp3"),
+                "/srv/music"
+            ).as_deref(),
+            Some("file:///other/Rock/Song.mp3")
+        );
     }
 }

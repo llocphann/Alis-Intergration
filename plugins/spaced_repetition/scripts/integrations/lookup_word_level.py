@@ -48,9 +48,20 @@ def save_cache(cache: dict) -> None:
     path = cache_file_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        items = list(cache.items())
+        if len(items) > 2000:
+            trimmed = dict(items[-2000:])
+        else:
+            trimmed = cache
+        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
     except Exception:
-        pass
+        try:
+            tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def fetch_text(url: str, timeout: float = 3.5) -> str:

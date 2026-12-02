@@ -4,8 +4,9 @@ import QtQuick.Layouts
 import qs.modules.common
 import qs.modules.common.widgets
 
-Rectangle {
+Item {
     id: propRoot
+    objectName: "nexusPropertiesPanel"
     property var nexus: null
     property var settledColors: null
 
@@ -13,15 +14,56 @@ Rectangle {
     readonly property var fmObj: (doc && doc.frontmatter && typeof doc.frontmatter === "object") ? doc.frontmatter : ({})
     readonly property var fmKeys: Object.keys(fmObj)
     property bool expanded: Boolean(nexus?.propertiesPanelExpanded ?? false)
+    property bool _graceHold: false
+    property int _focusedEditorCount: 0
+    readonly property bool _directHovered: propEdgeHover.hovered || propCardHover.hovered
+    readonly property bool revealed: expanded || (_focusedEditorCount > 0) || _directHovered || _graceHold
+    readonly property real targetHeight: revealed ? (propCol.implicitHeight + 16) : 10
+    property real animatedHeight: targetHeight
     property string newKey: ""
     property string newVal: ""
     property string newSupertag: ""
 
     visible: doc !== null && String(doc.category ?? "") === "markdown"
     Layout.fillWidth: true
-    implicitHeight: propCol.implicitHeight + 16
-    radius: 10
-    color: settledColors?.colLayer1 ?? Appearance.colors.colLayer1
+    Layout.preferredHeight: Math.max(10, animatedHeight)
+    Layout.topMargin: revealed ? 0 : -6
+    Layout.bottomMargin: revealed ? 0 : -6
+    implicitHeight: Math.max(10, animatedHeight)
+
+    Behavior on animatedHeight {
+        enabled: Appearance.animationsEnabled
+        NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+    }
+
+    on_DirectHoveredChanged: {
+        if (_directHovered) {
+            propLeaveGraceTimer.stop();
+            _graceHold = true;
+        } else {
+            propLeaveGraceTimer.restart();
+        }
+    }
+
+    onDocChanged: {
+        propLeaveGraceTimer.stop();
+        if (!expanded)
+            _graceHold = false;
+    }
+
+    Timer {
+        id: propLeaveGraceTimer
+        interval: 180
+        repeat: false
+        onTriggered: propRoot._graceHold = false
+    }
+
+    function _syncFieldFocusCount(focusedNow: bool, prevCounted: bool): bool {
+        if (focusedNow === prevCounted)
+            return prevCounted;
+        propRoot._focusedEditorCount = Math.max(0, propRoot._focusedEditorCount + (focusedNow ? 1 : -1));
+        return focusedNow;
+    }
 
     function inferType(key: string, val): string {
         const k = String(key ?? "").toLowerCase();
@@ -49,27 +91,105 @@ Rectangle {
         nexus.updateNoteFrontmatter(patch, target);
     }
 
-    ColumnLayout {
-        id: propCol
+    // Passive top-edge hover strip + subtle centered grip pill when auto-hidden
+    Item {
+        id: propEdgeTrigger
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 14
+        z: 5
+
+        HoverHandler {
+            id: propEdgeHover
+        }
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: 4
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 36
+            height: 2
+            radius: 1
+            opacity: propRoot.revealed ? 0.0 : 0.30
+            color: propRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+
+            Behavior on opacity {
+                enabled: Appearance.animationsEnabled
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+        }
+    }
+
+    Item {
+        id: propSlideViewport
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 6
+        clip: true
+
+        Rectangle {
+            id: propCard
+            objectName: "nexusPropertiesCard"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: propCol.implicitHeight + 16
+            y: propRoot.revealed ? 0 : -height
+            opacity: propRoot.revealed ? 1.0 : 0.0
+            radius: 10
+            color: propRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
+
+            Behavior on y {
+                enabled: Appearance.animationsEnabled
+                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+            }
+            Behavior on opacity {
+                enabled: Appearance.animationsEnabled
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+
+            HoverHandler {
+                id: propCardHover
+                enabled: propRoot.revealed
+            }
+
+            ColumnLayout {
+                id: propCol
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
-            MaterialSymbol {
-                text: propRoot.expanded ? "expand_more" : "chevron_right"
-                iconSize: 16
-                color: propRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
-            }
+            Item {
+                Layout.preferredHeight: 22
+                Layout.preferredWidth: propsHeaderTitleRow.implicitWidth
+                RowLayout {
+                    id: propsHeaderTitleRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
 
-            StyledText {
-                text: "Properties (" + propRoot.fmKeys.length + ")"
-                font.pixelSize: Appearance.font.pixelSize.smaller
-                font.weight: Font.DemiBold
-                color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                    MaterialSymbol {
+                        text: propRoot.expanded ? "expand_more" : "chevron_right"
+                        iconSize: 16
+                        color: propRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+                    }
+
+                    StyledText {
+                        text: "Properties (" + propRoot.fmKeys.length + ")"
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        font.weight: Font.DemiBold
+                        color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (propRoot.nexus)
+                            propRoot.nexus.propertiesPanelExpanded = !propRoot.nexus.propertiesPanelExpanded;
+                    }
+                }
             }
 
             Item { Layout.fillWidth: true }
@@ -212,6 +332,7 @@ Rectangle {
                         implicitHeight: 26
                         readonly property string canonicalText: Array.isArray(propRow.rawVal) ? propRow.rawVal.join(", ") : String(propRow.rawVal ?? "")
                         property bool _dirty: false
+                        property bool _focusCounted: false
                         property string _editOwnerPath: ""
                         color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                         font.pixelSize: Appearance.font.pixelSize.smaller
@@ -220,11 +341,13 @@ Rectangle {
                             color: propRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0
                         }
                         Component.onCompleted: text = canonicalText
+                        Component.onDestruction: _focusCounted = propRoot._syncFieldFocusCount(false, _focusCounted)
                         onCanonicalTextChanged: {
                             if (!activeFocus && !_dirty && text !== canonicalText)
                                 text = canonicalText;
                         }
                         onActiveFocusChanged: {
+                            _focusCounted = propRoot._syncFieldFocusCount(activeFocus, _focusCounted);
                             if (activeFocus) {
                                 _editOwnerPath = propRow.ownerPath;
                             } else if (!_dirty && text !== canonicalText) {
@@ -271,6 +394,9 @@ Rectangle {
                     Layout.preferredWidth: 110
                     Layout.minimumWidth: 0
                     implicitHeight: 26
+                    property bool _focusCounted: false
+                    onActiveFocusChanged: _focusCounted = propRoot._syncFieldFocusCount(activeFocus, _focusCounted)
+                    Component.onDestruction: _focusCounted = propRoot._syncFieldFocusCount(false, _focusCounted)
                     placeholderText: "key"
                     color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smaller
@@ -282,6 +408,9 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     implicitHeight: 26
+                    property bool _focusCounted: false
+                    onActiveFocusChanged: _focusCounted = propRoot._syncFieldFocusCount(activeFocus, _focusCounted)
+                    Component.onDestruction: _focusCounted = propRoot._syncFieldFocusCount(false, _focusCounted)
                     placeholderText: "value (e.g. active, 2026-11-22)"
                     color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smaller
@@ -323,6 +452,9 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     implicitHeight: 26
+                    property bool _focusCounted: false
+                    onActiveFocusChanged: _focusCounted = propRoot._syncFieldFocusCount(activeFocus, _focusCounted)
+                    Component.onDestruction: _focusCounted = propRoot._syncFieldFocusCount(false, _focusCounted)
                     placeholderText: "Supertag (#tag) to save or apply schema (status, rating, priority)..."
                     color: propRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smallest
@@ -379,6 +511,8 @@ Rectangle {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

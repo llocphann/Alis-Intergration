@@ -12,6 +12,13 @@ SettingsCardSection {
     icon: "school"
     title: Translation.tr("Spaced Repetition")
 
+    function _demandWorker(): void {
+        if (visible && typeof AlisIntergration !== "undefined" && AlisIntergration && typeof AlisIntergration.demandSpacedRepetition === "function")
+            AlisIntergration.demandSpacedRepetition()
+    }
+    Component.onCompleted: _demandWorker()
+    onVisibleChanged: _demandWorker()
+
     function ensureSpacedRepetitionInPageOrder(): void {
         const current = Array.from(Config.options?.dashboard?.pageOrder ?? ["dashboard", "music", "weeklyPlanner"])
         if (!current.includes("spacedRepetition")) {
@@ -24,8 +31,9 @@ SettingsCardSection {
             Layout.fillWidth: true
             buttonIcon: "school"
             text: Translation.tr("Enable Spaced Repetition tab")
+            autoToggle: false
             checked: Config.options?.dashboard?.spacedRepetition?.enable ?? true
-            onCheckedChanged: {
+            onToggledByUser: checked => {
                 Config.setNestedValue("dashboard.spacedRepetition.enable", checked)
                 if (checked) root.ensureSpacedRepetitionInPageOrder()
             }
@@ -48,7 +56,7 @@ SettingsCardSection {
                     from: 5
                     to: 200
                     stepSize: 5
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.dailyGoalCards", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.dailyGoalCards", value)
                 }
 
                 ConfigSpinBox {
@@ -59,7 +67,7 @@ SettingsCardSection {
                     from: 1
                     to: 200
                     stepSize: 5
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.dailyNewLimit", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.dailyNewLimit", value)
                 }
 
                 ConfigSpinBox {
@@ -70,7 +78,7 @@ SettingsCardSection {
                     from: 10
                     to: 500
                     stepSize: 10
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.dailyReviewLimit", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.dailyReviewLimit", value)
                 }
             }
 
@@ -92,7 +100,7 @@ SettingsCardSection {
 
             GridLayout {
                 Layout.fillWidth: true
-                columns: root.width < 640 ? 1 : 2
+                columns: root.width < 640 ? 1 : (root.width < 880 ? 2 : 3)
                 columnSpacing: 12
                 rowSpacing: 8
 
@@ -100,22 +108,42 @@ SettingsCardSection {
                     Layout.fillWidth: true
                     icon: "bolt"
                     text: Translation.tr("Interval boost (%)")
-                    value: Config.options?.dashboard?.spacedRepetition?.boostMultiplier ?? 100
+                    value: {
+                        const raw = Number(Config.options?.dashboard?.spacedRepetition?.boostMultiplier ?? 1.0)
+                        return Math.round(raw <= 2.5 ? raw * 100 : raw)
+                    }
                     from: 50
                     to: 250
                     stepSize: 10
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.boostMultiplier", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.boostMultiplier", Math.round(value))
                 }
 
                 ConfigSpinBox {
                     Layout.fillWidth: true
                     icon: "rocket_launch"
                     text: Translation.tr("Easy bonus (%)")
-                    value: Config.options?.dashboard?.spacedRepetition?.easyBonus ?? 130
+                    value: {
+                        const raw = Number(Config.options?.dashboard?.spacedRepetition?.easyBonus ?? 1.3)
+                        return Math.round(raw <= 2.5 ? raw * 100 : raw)
+                    }
                     from: 100
                     to: 250
                     stepSize: 5
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.easyBonus", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.easyBonus", Math.round(value))
+                }
+
+                ConfigSpinBox {
+                    Layout.fillWidth: true
+                    icon: "fitness_center"
+                    text: Translation.tr("Hard interval (%)")
+                    value: {
+                        const raw = Number(Config.options?.dashboard?.spacedRepetition?.hardMultiplier ?? 1.2)
+                        return Math.round(raw <= 1.5 ? raw * 100 : raw)
+                    }
+                    from: 50
+                    to: 150
+                    stepSize: 5
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.hardMultiplier", Math.round(value))
                 }
             }
 
@@ -133,18 +161,21 @@ SettingsCardSection {
                     from: 130
                     to: 350
                     stepSize: 10
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.baseEase", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.baseEase", value)
                 }
 
                 ConfigSpinBox {
                     Layout.fillWidth: true
                     icon: "restore"
                     text: Translation.tr("Lapse retention (%)")
-                    value: Config.options?.dashboard?.spacedRepetition?.lapseMultiplier ?? 50
+                    value: {
+                        const raw = Number(Config.options?.dashboard?.spacedRepetition?.lapseMultiplier ?? 0.5)
+                        return Math.round(raw <= 1.0 ? raw * 100 : raw)
+                    }
                     from: 0
                     to: 90
                     stepSize: 10
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.lapseMultiplier", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.lapseMultiplier", Math.round(value))
                 }
             }
 
@@ -162,7 +193,7 @@ SettingsCardSection {
                     from: 2
                     to: 20
                     stepSize: 1
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.leechThreshold", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.leechThreshold", value)
                 }
 
                 ConfigSpinBox {
@@ -173,7 +204,7 @@ SettingsCardSection {
                     from: 7
                     to: 36500
                     stepSize: 30
-                    onValueChanged: Config.setNestedValue("dashboard.spacedRepetition.maximumInterval", value)
+                    onValueModified: value => Config.setNestedValue("dashboard.spacedRepetition.maximumInterval", value)
                 }
             }
 
@@ -182,8 +213,19 @@ SettingsCardSection {
                 buttonIcon: "balance"
                 text: Translation.tr("Load-balance review intervals")
                 description: Translation.tr("Spread scheduled reviews to prevent due spikes")
+                autoToggle: false
                 checked: Config.options?.dashboard?.spacedRepetition?.loadBalance ?? true
-                onCheckedChanged: Config.setNestedValue("dashboard.spacedRepetition.loadBalance", checked)
+                onToggledByUser: checked => Config.setNestedValue("dashboard.spacedRepetition.loadBalance", checked)
+            }
+
+            SettingsSwitch {
+                Layout.fillWidth: true
+                buttonIcon: "weekend"
+                text: Translation.tr("Schedule reviews on weekends")
+                description: Translation.tr("When disabled, due dates landing on Sat/Sun shift to Monday")
+                autoToggle: false
+                checked: Config.options?.dashboard?.spacedRepetition?.weekendsEnabled ?? true
+                onToggledByUser: checked => Config.setNestedValue("dashboard.spacedRepetition.weekendsEnabled", checked)
             }
         }
 
@@ -203,9 +245,7 @@ SettingsCardSection {
             ConfigSelectionArray {
                 currentValue: {
                     const raw = String(
-                        Config.options?.dashboard?.spacedRepetition?.studyDirection
-                        ?? Config.options?.dashboard?.spacedRepetition?.reviewMode
-                        ?? "both"
+                        Config.options?.dashboard?.spacedRepetition?.studyDirection ?? "both"
                     ).toLowerCase()
                     if (raw === "reverse" || raw === "reverse_flashcard" || raw === "reverseflashcard"
                             || raw === "rmc" || raw === "reverse_mcq" || raw === "reversemultiplechoice")
@@ -236,16 +276,18 @@ SettingsCardSection {
                     Layout.fillWidth: true
                     buttonIcon: "workspace_premium"
                     text: Translation.tr("Auto CEFR level (A1–C2)")
+                    autoToggle: false
                     checked: Config.options?.dashboard?.spacedRepetition?.autoLookupLevel ?? true
-                    onCheckedChanged: Config.setNestedValue("dashboard.spacedRepetition.autoLookupLevel", checked)
+                    onToggledByUser: checked => Config.setNestedValue("dashboard.spacedRepetition.autoLookupLevel", checked)
                 }
 
                 SettingsSwitch {
                     Layout.fillWidth: true
                     buttonIcon: "travel_explore"
                     text: Translation.tr("Online dictionary lookup")
+                    autoToggle: false
                     checked: Config.options?.dashboard?.spacedRepetition?.autoLookupOnline ?? true
-                    onCheckedChanged: Config.setNestedValue("dashboard.spacedRepetition.autoLookupOnline", checked)
+                    onToggledByUser: checked => Config.setNestedValue("dashboard.spacedRepetition.autoLookupOnline", checked)
                 }
             }
 
@@ -254,8 +296,9 @@ SettingsCardSection {
                 buttonIcon: "short_text"
                 text: Translation.tr("Auto-generate cloze")
                 description: Translation.tr("Create cloze blanks from example sentences")
+                autoToggle: false
                 checked: Config.options?.dashboard?.spacedRepetition?.autoCloze ?? true
-                onCheckedChanged: Config.setNestedValue("dashboard.spacedRepetition.autoCloze", checked)
+                onToggledByUser: checked => Config.setNestedValue("dashboard.spacedRepetition.autoCloze", checked)
             }
         }
     }

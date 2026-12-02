@@ -19,7 +19,15 @@ import Quickshell.Io
 Scope {
     id: root
     property bool _live: true
-    Component.onDestruction: root._live = false
+    Component.onDestruction: {
+        root._live = false
+        for (const p of [scanProc, capabilityProc, mutationProc]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const t of [configDebounce, scanDebounce, capabilityDebounce, scanTimeout, capabilityTimeout, mutationTimeout, scanFlushTimer, capabilityFlushTimer, mutationFlushTimer]) {
+            try { if (t && t.running) t.stop() } catch (_) {}
+        }
+    }
 
     property bool active: false
     property string vaultPath: ""

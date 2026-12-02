@@ -279,7 +279,7 @@ SettingsCardSection {
                 from: 0
                 to: 7
                 stepSize: 1
-                onValueChanged: ThinkFanService.setConfiguredFanLevel("powerSaver", value)
+                onValueModified: value => ThinkFanService.setConfiguredFanLevel("powerSaver", value)
                 StyledToolTip {
                     text: Translation.tr("0 = Auto; 1–7 = fixed ThinkPad ACPI fan level")
                 }
@@ -293,7 +293,7 @@ SettingsCardSection {
                 from: 0
                 to: 7
                 stepSize: 1
-                onValueChanged: ThinkFanService.setConfiguredFanLevel("balanced", value)
+                onValueModified: value => ThinkFanService.setConfiguredFanLevel("balanced", value)
                 StyledToolTip {
                     text: Translation.tr("0 = Auto; 1–7 = fixed ThinkPad ACPI fan level")
                 }
@@ -307,7 +307,7 @@ SettingsCardSection {
                 from: 0
                 to: 7
                 stepSize: 1
-                onValueChanged: ThinkFanService.setConfiguredFanLevel("performance", value)
+                onValueModified: value => ThinkFanService.setConfiguredFanLevel("performance", value)
                 StyledToolTip {
                     text: Translation.tr("0 = Auto; 1–7 = fixed ThinkPad ACPI fan level")
                 }

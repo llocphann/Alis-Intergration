@@ -10,6 +10,7 @@ import qs.services as HostServices
 import qs.modules.common
 import qs.modules.common.functions
 import qs.modules.common.widgets
+import "components" as ExComp
 import qs.modules.abyss.looks
 import "ExerciseAnatomyData.js" as ExerciseAnatomyData
 
@@ -135,6 +136,28 @@ Item {
     readonly property string preferredWeightUnit: root.backend?.preferences?.weightUnit ?? "kg"
     readonly property bool showBodyMetricsInputs: root.backend?.preferences?.showBodyMetrics ?? true
 
+    function kgToDisplayWeight(kgVal: real, decimals = 1): real {
+        const kg = Number(kgVal) || 0
+        const raw = root.preferredWeightUnit === "lb" ? (kg * 2.20462262185) : kg
+        const factor = Math.pow(10, decimals)
+        return Math.round(raw * factor) / factor
+    }
+
+    function formatWeightDisplay(kgVal: real, decimals = 1): string {
+        const u = root.preferredWeightUnit === "lb" ? "lb" : "kg"
+        const val = root.kgToDisplayWeight(kgVal, decimals)
+        return (decimals > 0 ? val.toFixed(decimals) : String(Math.round(val))) + " " + u
+    }
+
+    function displayInputToKg(inputVal: real): real {
+        const v = Number(inputVal) || 0
+        if (v <= 0)
+            return 0
+        if (root.preferredWeightUnit === "lb")
+            return Math.round((v / 2.20462262185) * 100) / 100
+        return Math.round(v * 100) / 100
+    }
+
     // Composer & UI state
     property string editingExerciseId: ""
     property string draftNameQuery: ""
@@ -156,7 +179,8 @@ Item {
 
     property string stagedPhotoPath: ""
     property bool showPhotoPathInput: false
-    property string bodyGalleryMode: root.backend?.preferences?.defaultGalleryMode ?? "timeline" // "timeline" | "compare"
+    property string bodyGalleryMode: root.backend?.preferences?.defaultGalleryMode ?? "timeline" // "timeline" | "compare" | "progress"
+    property bool showSaveTemplateBar: false
     property string confirmDeleteCheckinId: ""
     property var previewCheckin: null
 
@@ -380,10 +404,10 @@ Item {
         if (!root.backend)
             return
         const chosenPath = root.stagedPhotoPath.trim() || root.trimFileUrl(bodyPhotoPathField.text)
-        const weightVal = Number(bodyWeightField.text) || 0
+        const weightKgVal = root.displayInputToKg(Number(bodyWeightField.text) || 0)
         const bfVal = Number(bodyFatField.text) || 0
         const noteVal = bodyNoteField.text.trim()
-        if (root.backend.addBodyCheckin(chosenPath, weightVal, bfVal, noteVal, root.backend.selectedDate)) {
+        if (root.backend.addBodyCheckin(chosenPath, weightKgVal, bfVal, noteVal, root.backend.selectedDate)) {
             root.stagedPhotoPath = ""
             bodyPhotoPathField.text = ""
             root.showPhotoPathInput = false
@@ -442,6 +466,19 @@ Item {
         event.accepted = root.handleEscape()
     }
 
+    Keys.onPressed: event => {
+        if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
+            const focusItem = Qt.application.focusObject
+            const isTextInput = focusItem && (focusItem.toString().indexOf("TextInput") !== -1 || focusItem.toString().indexOf("TextEdit") !== -1 || focusItem.toString().indexOf("TextField") !== -1)
+            if (!isTextInput && root.backend?.canUndo) {
+                if (root.backend.undoLastAction()) {
+                    event.accepted = true
+                    return
+                }
+            }
+        }
+    }
+
     component TrackerTextField: TextField {
         id: tf
         selectByMouse: true
@@ -464,68 +501,7 @@ Item {
         }
     }
 
-    component PillButton: RippleButton {
-        id: pillBtn
-        property string iconName: ""
-        property string label: ""
-        property bool accentFill: false
-        property bool subtleDanger: false
-        implicitHeight: 32
-        implicitWidth: label.length > 0 ? (pillInnerRow.implicitWidth + 20) : 32
-        buttonRadius: 16
-        Accessible.name: label.length > 0 ? label : iconName
-        colBackground: pillBtn.accentFill
-            ? root.colAccentFill
-            : pillBtn.toggled
-                ? root.colToggledBg
-                : root.colCardElevated
-        colBackgroundHover: pillBtn.accentFill
-            ? Qt.lighter(root.colAccentFill, 1.12)
-            : root.colCardHover
-        colBackgroundToggled: pillBtn.accentFill
-            ? root.colAccentFill
-            : root.colToggledBg
-        colBackgroundToggledHover: pillBtn.accentFill
-            ? Qt.lighter(root.colAccentFill, 1.12)
-            : Qt.lighter(root.colToggledBg, 1.10)
-        contentItem: Item {
-            implicitWidth: pillInnerRow.implicitWidth
-            implicitHeight: pillInnerRow.implicitHeight
-            Row {
-                id: pillInnerRow
-                anchors.centerIn: parent
-                spacing: 5
-                MaterialSymbol {
-                    visible: pillBtn.iconName.length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: pillBtn.iconName
-                    iconSize: 16
-                    color: pillBtn.accentFill
-                        ? root.colOnAccent
-                        : pillBtn.subtleDanger
-                            ? root.colErrorText
-                            : pillBtn.toggled
-                                ? root.colOnToggled
-                                : root.colText
-                }
-                StyledText {
-                    visible: pillBtn.label.length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignHCenter
-                    text: pillBtn.label
-                    font.pixelSize: Appearance.font.pixelSize.smaller
-                    font.weight: pillBtn.accentFill ? Font.DemiBold : Font.Medium
-                    color: pillBtn.accentFill
-                        ? root.colOnAccent
-                        : pillBtn.subtleDanger
-                            ? root.colErrorText
-                            : pillBtn.toggled
-                                ? root.colOnToggled
-                                : root.colText
-                }
-            }
-        }
-    }
+    component PillButton: ExComp.ExercisesPillButton { hostRoot: root }
 
     FileDialog {
         id: bodyPhotoDialog
@@ -743,6 +719,32 @@ Item {
                     }
 
                     PillButton {
+                        objectName: "exercisesUndoButton"
+                        iconName: "undo"
+                        enabled: root.backend?.canUndo ?? false
+                        opacity: enabled ? 1.0 : 0.45
+                        onClicked: root.backend?.undoLastAction()
+                        StyledToolTip { text: Translation.tr("Undo last action (Ctrl+Z)") }
+                    }
+
+                    PillButton {
+                        objectName: "exercisesCopyLastSessionButton"
+                        iconName: "content_copy"
+                        label: root.width >= 1020 ? Translation.tr("Copy Last") : ""
+                        onClicked: root.backend?.copyLastSession(root.backend?.selectedDate ?? "")
+                        StyledToolTip { text: Translation.tr("Copy exercises from last matching session") }
+                    }
+
+                    PillButton {
+                        objectName: "exercisesLogToJournalButton"
+                        visible: Boolean(HostServices.AlisIntergration?.nexusEnabled)
+                        iconName: "edit_note"
+                        label: root.width >= 1060 ? Translation.tr("Log Journal") : ""
+                        onClicked: root.backend?.logWorkoutToTodayJournal()
+                        StyledToolTip { text: Translation.tr("Log today's workout summary into Alis Nexus daily journal") }
+                    }
+
+                    PillButton {
                         objectName: "exercisesOpenSettingsButton"
                         iconName: "tune"
                         onClicked: {
@@ -766,40 +768,71 @@ Item {
 
                         Repeater {
                             model: root.backend?.routineOptions ?? []
-                            delegate: RippleButton {
-                                id: routineChip
+                            delegate: Row {
+                                id: routineWrap
                                 required property var modelData
-                                objectName: "exercisesRoutine_" + modelData.id
-                                implicitHeight: 28
-                                implicitWidth: routineChipRow.implicitWidth + 16
-                                buttonRadius: 14
-                                toggled: root.dayPlan.routine === modelData.id
-                                colBackground: toggled ? root.colAccentFill : root.colCardElevated
-                                colBackgroundHover: root.colCardHover
-                                colBackgroundToggled: root.colAccentFill
-                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.10)
-                                onClicked: root.backend?.applyTemplate(modelData.id, false)
-                                contentItem: Item {
-                                    Row {
-                                        id: routineChipRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
-                                        MaterialSymbol {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: routineChip.modelData.icon
-                                            iconSize: 14
-                                            color: routineChip.toggled ? root.colOnAccent : root.colSubtext
-                                        }
-                                        StyledText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: Translation.tr(routineChip.modelData.label)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: routineChip.toggled ? Font.DemiBold : Font.Normal
-                                            color: routineChip.toggled ? root.colOnAccent : root.colText
+                                spacing: 3
+
+                                RippleButton {
+                                    id: routineChip
+                                    objectName: "exercisesRoutine_" + routineWrap.modelData.id
+                                    implicitHeight: 28
+                                    implicitWidth: routineChipRow.implicitWidth + 16
+                                    buttonRadius: 14
+                                    toggled: root.dayPlan.routine === routineWrap.modelData.id || (routineWrap.modelData.custom === true && root.dayPlan.title === routineWrap.modelData.label)
+                                    colBackground: toggled ? root.colAccentFill : root.colCardElevated
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colAccentFill
+                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.10)
+                                    onClicked: root.backend?.applyTemplate(routineWrap.modelData.id, false)
+                                    contentItem: Item {
+                                        Row {
+                                            id: routineChipRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+                                            MaterialSymbol {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: routineWrap.modelData.icon
+                                                iconSize: 14
+                                                color: routineChip.toggled ? root.colOnAccent : root.colSubtext
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: routineWrap.modelData.custom ? routineWrap.modelData.label : Translation.tr(routineWrap.modelData.label)
+                                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                                font.weight: routineChip.toggled ? Font.DemiBold : Font.Normal
+                                                color: routineChip.toggled ? root.colOnAccent : root.colText
+                                            }
                                         }
                                     }
                                 }
+
+                                RippleButton {
+                                    objectName: "exercisesDeleteTemplate_" + routineWrap.modelData.id
+                                    visible: Boolean(routineWrap.modelData.custom)
+                                    implicitHeight: 28
+                                    implicitWidth: 24
+                                    buttonRadius: 12
+                                    colBackground: root.colCardElevated
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: root.backend?.deleteCustomTemplate(routineWrap.modelData.id)
+                                    contentItem: MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: "close"
+                                        iconSize: 13
+                                        color: root.colSubtext
+                                    }
+                                    StyledToolTip { text: Translation.tr("Delete custom template") }
+                                }
                             }
+                        }
+
+                        PillButton {
+                            objectName: "exercisesSaveTemplateButton"
+                            iconName: root.showSaveTemplateBar ? "close" : "bookmark_add"
+                            label: Translation.tr("Save Template")
+                            toggled: root.showSaveTemplateBar
+                            onClicked: root.showSaveTemplateBar = !root.showSaveTemplateBar
                         }
                     }
 
@@ -810,11 +843,44 @@ Item {
                         StyledText {
                             objectName: "exercisesSummaryStatsText"
                             text: root.dayPlan.completedExercises + "/" + root.dayPlan.totalExercises + " " + Translation.tr("done")
-                                + " · " + root.dayPlan.volumeKg + " kg"
+                                + " · " + root.formatWeightDisplay(root.dayPlan.volumeKg, 0)
                                 + " · " + root.summary.currentStreakDays + "d " + Translation.tr("streak")
                             font.pixelSize: Appearance.font.pixelSize.smallest
                             font.weight: Font.Medium
                             color: root.colSubtext
+                        }
+                    }
+                }
+
+                RowLayout {
+                    visible: root.showSaveTemplateBar
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    TrackerTextField {
+                        id: templateNameField
+                        objectName: "exercisesTemplateNameField"
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        placeholderText: Translation.tr("Template name (e.g. Upper Hypertrophy)…")
+                        onAccepted: {
+                            if (root.backend?.saveCurrentDayAsTemplate(text)) {
+                                text = ""
+                                root.showSaveTemplateBar = false
+                            }
+                        }
+                    }
+
+                    PillButton {
+                        objectName: "exercisesSaveTemplateConfirmButton"
+                        iconName: "check"
+                        label: Translation.tr("Save")
+                        toggled: root.showSaveTemplateBar
+                        onClicked: {
+                            if (root.backend?.saveCurrentDayAsTemplate(templateNameField.text)) {
+                                templateNameField.text = ""
+                                root.showSaveTemplateBar = false
+                            }
                         }
                     }
                 }
@@ -1250,8 +1316,10 @@ Item {
                                                             parts.push(String(searchItemBtn.modelData.category || "").toUpperCase())
                                                         if (searchItemBtn.modelData.equipment)
                                                             parts.push(searchItemBtn.modelData.equipment)
-                                                        if (Number(searchItemBtn.modelData.weight) > 0)
-                                                            parts.push("Last: " + searchItemBtn.modelData.sets + "×" + searchItemBtn.modelData.reps + " · " + searchItemBtn.modelData.weight + " kg")
+                                                        if (Number(searchItemBtn.modelData.weight) > 0) {
+                                                            const histUnit = searchItemBtn.modelData.weightUnit === "lb" ? "lb" : "kg"
+                                                            parts.push("Last: " + searchItemBtn.modelData.sets + "×" + searchItemBtn.modelData.reps + " · " + searchItemBtn.modelData.weight + " " + histUnit)
+                                                        }
                                                         return parts.join(" · ")
                                                     }
                                                     font.pixelSize: Appearance.font.pixelSize.smallest
@@ -1367,8 +1435,9 @@ Item {
                             required property int index
                             objectName: "exerciseItem_" + modelData.id
                             readonly property bool isInspected: root.inspectedExerciseId === modelData.id
+                            property bool setDetailsExpanded: false
                             width: checklistView.width
-                            implicitHeight: Math.max(50, exInnerRow.implicitHeight + 14)
+                            implicitHeight: Math.max(50, exCardCol.implicitHeight + 14)
                             radius: Appearance.rounding.small
                             color: exRow.isInspected
                                 ? root.colBannerBg
@@ -1378,11 +1447,18 @@ Item {
                             border.width: exRow.isInspected ? 1.5 : 0
                             border.color: exRow.isInspected ? root.colAccent : "transparent"
 
-                            RowLayout {
-                                id: exInnerRow
+                            ColumnLayout {
+                                id: exCardCol
                                 anchors.fill: parent
                                 anchors.leftMargin: 10
                                 anchors.rightMargin: 8
+                                anchors.topMargin: 6
+                                anchors.bottomMargin: 6
+                                spacing: 5
+
+                            RowLayout {
+                                id: exInnerRow
+                                Layout.fillWidth: true
                                 spacing: 8
 
                                 RippleButton {
@@ -1572,6 +1648,140 @@ Item {
                                     }
                                 }
                             }
+
+                            Flow {
+                                visible: (exRow.modelData.sets ?? 0) >= 1 && (exRow.modelData.sets ?? 0) <= 8
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 36
+                                spacing: 4
+
+                                Repeater {
+                                    model: Math.min(8, Math.max(0, Number(exRow.modelData.sets ?? 0)))
+                                    delegate: RippleButton {
+                                        required property int index
+                                        readonly property bool setDone: Array.isArray(exRow.modelData.setLogs) && exRow.modelData.setLogs[index]
+                                            ? exRow.modelData.setLogs[index].done === true
+                                            : (index < Number(exRow.modelData.completedSets ?? 0))
+                                        objectName: "exerciseSetChip_" + exRow.modelData.id + "_" + index
+                                        implicitHeight: 20
+                                        implicitWidth: 32
+                                        buttonRadius: 6
+                                        toggled: setDone
+                                        colBackground: setDone ? Qt.alpha(root.colAccentFill, 0.22) : root.colInputBg
+                                        colBackgroundHover: root.colCardHover
+                                        colBackgroundToggled: root.colAccentFill
+                                        colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.1)
+                                        onClicked: root.backend?.toggleExerciseSetLog(exRow.modelData.id, index)
+                                        contentItem: StyledText {
+                                            anchors.centerIn: parent
+                                            text: "S" + (index + 1)
+                                            horizontalAlignment: Text.AlignHCenter
+                                            font.family: Appearance.font.family.monospace
+                                            font.pixelSize: 10
+                                            font.weight: setDone ? Font.Bold : Font.Normal
+                                            color: setDone ? root.colOnAccent : root.colSubtext
+                                        }
+                                    }
+                                }
+
+                                RippleButton {
+                                    objectName: "exerciseSetDetailsToggle_" + exRow.modelData.id
+                                    implicitHeight: 20
+                                    implicitWidth: 24
+                                    buttonRadius: 6
+                                    toggled: exRow.setDetailsExpanded
+                                    colBackground: root.colInputBg
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colAccentFill
+                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.1)
+                                    onClicked: exRow.setDetailsExpanded = !exRow.setDetailsExpanded
+                                    contentItem: MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: exRow.setDetailsExpanded ? "expand_less" : "tune"
+                                        iconSize: 13
+                                        color: exRow.setDetailsExpanded ? root.colOnAccent : root.colSubtext
+                                    }
+                                    StyledToolTip { text: Translation.tr("Edit per-set weight & reps") }
+                                }
+                            }
+
+                            ColumnLayout {
+                                id: setDetailsEditor
+                                objectName: "exerciseSetDetailsEditor_" + exRow.modelData.id
+                                visible: exRow.setDetailsExpanded && (exRow.modelData.sets ?? 0) >= 1 && (exRow.modelData.sets ?? 0) <= 8
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 36
+                                spacing: 4
+
+                                Repeater {
+                                    model: Math.min(8, Math.max(0, Number(exRow.modelData.sets ?? 0)))
+                                    delegate: RowLayout {
+                                        required property int index
+                                        readonly property var setEntry: Array.isArray(exRow.modelData.setLogs) ? exRow.modelData.setLogs[index] : null
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        StyledText {
+                                            Layout.preferredWidth: 24
+                                            text: "S" + (index + 1)
+                                            font.family: Appearance.font.family.monospace
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                            color: root.colSubtext
+                                        }
+
+                                        TrackerTextField {
+                                            objectName: "exerciseSetWeightField_" + exRow.modelData.id + "_" + index
+                                            Layout.preferredWidth: 64
+                                            Layout.preferredHeight: 26
+                                            leftPadding: 8
+                                            rightPadding: 8
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                            text: String(setEntry?.weight ?? exRow.modelData.weight ?? 0)
+                                            onEditingFinished: {
+                                                const v = Number(text.trim())
+                                                if (!isNaN(v) && v >= 0)
+                                                    root.backend?.updateExerciseSetLog(exRow.modelData.id, index, { weight: v })
+                                                else
+                                                    text = String(setEntry?.weight ?? exRow.modelData.weight ?? 0)
+                                            }
+                                        }
+
+                                        StyledText {
+                                            text: String(exRow.modelData.weightUnit || root.backend?.preferences?.weightUnit || "kg")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
+
+                                        StyledText {
+                                            text: "×"
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
+
+                                        TrackerTextField {
+                                            objectName: "exerciseSetRepsField_" + exRow.modelData.id + "_" + index
+                                            Layout.preferredWidth: 68
+                                            Layout.preferredHeight: 26
+                                            leftPadding: 8
+                                            rightPadding: 8
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            text: String(setEntry?.reps ?? exRow.modelData.reps ?? "10")
+                                            onEditingFinished: {
+                                                const clean = text.trim()
+                                                if (clean.length > 0)
+                                                    root.backend?.updateExerciseSetLog(exRow.modelData.id, index, { reps: clean })
+                                                else
+                                                    text = String(setEntry?.reps ?? exRow.modelData.reps ?? "10")
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                            }
                         }
                     }
 
@@ -1687,7 +1897,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: root.summary.latestWeightKg > 0
-                                    ? (Translation.tr("Latest:") + " " + root.summary.latestWeightKg + " kg"
+                                    ? (Translation.tr("Latest:") + " " + root.formatWeightDisplay(root.summary.latestWeightKg, 1)
                                         + (root.summary.latestBodyFatPct > 0 ? (" · " + root.summary.latestBodyFatPct + "% BF") : ""))
                                     : Translation.tr("Post-workout photo & body check-ins")
                                 font.pixelSize: Appearance.font.pixelSize.smallest
@@ -1710,6 +1920,14 @@ Item {
                             label: Translation.tr("Compare")
                             toggled: root.bodyGalleryMode === "compare"
                             onClicked: root.bodyGalleryMode = "compare"
+                        }
+
+                        PillButton {
+                            objectName: "bodyViewProgressButton"
+                            iconName: "monitoring"
+                            label: Translation.tr("Progress")
+                            toggled: root.bodyGalleryMode === "progress"
+                            onClicked: root.bodyGalleryMode = "progress"
                         }
                     }
 
@@ -1959,10 +2177,14 @@ Item {
 
                                         StyledText {
                                             visible: bcCard.modelData.weightKg > 0
-                                            text: bcCard.modelData.weightKg + " kg"
-                                                + (bcCard.modelData.hasWeightDelta
-                                                    ? (" (" + (bcCard.modelData.weightDeltaKg > 0 ? "+" : "") + bcCard.modelData.weightDeltaKg + " kg)")
-                                                    : "")
+                                            text: {
+                                                const unitStr = root.preferredWeightUnit === "lb" ? "lb" : "kg"
+                                                const deltaDisp = root.kgToDisplayWeight(bcCard.modelData.weightDeltaKg, 1)
+                                                return root.formatWeightDisplay(bcCard.modelData.weightKg, 1)
+                                                    + (bcCard.modelData.hasWeightDelta
+                                                        ? (" (" + (deltaDisp > 0 ? "+" : "") + deltaDisp.toFixed(1) + " " + unitStr + ")")
+                                                        : "")
+                                            }
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             font.weight: Font.Medium
                                             color: root.colAccent
@@ -2010,686 +2232,61 @@ Item {
                         }
                     }
 
-                    // Mode B: Before / After Side-by-Side Comparison
-                    Item {
-                        objectName: "bodyBeforeAfterPanel"
-                        visible: root.bodyGalleryMode === "compare"
+                    // Mode B: Externalized Before / After Side-by-Side Comparison
+                    Loader {
+                        id: bodyBeforeAfterPanelLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: 140
-
-                        StyledText {
-                            anchors.centerIn: parent
-                            visible: root.checkins.length === 0
-                            text: Translation.tr("Add at least two check-ins to compare progress.")
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            color: root.colSubtext
+                        active: root.inspectedExercise === null && root.bodyGalleryMode === "compare"
+                        visible: active
+                        asynchronous: false
+                        function _syncSource(): void {
+                            if (active && status === Loader.Null)
+                                setSource(Qt.resolvedUrl("components/BodyBeforeAfterPanel.qml"), { hostRoot: root });
+                            else if (!active)
+                                source = "";
                         }
+                        onActiveChanged: _syncSource()
+                        Component.onCompleted: _syncSource()
+                    }
 
-                        RowLayout {
-                            anchors.fill: parent
-                            visible: root.checkins.length > 0
-                            spacing: 8
-
-                            Repeater {
-                                model: root.checkins.length > 0
-                                    ? [
-                                        { tag: Translation.tr("Baseline"), data: root.baselineCheckin },
-                                        { tag: Translation.tr("Latest"), data: root.latestCheckin }
-                                    ]
-                                    : []
-                                delegate: Rectangle {
-                                    id: cmpCard
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.minimumWidth: 0
-                                    radius: Appearance.rounding.small
-                                    color: root.colCardElevated
-                                    border.width: 0
-                                    clip: true
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        spacing: 6
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            text: cmpCard.modelData.tag + " · " + (cmpCard.modelData.data?.date ?? "")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            radius: 8
-                                            color: root.colCard
-                                            clip: true
-
-                                            Image {
-                                                anchors.fill: parent
-                                                visible: Boolean(cmpCard.modelData.data?.hasPhoto)
-                                                asynchronous: true
-                                                cache: false
-                                                sourceSize: Qt.size(480, 480)
-                                                fillMode: Image.PreserveAspectCrop
-                                                source: cmpCard.modelData.data?.photoUrl ?? ""
-                                            }
-
-                                            MaterialSymbol {
-                                                anchors.centerIn: parent
-                                                visible: !cmpCard.modelData.data?.hasPhoto
-                                                text: "hide_image"
-                                                iconSize: 28
-                                                color: root.colSubtext
-                                            }
-                                        }
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            text: ((cmpCard.modelData.data?.weightKg ?? 0) > 0 ? (cmpCard.modelData.data.weightKg + " kg") : "—")
-                                                + ((cmpCard.modelData.data?.bodyFatPct ?? 0) > 0 ? (" · " + cmpCard.modelData.data.bodyFatPct + "% BF") : "")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colAccent
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-                                }
-                            }
+                    // Mode C: Externalized Weekly Volume Chart, Weight Trend & Personal Records
+                    Loader {
+                        id: bodyProgressPanelLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 160
+                        active: root.inspectedExercise === null && root.bodyGalleryMode === "progress"
+                        visible: active
+                        asynchronous: false
+                        function _syncSource(): void {
+                            if (active && status === Loader.Null)
+                                setSource(Qt.resolvedUrl("components/BodyProgressPanel.qml"), { hostRoot: root });
+                            else if (!active)
+                                source = "";
                         }
+                        onActiveChanged: _syncSource()
+                        Component.onCompleted: _syncSource()
                     }
                 }
 
-                // Exercise Detail Panel (Demo, Front/Back Muscle Map, Profile, Instructions & Tips)
-                ColumnLayout {
-                    id: exerciseDetailPanel
-                    objectName: "exercisesDetailPanel"
-                    visible: root.inspectedExercise !== null
+                // Externalized Exercise Detail Panel (Demo, Front/Back Muscle Map, Profile, Instructions & Tips)
+                Loader {
+                    id: exerciseDetailPanelLoader
                     anchors.fill: parent
                     anchors.margins: 12
-                    spacing: 10
-
-                    readonly property var detail: root.inspectedDetail
-                    readonly property string previewUrl: String(detail?.previewUrl || "")
-                    readonly property string animUrl: String(detail?.animationUrl || "")
-                    readonly property bool hasMedia: previewUrl.length > 0 || animUrl.length > 0
-
-                    // Detail Header: Back to Body Tracker + Title + Quick Rest Timer
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 8
-
-                        PillButton {
-                            objectName: "exercisesDetailBackButton"
-                            iconName: "arrow_back"
-                            label: Translation.tr("Body Tracker")
-                            onClicked: root.inspectedExerciseId = ""
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 0
-
-                            StyledText {
-                                objectName: "exercisesDetailTitle"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || ""
-                                font.pixelSize: Appearance.font.pixelSize.normal
-                                font.weight: Font.Bold
-                                color: root.colText
-                                elide: Text.ElideRight
-                            }
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: {
-                                    const ex = root.inspectedExercise
-                                    const dt = exerciseDetailPanel.detail
-                                    const parts = []
-                                    parts.push(dt?.isLinkedToNexus ? Translation.tr("Nexus Exercise") : Translation.tr("Custom Exercise"))
-                                    if (dt?.level)
-                                        parts.push(dt.level)
-                                    if (ex)
-                                        parts.push(root.backend?.formatExerciseTarget(ex) ?? "")
-                                    return parts.filter(p => p.length > 0).join(" · ")
-                                }
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        PillButton {
-                            objectName: "exercisesDetailRestButton"
-                            iconName: "timer"
-                            label: root.inspectedExercise ? (root.inspectedExercise.restSec + "s") : ""
-                            onClicked: {
-                                if (root.inspectedExercise)
-                                    root.backend?.startRestTimer(root.inspectedExercise.restSec, root.inspectedExercise.name)
-                            }
-                            StyledToolTip { text: Translation.tr("Start rest countdown on Timer Edgebar") }
-                        }
+                    active: root.inspectedExercise !== null
+                    visible: active
+                    asynchronous: false
+                    function _syncSource(): void {
+                        if (active && status === Loader.Null)
+                            setSource(Qt.resolvedUrl("components/ExercisesDetailPanel.qml"), { hostRoot: root });
+                        else if (!active)
+                            source = "";
                     }
-
-                    Flickable {
-                        id: detailFlickable
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumWidth: 0
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        contentWidth: width
-                        contentHeight: detailContentCol.implicitHeight
-
-                        ColumnLayout {
-                            id: detailContentCol
-                            width: detailFlickable.width
-                            spacing: 10
-
-                            // 1. Demo Media Frame
-                            Rectangle {
-                                objectName: "exercisesDetailMediaCard"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                implicitHeight: mediaCol.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colCardElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: mediaCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 8
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 6
-
-                                        MaterialSymbol {
-                                            text: "play_circle"
-                                            iconSize: 16
-                                            color: root.colAccent
-                                        }
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            text: Translation.tr("Form & Technique Demo")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                            elide: Text.ElideRight
-                                        }
-
-                                        PillButton {
-                                            objectName: "exercisesDetailPlayDemoButton"
-                                            visible: exerciseDetailPanel.animUrl.length > 0
-                                            implicitHeight: 26
-                                            toggled: root.inspectedExercise !== null && exerciseDetailPanel.animUrl.length > 0 && root.detailDemoPlaying
-                                            iconName: root.detailDemoPlaying ? "pause" : "play_arrow"
-                                            label: root.detailDemoPlaying ? Translation.tr("Pause Demo") : Translation.tr("Play Demo")
-                                            onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        implicitHeight: Math.round(Math.max(150, Math.min(220, width * 0.56)))
-                                        radius: Appearance.rounding.small
-                                        color: root.colCard
-                                        clip: true
-
-                                        Image {
-                                            id: exDetailPreviewImg
-                                            objectName: "exercisesDetailPreviewImage"
-                                            anchors.fill: parent
-                                            visible: exerciseDetailPanel.hasMedia
-                                                && !(root.detailDemoPlaying && exDetailAnimImg.visible && exDetailAnimImg.status === AnimatedImage.Ready)
-                                            source: exerciseDetailPanel.previewUrl.length > 0
-                                                ? exerciseDetailPanel.previewUrl
-                                                : exerciseDetailPanel.animUrl
-                                            sourceSize: Qt.size(480, 360)
-                                            fillMode: Image.PreserveAspectFit
-                                            asynchronous: true
-                                            cache: false
-                                        }
-
-                                        AnimatedImage {
-                                            id: exDetailAnimImg
-                                            objectName: "exercisesDetailAnimatedImage"
-                                            anchors.fill: parent
-                                            visible: root.inspectedExercise !== null
-                                                && root.detailDemoPlaying
-                                                && exerciseDetailPanel.animUrl.length > 0
-                                            source: visible ? exerciseDetailPanel.animUrl : ""
-                                            fillMode: Image.PreserveAspectFit
-                                            playing: visible && status === AnimatedImage.Ready && root.presentationActive && root.visible
-                                            asynchronous: true
-                                            cache: false
-                                        }
-
-                                        ColumnLayout {
-                                            visible: !exerciseDetailPanel.hasMedia
-                                            anchors.centerIn: parent
-                                            spacing: 6
-
-                                            Canvas {
-                                                id: fallbackEqCanvas
-                                                Layout.alignment: Qt.AlignHCenter
-                                                width: 40
-                                                height: 40
-                                                readonly property string eqStr: String(exerciseDetailPanel.detail?.equipment || "body only")
-                                                readonly property color strokeCol: root.colAccent
-                                                onEqStrChanged: if (visible) requestPaint()
-                                                onStrokeColChanged: if (visible) requestPaint()
-                                                onVisibleChanged: if (visible) requestPaint()
-                                                onPaint: {
-                                                    const ctx = getContext("2d")
-                                                    ExerciseAnatomyData.paintEquipmentIcon(ctx, width, height, eqStr, String(strokeCol))
-                                                }
-                                            }
-
-                                            StyledText {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                text: Translation.tr("No demo animation linked in Nexus note")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 2. Front / Back Body Muscle Focus Map (from Nexus Anatomy)
-                            Rectangle {
-                                objectName: "exercisesDetailAnatomyCard"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                implicitHeight: anatomyCol.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colCardElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: anatomyCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 8
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 8
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            text: Translation.tr("Target Muscle Focus (Front / Back)")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Row {
-                                            spacing: 5
-                                            Rectangle {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                width: 8
-                                                height: 8
-                                                radius: 4
-                                                color: root.colAccent
-                                            }
-                                            StyledText {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: Translation.tr("Primary")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                            Item { width: 4; height: 1 }
-                                            Rectangle {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                width: 8
-                                                height: 8
-                                                radius: 4
-                                                color: root.colSecondaryMuscle
-                                            }
-                                            StyledText {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: Translation.tr("Secondary")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                        }
-                                    }
-
-                                    Canvas {
-                                        id: detailBodyMapCanvas
-                                        objectName: "exercisesDetailBodyMapCanvas"
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        implicitHeight: Math.max(250, Math.min(340, Math.round(width * 0.86)))
-                                        readonly property var pList: exerciseDetailPanel.detail?.primaryMuscles ?? []
-                                        readonly property var sList: exerciseDetailPanel.detail?.secondaryMuscles ?? []
-                                        readonly property color pCol: root.colAccent
-                                        readonly property color sCol: root.colSecondaryMuscle
-                                        readonly property color bgCol: root.colCardElevated
-
-                                        onPListChanged: if (visible) requestPaint()
-                                        onSListChanged: if (visible) requestPaint()
-                                        onPColChanged: if (visible) requestPaint()
-                                        onSColChanged: if (visible) requestPaint()
-                                        onBgColChanged: if (visible) requestPaint()
-                                        onWidthChanged: if (visible) requestPaint()
-                                        onHeightChanged: if (visible) requestPaint()
-                                        onVisibleChanged: if (visible) requestPaint()
-
-                                        onPaint: {
-                                            const ctx = getContext("2d")
-                                            const bodyFill = String(Qt.tint(root.colCard, Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.14)))
-                                            const bodyStroke = String(Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.52))
-                                            const muscleFill = String(Qt.tint(root.colCard, Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.22)))
-                                            const muscleStroke = String(root.colCardElevated)
-                                            ExerciseAnatomyData.paintAnatomyMap(ctx, width, height, pList, sList, {
-                                                bodyFill: bodyFill,
-                                                bodyStroke: bodyStroke,
-                                                muscleFill: muscleFill,
-                                                muscleStroke: muscleStroke,
-                                                secondaryFill: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.52)),
-                                                secondaryStroke: String(sCol),
-                                                secondaryGlowOuter: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.03)),
-                                                secondaryGlowInner: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.12)),
-                                                secondaryRim: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.22)),
-                                                primaryFill: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.62)),
-                                                primaryStroke: String(pCol),
-                                                primaryGlowOuter: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.04)),
-                                                primaryGlowInner: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.14)),
-                                                primaryRim: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.24)),
-                                                labelColor: String(root.colSubtext)
-                                            })
-                                        }
-                                    }
-
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 5
-
-                                        Repeater {
-                                            model: exerciseDetailPanel.detail?.primaryMuscles ?? []
-                                            delegate: Rectangle {
-                                                required property string modelData
-                                                radius: 10
-                                                implicitHeight: 22
-                                                implicitWidth: primChipTxt.implicitWidth + 14
-                                                color: root.colBannerBg
-                                                StyledText {
-                                                    id: primChipTxt
-                                                    anchors.centerIn: parent
-                                                    text: Translation.tr("Primary") + ": " + modelData
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: Font.DemiBold
-                                                    color: root.colOnBanner
-                                                }
-                                            }
-                                        }
-
-                                        Repeater {
-                                            model: exerciseDetailPanel.detail?.secondaryMuscles ?? []
-                                            delegate: Rectangle {
-                                                required property string modelData
-                                                radius: 10
-                                                implicitHeight: 22
-                                                implicitWidth: secChipTxt.implicitWidth + 14
-                                                color: root.colInputBg
-                                                StyledText {
-                                                    id: secChipTxt
-                                                    anchors.centerIn: parent
-                                                    text: Translation.tr("Secondary") + ": " + modelData
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colText
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 3. Movement Profile & Equipment
-                            Rectangle {
-                                objectName: "exercisesDetailProfileCard"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                implicitHeight: profileGrid.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colCardElevated
-                                border.width: 0
-
-                                RowLayout {
-                                    id: profileGrid
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 10
-
-                                    Rectangle {
-                                        Layout.preferredWidth: 38
-                                        Layout.preferredHeight: 38
-                                        radius: 8
-                                        color: root.colCard
-
-                                        Canvas {
-                                            anchors.fill: parent
-                                            anchors.margins: 6
-                                            readonly property string eqName: String(exerciseDetailPanel.detail?.equipment || "body only")
-                                            readonly property color eqCol: root.colAccent
-                                            onEqNameChanged: if (visible) requestPaint()
-                                            onEqColChanged: if (visible) requestPaint()
-                                            onVisibleChanged: if (visible) requestPaint()
-                                            onPaint: {
-                                                const ctx = getContext("2d")
-                                                ExerciseAnatomyData.paintEquipmentIcon(ctx, width, height, eqName, String(eqCol))
-                                            }
-                                        }
-                                    }
-
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 12
-
-                                        Column {
-                                            spacing: 1
-                                            StyledText {
-                                                text: Translation.tr("Equipment")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                            StyledText {
-                                                text: exerciseDetailPanel.detail?.equipment || Translation.tr("Body only")
-                                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                                font.weight: Font.DemiBold
-                                                color: root.colText
-                                            }
-                                        }
-
-                                        Column {
-                                            visible: String(exerciseDetailPanel.detail?.force || "").length > 0
-                                            spacing: 1
-                                            StyledText {
-                                                text: Translation.tr("Force")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                            StyledText {
-                                                text: exerciseDetailPanel.detail?.force || ""
-                                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                                font.weight: Font.DemiBold
-                                                color: root.colText
-                                            }
-                                        }
-
-                                        Column {
-                                            visible: String(exerciseDetailPanel.detail?.mechanic || "").length > 0
-                                            spacing: 1
-                                            StyledText {
-                                                text: Translation.tr("Mechanic")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                            StyledText {
-                                                text: exerciseDetailPanel.detail?.mechanic || ""
-                                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                                font.weight: Font.DemiBold
-                                                color: root.colText
-                                            }
-                                        }
-
-                                        Column {
-                                            visible: String(exerciseDetailPanel.detail?.level || "").length > 0
-                                            spacing: 1
-                                            StyledText {
-                                                text: Translation.tr("Level")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                            StyledText {
-                                                text: exerciseDetailPanel.detail?.level || ""
-                                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                                font.weight: Font.DemiBold
-                                                color: root.colText
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 4. How to Perform (Steps from Nexus note)
-                            Rectangle {
-                                objectName: "exercisesDetailStepsCard"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                implicitHeight: stepsCol.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colCardElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: stepsCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 6
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        text: Translation.tr("How to Perform")
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        font.weight: Font.DemiBold
-                                        color: root.colText
-                                    }
-
-                                    StyledText {
-                                        visible: Boolean(exerciseDetailPanel.detail?.loading)
-                                        Layout.fillWidth: true
-                                        text: Translation.tr("Loading instructions from Nexus…")
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        color: root.colSubtext
-                                    }
-
-                                    StyledText {
-                                        visible: !Boolean(exerciseDetailPanel.detail?.loading)
-                                            && (exerciseDetailPanel.detail?.steps?.length ?? 0) === 0
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
-                                        text: String(root.inspectedExercise?.notes || "").length > 0
-                                            ? root.inspectedExercise.notes
-                                            : Translation.tr("No step-by-step instructions recorded for this exercise.")
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        color: root.colSubtext
-                                    }
-
-                                    Repeater {
-                                        model: exerciseDetailPanel.detail?.steps ?? []
-                                        delegate: RowLayout {
-                                            required property string modelData
-                                            required property int index
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            spacing: 6
-
-                                            StyledText {
-                                                Layout.alignment: Qt.AlignTop
-                                                text: String(index + 1) + "."
-                                                font.family: Appearance.font.family.monospace
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.Bold
-                                                color: root.colAccent
-                                            }
-
-                                            StyledText {
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                wrapMode: Text.WordWrap
-                                                text: modelData
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colText
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 5. Personal Tips & Notes from Nexus
-                            Rectangle {
-                                objectName: "exercisesDetailTipsCard"
-                                visible: (exerciseDetailPanel.detail?.tips?.length ?? 0) > 0
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                implicitHeight: tipsCol.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colCardElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: tipsCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 4
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        text: Translation.tr("Tips & Cues")
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        font.weight: Font.DemiBold
-                                        color: root.colText
-                                    }
-
-                                    Repeater {
-                                        model: exerciseDetailPanel.detail?.tips ?? []
-                                        delegate: StyledText {
-                                            required property string modelData
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            wrapMode: Text.WordWrap
-                                            text: "• " + modelData
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    onActiveChanged: _syncSource()
+                    Component.onCompleted: _syncSource()
                 }
             }
         }
@@ -2736,7 +2333,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: (root.previewCheckin?.date ?? "")
-                            + ((root.previewCheckin?.weightKg ?? 0) > 0 ? (" · " + root.previewCheckin.weightKg + " kg") : "")
+                            + ((root.previewCheckin?.weightKg ?? 0) > 0 ? (" · " + root.formatWeightDisplay(root.previewCheckin.weightKg, 1)) : "")
                         font.pixelSize: Appearance.font.pixelSize.normal
                         font.weight: Font.Bold
                         color: root.colText

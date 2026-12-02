@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs
@@ -10,6 +9,7 @@ import qs.modules.common
 import qs.modules.common.widgets
 import "NexusPlannerProjection.js" as PlannerProjection
 import "NexusExerciseAnatomyData.js" as ExerciseAnatomyData
+import "NexusVimEngine.js" as VimEngine
 
 FocusScope {
     id: root
@@ -37,6 +37,30 @@ FocusScope {
     property bool cursorBlinkOn: true
     property bool transitionSettled: true
     property string liveDateTimeStr: root.formatHomepageDateTime(new Date())
+
+    Component.onDestruction: {
+        const timers = [
+            treeElectricIntervalTimer, treeElectricSweepTimer, homepageLiveClockTimer,
+            themeSettleTimer, ribbonLeaveGraceTimer,
+            explorerLeaveGraceTimer, fileSearchDebounceTimer, fileFilterPreeditTimer,
+            mainTabsGraceTimer, viewLruEvictTimer
+        ];
+        for (const t of timers) {
+            try { if (t && t.running) t.stop(); } catch (_) {}
+        }
+        const loaders = [
+            localGraphLoader, homepageGlobeLoader, fullGraphLoader,
+            collectionViewLoader, documentViewLoader, canvasViewLoader,
+            databaseViewLoader, secondaryPaneLoader, vaultGraphLoader,
+            commandPaletteLoader, contextMenuLoader, renameDialogLoader,
+            tagActionDialogLoader, historyModalLoader, newNoteModalLoader
+        ];
+        for (const l of loaders) {
+            if (!l) continue;
+            try { l.active = false; } catch (_) {}
+            try { if (l.source && String(l.source).length > 0) l.source = ""; } catch (_) {}
+        }
+    }
 
     TapHandler {
         acceptedButtons: Qt.BackButton | Qt.ForwardButton
@@ -242,9 +266,10 @@ FocusScope {
         root.tagDialogIncludeSubtags = true;
         root.tagDialogOpen = true;
         Qt.callLater(() => {
-            if (root.tagDialogOpen && typeof tagActionInput !== "undefined") {
-                tagActionInput.forceActiveFocus();
-                tagActionInput.selectAll();
+            const inp = tagActionDialogLoader.item?.tagActionInput ?? null;
+            if (root.tagDialogOpen && inp) {
+                inp.forceActiveFocus();
+                inp.selectAll();
             }
         });
     }
@@ -270,7 +295,10 @@ FocusScope {
     readonly property var _docBodyEditor: documentViewLoader.item?.bodyEditor ?? null
     readonly property var _docVimEditor: documentViewLoader.item?.vimEditor ?? null
     readonly property var _docVimPane: documentViewLoader.item?.vimPane ?? null
-    readonly property var _commandPaletteSearchInput: commandPaletteOverlay.searchInput ?? null
+    readonly property var commandPaletteOverlay: commandPaletteLoader.item
+    readonly property var _commandPaletteSearchInput: commandPaletteOverlay?.searchInput ?? null
+    readonly property var localGraphCanvas: localGraphLoader.item
+    readonly property var vaultGraphCanvas: vaultGraphLoader.item
     readonly property var _newNoteApiSearchInput: newNoteModalLoader.item?.searchInput ?? null
 
     function setNewNoteSearchDraft(draft: string): void {
@@ -340,9 +368,10 @@ FocusScope {
         root.renameDialogNewName = parts[parts.length - 1] || "";
         root.renameDialogOpen = true;
         Qt.callLater(() => {
-            if (root.renameDialogOpen && typeof renameInput !== "undefined") {
-                renameInput.forceActiveFocus();
-                renameInput.selectAll();
+            const inp = renameDialogLoader.item?.renameInput ?? null;
+            if (root.renameDialogOpen && inp) {
+                inp.forceActiveFocus();
+                inp.selectAll();
             }
         });
     }
@@ -851,9 +880,28 @@ FocusScope {
         }
     }
 
+    property string _pendingToggleExerciseId: ""
+
+    function _flushPendingExerciseToggle(): void {
+        if (!root._pendingToggleExerciseId)
+            return;
+        const svc = root.exercisesTrackerService;
+        if (!svc || !svc.ready)
+            return;
+        const pendingId = root._pendingToggleExerciseId;
+        root._pendingToggleExerciseId = "";
+        root.toggleTodayExercise(pendingId);
+    }
+
+    onExercisesTrackerServiceChanged: root._flushPendingExerciseToggle()
+
     Connections {
         target: root.exercisesTrackerService
         ignoreUnknownSignals: true
+        function onReadyChanged() {
+            root._flushPendingExerciseToggle();
+            root._exercisesBridgeRevision += 1;
+        }
         function onStateUpdated() {
             root._exercisesBridgeRevision += 1;
             root.plannerRevision += 1;
@@ -976,6 +1024,8 @@ FocusScope {
     }
 
     function openExercisesTracker(dateStr = ""): void {
+        if (HostServices.AlisIntergration && typeof HostServices.AlisIntergration.demandExercisesTracker === "function")
+            HostServices.AlisIntergration.demandExercisesTracker();
         GlobalStates.dashboardPageId = "exercisesTracker";
         if (typeof Config !== "undefined" && Config && typeof Config.setNestedValue === "function")
             Config.setNestedValue("dashboard.lastPageId", "exercisesTracker");
@@ -988,6 +1038,147 @@ FocusScope {
             return;
         }
         GlobalStates.dashboardOpen = true;
+    }
+
+    // ── Daily Pulse helpers (Tasks · Focus/SR · Check-in) + Today Exercise Toggle ──
+    property string dailyPulseTab: "tasks" // "tasks" | "focus" | "checkin"
+    onDailyPulseTabChanged: {
+        if (dailyPulseTab === "focus"
+                && HostServices.AlisIntergration?.spacedRepetitionEnabled
+                && typeof HostServices.AlisIntergration.demandSpacedRepetition === "function") {
+            HostServices.AlisIntergration.demandSpacedRepetition();
+        }
+    }
+    readonly property var spacedRepetitionService: HostServices.AlisIntergration?.spacedRepetition
+        ?? HostServices.AlisIntergration?.session?.spacedRepetition
+        ?? null
+    onSpacedRepetitionServiceChanged: {
+        if (spacedRepetitionService && root.dailyPulseTab === "focus"
+                && typeof spacedRepetitionService.ensureLoaded === "function") {
+            spacedRepetitionService.ensureLoaded();
+        }
+    }
+    readonly property var dailyPulseMoodOptions: [
+        { value: "terrible", label: "Awful", icon: "sentiment_very_dissatisfied" },
+        { value: "bad", label: "Low", icon: "sentiment_dissatisfied" },
+        { value: "okay", label: "Okay", icon: "sentiment_neutral" },
+        { value: "good", label: "Good", icon: "sentiment_satisfied" },
+        { value: "great", label: "Great", icon: "sentiment_very_satisfied" }
+    ]
+    readonly property var dailyPulseEnergyOptions: [
+        { value: "drained", label: "Drained", icon: "battery_1_bar" },
+        { value: "low", label: "Low", icon: "battery_2_bar" },
+        { value: "medium", label: "Mid", icon: "battery_4_bar" },
+        { value: "high", label: "High", icon: "battery_6_bar" },
+        { value: "peak", label: "Peak", icon: "bolt" }
+    ]
+    readonly property var dailyPulseTodayExercises: {
+        void root._exercisesBridgeRevision;
+        const todayIso = String(root.exercisesTrackerSummary?.todayDate || Qt.formatDate(new Date(), "yyyy-MM-dd"));
+        const day = root.getExercisesDaySummary(todayIso);
+        return Array.isArray(day?.exercises) ? day.exercises : [];
+    }
+
+    function toggleTodayExercise(exerciseId: string): void {
+        const cleanId = String(exerciseId || "").trim();
+        if (!cleanId)
+            return;
+        const svc = root.exercisesTrackerService;
+        if (!svc || !svc.ready) {
+            if (HostServices.AlisIntergration?.exercisesTrackerEnabled
+                    && typeof HostServices.AlisIntergration.demandExercisesTracker === "function") {
+                root._pendingToggleExerciseId = cleanId;
+                HostServices.AlisIntergration.demandExercisesTracker();
+            }
+            return;
+        }
+        const todayIso = String(root.exercisesTrackerSummary?.todayDate || svc.todayStr || Qt.formatDate(new Date(), "yyyy-MM-dd"));
+        if (typeof svc.toggleExerciseForDate === "function") {
+            svc.toggleExerciseForDate(todayIso, cleanId);
+        } else if (typeof svc.toggleExercise === "function") {
+            const prev = String(svc.selectedDate ?? "");
+            if (prev !== todayIso && typeof svc.selectDate === "function")
+                svc.selectDate(todayIso);
+            svc.toggleExercise(cleanId);
+            if (prev && prev !== todayIso && typeof svc.selectDate === "function")
+                svc.selectDate(prev);
+        }
+        root._exercisesBridgeRevision += 1;
+    }
+
+    function openSpacedRepetition(): void {
+        if (HostServices.AlisIntergration && typeof HostServices.AlisIntergration.demandSpacedRepetition === "function")
+            HostServices.AlisIntergration.demandSpacedRepetition();
+        GlobalStates.dashboardPageId = "spacedRepetition";
+        if (typeof Config !== "undefined" && Config && typeof Config.setNestedValue === "function")
+            Config.setNestedValue("dashboard.lastPageId", "spacedRepetition");
+        if (root.nexus && typeof root.nexus.close === "function")
+            root.nexus.close();
+        GlobalStates.nexusOpen = false;
+        GlobalStates.dashboardOpen = true;
+    }
+
+    function toggleDailyPulseTask(entry): void {
+        const todoSvc = HostServices.Todo;
+        if (!todoSvc || !entry)
+            return;
+        const idStr = String(entry.id ?? "").trim();
+        if (idStr.length > 0 && typeof todoSvc.toggleTask === "function") {
+            todoSvc.toggleTask(idStr);
+            return;
+        }
+        const origIdx = Number(entry.originalIndex ?? -1);
+        if (origIdx < 0)
+            return;
+        if (Boolean(entry.done) && typeof todoSvc.markUnfinished === "function")
+            todoSvc.markUnfinished(origIdx);
+        else if (!Boolean(entry.done) && typeof todoSvc.markDone === "function")
+            todoSvc.markDone(origIdx);
+    }
+
+    function formatDurationMMSS(totalSec: int): string {
+        const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+        const mm = Math.floor(s / 60);
+        const ss = s % 60;
+        return String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0");
+    }
+
+    function currentCheckInValue(field: string): string {
+        const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+        const tj = root.nexus?.todayJournalInfo;
+        if (tj && String(tj.date ?? "") === todayIso) {
+            const val = String(field === "energy" ? (tj.energy ?? "") : (tj.mood ?? "")).trim().toLowerCase();
+            if (val.length > 0)
+                return val;
+        }
+        const ci = Persistent.states?.aquaCheckIn ?? Persistent.states?.companionCheckIn ?? null;
+        if (ci && String(ci.date ?? "") === todayIso) {
+            return String(field === "energy" ? (ci.energy ?? "") : (ci.mood ?? "")).trim().toLowerCase();
+        }
+        return "";
+    }
+
+    function setDailyPulseCheckIn(field: string, value: string): void {
+        const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+        const cleanVal = String(value ?? "").trim().toLowerCase();
+        const curVal = root.currentCheckInValue(field);
+        const nextVal = (curVal === cleanVal) ? "" : cleanVal;
+        const nextMood = field === "mood" ? nextVal : undefined;
+        const nextEnergy = field === "energy" ? nextVal : undefined;
+        if (root.nexus) {
+            // Write to today's Daily Note frontmatter BEFORE updating optimistic state
+            // so syncCompanionCheckIn's dedupe check compares against the previous value.
+            if (typeof root.nexus.syncCompanionCheckIn === "function")
+                root.nexus.syncCompanionCheckIn(todayIso, nextMood, nextEnergy);
+            if (typeof root.nexus._syncJournalToCompanion === "function")
+                root.nexus._syncJournalToCompanion(todayIso, nextMood, nextEnergy);
+        } else if (Persistent.states?.aquaCheckIn) {
+            Persistent.states.aquaCheckIn.date = todayIso;
+            if (field === "mood")
+                Persistent.states.aquaCheckIn.mood = nextVal;
+            else
+                Persistent.states.aquaCheckIn.energy = nextVal;
+        }
     }
 
     // Mix two colors by weightA (0.0..1.0) and return #rrggbb hex string (matching CSS color-mix in srgb)
@@ -1934,6 +2125,8 @@ FocusScope {
             onTriggered: hoverTabRoot._graceHold = false
         }
 
+        Component.onDestruction: leaveGraceTimer.stop()
+
         // Passive top-edge hover trigger (12px strip, never intercepts clicks/drags)
         Item {
             anchors.left: parent.left
@@ -2117,123 +2310,42 @@ FocusScope {
     function vimMoveCursorLeft(area, count = 1): void {
         if (!area)
             return;
-        const steps = Math.max(1, count);
-        for (let s = 0; s < steps; ++s) {
-            const pos = area.cursorPosition;
-            if (pos > 0 && area.text.charAt(pos - 1) !== "\n")
-                area.cursorPosition = pos - 1;
-            else
-                break;
-        }
+        area.cursorPosition = VimEngine.moveHorizontalPos(area.text, area.cursorPosition, -1, count);
         root._vimSyncVisualSelection(area);
     }
 
     function vimMoveCursorRight(area, count = 1): void {
         if (!area)
             return;
-        const steps = Math.max(1, count);
-        for (let s = 0; s < steps; ++s) {
-            const pos = area.cursorPosition;
-            if (pos < area.text.length && area.text.charAt(pos) !== "\n")
-                area.cursorPosition = pos + 1;
-            else
-                break;
-        }
+        area.cursorPosition = VimEngine.moveHorizontalPos(area.text, area.cursorPosition, 1, count);
         root._vimSyncVisualSelection(area);
     }
 
     function vimLineBounds(text: string, pos: int): var {
-        const clamped = Math.max(0, Math.min(text.length, pos));
-        let start = clamped > 0 ? text.lastIndexOf("\n", clamped - 1) : -1;
-        start = start === -1 ? 0 : start + 1;
-        let end = text.indexOf("\n", clamped);
-        if (end === -1)
-            end = text.length;
-        return {
-            "start": start,
-            "end": end,
-            "col": clamped - start
-        };
+        return VimEngine.lineBounds(text, pos);
     }
 
     function vimCurrentLineNumber(text: string, pos: int): int {
-        const clamped = Math.max(0, Math.min(text.length, pos));
-        let line = 1;
-        for (let i = 0; i < clamped; ++i) {
-            if (text.charAt(i) === "\n")
-                line += 1;
-        }
-        return line;
+        return VimEngine.currentLineNumber(text, pos);
     }
 
     function vimMoveCursorVertical(area, delta: int): void {
         if (!area)
             return;
-        const steps = Math.abs(delta);
-        const dir = delta < 0 ? -1 : 1;
-        for (let s = 0; s < steps; ++s) {
-            const text = area.text;
-            const cur = root.vimLineBounds(text, area.cursorPosition);
-            if (dir < 0) {
-                if (cur.start === 0)
-                    break;
-                const prevEnd = cur.start - 1;
-                let prevStart = prevEnd > 0 ? text.lastIndexOf("\n", prevEnd - 1) : -1;
-                prevStart = prevStart === -1 ? 0 : prevStart + 1;
-                const prevLen = prevEnd - prevStart;
-                area.cursorPosition = prevStart + Math.min(cur.col, prevLen);
-            } else {
-                if (cur.end >= text.length)
-                    break;
-                const nextStart = cur.end + 1;
-                let nextEnd = text.indexOf("\n", nextStart);
-                if (nextEnd === -1)
-                    nextEnd = text.length;
-                const nextLen = nextEnd - nextStart;
-                area.cursorPosition = nextStart + Math.min(cur.col, nextLen);
-            }
-        }
+        area.cursorPosition = VimEngine.moveVerticalPos(area.text, area.cursorPosition, delta);
         root._vimSyncVisualSelection(area);
     }
 
     function _vimWordForwardPos(text: string, startPos: int, count = 1): int {
-        let i = Math.max(0, Math.min(text.length, startPos));
-        const steps = Math.max(1, count);
-        for (let s = 0; s < steps; ++s) {
-            while (i < text.length && /\S/.test(text.charAt(i)))
-                i += 1;
-            while (i < text.length && /\s/.test(text.charAt(i)))
-                i += 1;
-        }
-        return i;
+        return VimEngine.wordForwardPos(text, startPos, count);
     }
 
     function _vimWordEndPos(text: string, startPos: int, count = 1): int {
-        let i = Math.max(0, Math.min(text.length, startPos));
-        const steps = Math.max(1, count);
-        for (let s = 0; s < steps; ++s) {
-            if (i < text.length)
-                i += 1;
-            while (i < text.length && /\s/.test(text.charAt(i)))
-                i += 1;
-            while (i + 1 < text.length && /\S/.test(text.charAt(i + 1)))
-                i += 1;
-        }
-        return i;
+        return VimEngine.wordEndPos(text, startPos, count);
     }
 
     function _vimWordBackwardPos(text: string, startPos: int, count = 1): int {
-        let i = Math.max(0, Math.min(text.length, startPos));
-        const steps = Math.max(1, count);
-        for (let s = 0; s < steps; ++s) {
-            if (i > 0)
-                i -= 1;
-            while (i > 0 && /\s/.test(text.charAt(i)))
-                i -= 1;
-            while (i > 0 && /\S/.test(text.charAt(i - 1)))
-                i -= 1;
-        }
-        return i;
+        return VimEngine.wordBackwardPos(text, startPos, count);
     }
 
     function vimMoveWordForward(area, count = 1): void {
@@ -2257,7 +2369,7 @@ FocusScope {
         root._vimSyncVisualSelection(area);
     }
 
-    function vimPushUndo(text: string): void {
+    function vimPushUndo(text: string, preserveRedo = false): void {
         if (!root.nexus)
             return;
         const stack = root.nexus.vimUndoStack.slice();
@@ -2267,6 +2379,8 @@ FocusScope {
                 stack.shift();
             root.nexus.vimUndoStack = stack;
         }
+        if (!preserveRedo && root.nexus.vimRedoStack.length > 0)
+            root.nexus.vimRedoStack = [];
     }
 
     function vimDeleteRange(area, fromPos: int, toPos: int, enterInsert = false, statusMsg = ""): void {
@@ -2435,7 +2549,7 @@ FocusScope {
         const redoStack = root.nexus.vimRedoStack.slice();
         const next = redoStack.pop();
         root.nexus.vimRedoStack = redoStack;
-        root.vimPushUndo(area.text);
+        root.vimPushUndo(area.text, true);
         area.text = next;
         root.nexus.draftContent = next;
         root.nexus.isDirty = true;
@@ -2443,45 +2557,11 @@ FocusScope {
     }
 
     function _vimInnerWordBounds(text: string, pos: int, around = false): var {
-        const len = text.length;
-        if (len === 0)
-            return { "start": 0, "end": 0 };
-        const p = Math.max(0, Math.min(len - 1, pos));
-        const isWordChar = ch => /[A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF]/.test(ch);
-        const curIsWord = isWordChar(text.charAt(p));
-        let s = p;
-        let e = p + 1;
-        if (curIsWord) {
-            while (s > 0 && isWordChar(text.charAt(s - 1)))
-                s -= 1;
-            while (e < len && isWordChar(text.charAt(e)))
-                e += 1;
-            if (around) {
-                while (e < len && text.charAt(e) === " ")
-                    e += 1;
-            }
-        } else {
-            while (s > 0 && !isWordChar(text.charAt(s - 1)) && text.charAt(s - 1) !== "\n")
-                s -= 1;
-            while (e < len && !isWordChar(text.charAt(e)) && text.charAt(e) !== "\n")
-                e += 1;
-        }
-        return { "start": s, "end": e };
+        return VimEngine.innerWordBounds(text, pos, around);
     }
 
     function _vimLineStartForLineNumber(text: string, targetLine: int): int {
-        const line = Math.max(1, targetLine);
-        if (line === 1)
-            return 0;
-        let curLine = 1;
-        for (let i = 0; i < text.length; ++i) {
-            if (text.charAt(i) === "\n") {
-                curLine += 1;
-                if (curLine === line)
-                    return i + 1;
-            }
-        }
-        return text.length;
+        return VimEngine.lineStartForLineNumber(text, targetLine);
     }
 
     function vimIndentLines(area, count = 1, outdent = false): void {
@@ -3417,6 +3497,52 @@ FocusScope {
                                 if (root.nexus)
                                     root.nexus.saveCurrentNote();
                             }
+                        }
+                    }
+
+                    // 7. Spaced Repetition Ribbon Button (with due badge)
+                    Rectangle {
+                        id: srRibbonBtn
+                        objectName: "nexusSrRibbonButton"
+                        readonly property int srDue: Number(root.spacedRepetitionService?.dueCount ?? 0)
+                        visible: Boolean(HostServices.AlisIntergration?.spacedRepetitionEnabled)
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        radius: 7
+                        color: srRibbonMouse.containsMouse ? settledColors.colLayer2Hover : "transparent"
+
+                        MaterialSymbol {
+                            anchors.centerIn: parent
+                            text: "school"
+                            iconSize: 16
+                            color: srRibbonBtn.srDue > 0 ? settledColors.colPrimary : settledColors.colSubtext
+                        }
+
+                        Rectangle {
+                            visible: srRibbonBtn.srDue > 0
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 3
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: settledColors.colPrimary
+                        }
+
+                        MouseArea {
+                            id: srRibbonMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: {
+                                nexusObsidianRibbonRail.hoveredTip = srRibbonBtn.srDue > 0
+                                    ? ("Spaced Repetition (" + srRibbonBtn.srDue + " due)")
+                                    : "Spaced Repetition";
+                                nexusObsidianRibbonRail.hoveredTipY = parent.mapToItem(nexusObsidianRibbonRail, 0, 0).y + 3;
+                            }
+                            onExited: nexusObsidianRibbonRail.hoveredTip = ""
+                            onClicked: root.openSpacedRepetition()
                         }
                     }
 
@@ -5107,7 +5233,8 @@ FocusScope {
                             if (nexusLocalGraphCard && !nexusLocalGraphCard._graphSettledOnce)
                                 nexusLocalGraphCard._graphSettledOnce = true;
                         });
-                    localGraphCanvas.requestPaint();
+                    if (localGraphCanvas)
+                        localGraphCanvas.requestPaint();
                 }
 
                 // External top-edge hover slide-open/close icon tab bar (temporarily adjusts Local Graph card height)
@@ -5155,7 +5282,7 @@ FocusScope {
                             "icon": "center_focus_strong",
                             "tip": "Reset View",
                             "active": false,
-                            "onClick": () => localGraphCanvas.resetView()
+                            "onClick": () => { if (localGraphCanvas) localGraphCanvas.resetView(); }
                         }
                     ]
                 }
@@ -5176,20 +5303,34 @@ FocusScope {
                         : settledColors.colLayer0Border
                     clip: true
 
-                    NexusGraphCanvas {
-                        id: localGraphCanvas
-                        objectName: "nexusLocalGraphCanvas"
+                    Loader {
+                        id: localGraphLoader
                         anchors.fill: parent
                         anchors.margins: 4
-                        workspace: root
-                        isLocal: true
-                        compact: true
-                        localMaxHop: root.nexus?.localGraphDepth ?? 1
-                        revealStaggerMs: 12
-                        graphData: nexusLocalGraphCard.activeLocalGraph
-                        currentPath: String(root.nexus?.currentPath ?? "")
-                        clusterPalette: root.clusterPalette
-                        onNodeActivated: nodeData => root.activateGraphNode(nodeData)
+                        asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                        source: Qt.resolvedUrl("NexusGraphCanvas.qml")
+                        onLoaded: {
+                            if (item) {
+                                item.objectName = "nexusLocalGraphCanvas";
+                                item.workspace = root;
+                                item.isLocal = true;
+                                item.compact = true;
+                                item.revealStaggerMs = 12;
+                            }
+                        }
+                    }
+                    Binding { target: localGraphLoader.item; property: "workspace"; value: root; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "isLocal"; value: true; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "compact"; value: true; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "localMaxHop"; value: root.nexus?.localGraphDepth ?? 1; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "revealStaggerMs"; value: 12; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "graphData"; value: nexusLocalGraphCard.activeLocalGraph; when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "currentPath"; value: String(root.nexus?.currentPath ?? ""); when: localGraphLoader.item !== null }
+                    Binding { target: localGraphLoader.item; property: "clusterPalette"; value: root.clusterPalette; when: localGraphLoader.item !== null }
+                    Connections {
+                        target: localGraphLoader.item
+                        ignoreUnknownSignals: true
+                        function onNodeActivated(nodeData): void { root.activateGraphNode(nodeData); }
                     }
                 }
             }
@@ -5542,39 +5683,92 @@ FocusScope {
                         color: root.borderSubtle
                     }
 
-                    // Active Document Breadcrumb
-                    Item {
+                    // Active Document Breadcrumb + SR Due Pill
+                    RowLayout {
                         objectName: "nexusActiveTabBreadcrumb"
                         anchors.fill: parent
                         anchors.leftMargin: 12
-                        anchors.rightMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
 
-                        StyledText {
-                            anchors.fill: parent
-                            verticalAlignment: Text.AlignVCenter
-                            text: "›  " + String(root.nexus?.currentDoc?.relPath ?? "")
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: breadcrumbTabMouse.containsMouse ? settledColors.colOnLayer1 : settledColors.colSubtext
-                            elide: Text.ElideMiddle
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumWidth: 0
+
+                            StyledText {
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                text: "›  " + String(root.nexus?.currentDoc?.relPath ?? "")
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: breadcrumbTabMouse.containsMouse ? settledColors.colOnLayer1 : settledColors.colSubtext
+                                elide: Text.ElideMiddle
+                            }
+
+                            MouseArea {
+                                id: breadcrumbTabMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.RightButton
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.RightButton && root.nexus?.currentDoc) {
+                                        const pt = mapToItem(root, mouse.x, mouse.y);
+                                        root.openContextMenu(pt.x, pt.y, {
+                                            "type": "file",
+                                            "title": root.nexus.currentDoc.title || root.nexus.currentDoc.relPath,
+                                            "relPath": root.nexus.currentDoc.relPath,
+                                            "noteKind": root.nexus.currentDoc.noteKind || "",
+                                            "isDir": false
+                                        });
+                                    }
+                                }
+                            }
                         }
 
-                        MouseArea {
-                            id: breadcrumbTabMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.RightButton
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: mouse => {
-                                if (mouse.button === Qt.RightButton && root.nexus?.currentDoc) {
-                                    const pt = mapToItem(root, mouse.x, mouse.y);
-                                    root.openContextMenu(pt.x, pt.y, {
-                                        "type": "file",
-                                        "title": root.nexus.currentDoc.title || root.nexus.currentDoc.relPath,
-                                        "relPath": root.nexus.currentDoc.relPath,
-                                        "noteKind": root.nexus.currentDoc.noteKind || "",
-                                        "isDir": false
-                                    });
+                        Rectangle {
+                            id: nexusSrDuePill
+                            objectName: "nexusSrDuePill"
+                            readonly property int dueCount: Number(root.spacedRepetitionService?.dueCount ?? 0)
+                            visible: dueCount > 0 && Boolean(HostServices.AlisIntergration?.spacedRepetitionEnabled)
+                            implicitHeight: 20
+                            implicitWidth: nexusSrDuePillRow.implicitWidth + 14
+                            radius: 10
+                            color: nexusSrDueMouse.containsMouse
+                                ? Qt.alpha(settledColors.colPrimary, 0.24)
+                                : Qt.alpha(settledColors.colPrimary, 0.14)
+                            border.width: 1
+                            border.color: Qt.alpha(settledColors.colPrimary, 0.35)
+
+                            Row {
+                                id: nexusSrDuePillRow
+                                anchors.centerIn: parent
+                                spacing: 4
+                                MaterialSymbol {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "school"
+                                    iconSize: 12
+                                    color: settledColors.colPrimary
                                 }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: nexusSrDuePill.dueCount + " due"
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: settledColors.colPrimary
+                                }
+                            }
+
+                            MouseArea {
+                                id: nexusSrDueMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.openSpacedRepetition()
+                            }
+
+                            StyledToolTip {
+                                text: "Open Spaced Repetition (" + nexusSrDuePill.dueCount + " cards due)"
                             }
                         }
                     }
@@ -5643,7 +5837,8 @@ FocusScope {
                                 readonly property string greetText: {
                                     const _tick = root.liveDateTimeStr;
                                     const h = (new Date()).getHours();
-                                    const userPart = String(root.nexus?.stats?.userHost ?? "llocphann@vault").split("@")[0] || "llocphann";
+                                    const fallbackUser = String(Quickshell.env("USER") || "user").trim() || "user";
+                                    const userPart = String(root.nexus?.stats?.userHost ?? (fallbackUser + "@vault")).split("@")[0] || fallbackUser;
                                     const g = h < 12 ? "good morning" : (h < 18 ? "good afternoon" : "good evening");
                                     return g + ", " + userPart;
                                 }
@@ -5789,7 +5984,15 @@ FocusScope {
                                                 rowSpacing: 2
 
                                                 StyledText { text: "user"; font.family: Appearance.font.family.monospace; font.pixelSize: 11; font.weight: Font.Bold; color: settledColors.colPrimary }
-                                                StyledText { text: String(root.nexus?.stats?.userHost ?? "llocphann@vault"); font.family: Appearance.font.family.monospace; font.pixelSize: 11; color: root.ccStop(12) }
+                                                StyledText {
+                                                    text: {
+                                                        const fallbackUser = String(Quickshell.env("USER") || "user").trim() || "user";
+                                                        return String(root.nexus?.stats?.userHost ?? (fallbackUser + "@vault"));
+                                                    }
+                                                    font.family: Appearance.font.family.monospace
+                                                    font.pixelSize: 11
+                                                    color: root.ccStop(12)
+                                                }
 
                                                 StyledText { text: "greet"; font.family: Appearance.font.family.monospace; font.pixelSize: 11; font.weight: Font.Bold; color: settledColors.colPrimary }
                                                 RowLayout {
@@ -5925,41 +6128,65 @@ FocusScope {
                                                 }
 
                                                 // `.hd-heat-grid` — dynamic columns × 7 rows (top-to-bottom per week column)
-                                                Grid {
-                                                    id: heatmapGrid
-                                                    objectName: "nexusHomepageHeatmapGrid"
+                                                Item {
+                                                    id: heatmapGridWrap
                                                     Layout.preferredWidth: heatmapCol.gridW
                                                     Layout.preferredHeight: heatmapCol.gridH
-                                                    width: heatmapCol.gridW
-                                                    height: heatmapCol.gridH
-                                                    columns: heatmapCol.numWeeks
-                                                    rows: 7
-                                                    flow: Grid.TopToBottom
-                                                    columnSpacing: heatmapCol.cellGap
-                                                    rowSpacing: heatmapCol.cellGap
 
-                                                    Repeater {
-                                                        model: heatmapCol.numWeeks * 7
-                                                        delegate: Rectangle {
-                                                            id: heatCellRect
-                                                            required property int index
-                                                            readonly property var cellEntry: (index < heatmapCol.cellsData.length) ? heatmapCol.cellsData[index] : null
-                                                            readonly property int levelVal: Number(cellEntry?.level ?? 0)
-                                                            readonly property int countVal: Number(cellEntry?.count ?? 0)
-                                                            readonly property string dateKey: String(cellEntry?.date ?? "")
-                                                            width: heatmapCol.cellW
-                                                            height: heatmapCol.cellH
-                                                            radius: 3
-                                                            color: heatmapCol.colorForLevel(levelVal)
+                                                    Grid {
+                                                        id: heatmapGrid
+                                                        objectName: "nexusHomepageHeatmapGrid"
+                                                        anchors.fill: parent
+                                                        columns: heatmapCol.numWeeks
+                                                        rows: 7
+                                                        flow: Grid.TopToBottom
+                                                        columnSpacing: heatmapCol.cellGap
+                                                        rowSpacing: heatmapCol.cellGap
+                                                        property int hoveredCellIdx: -1
+                                                        readonly property var hoveredCellEntry: (hoveredCellIdx >= 0 && hoveredCellIdx < heatmapCol.cellsData.length) ? heatmapCol.cellsData[hoveredCellIdx] : null
+                                                        readonly property string hoveredDateKey: String(hoveredCellEntry?.date ?? "")
+                                                        readonly property int hoveredCountVal: Number(hoveredCellEntry?.count ?? 0)
 
-                                                            HoverHandler {
-                                                                id: heatCellHover
+                                                        Repeater {
+                                                            model: heatmapCol.numWeeks * 7
+                                                            delegate: Rectangle {
+                                                                required property int index
+                                                                readonly property var cellEntry: (index < heatmapCol.cellsData.length) ? heatmapCol.cellsData[index] : null
+                                                                readonly property int levelVal: Number(cellEntry?.level ?? 0)
+                                                                width: heatmapCol.cellW
+                                                                height: heatmapCol.cellH
+                                                                radius: 3
+                                                                color: heatmapCol.colorForLevel(levelVal)
                                                             }
-
-                                                            ToolTip.visible: heatCellHover.hovered && heatCellRect.dateKey.length > 0
-                                                            ToolTip.delay: 120
-                                                            ToolTip.text: heatCellRect.dateKey + " · " + String(heatCellRect.countVal) + " note" + (heatCellRect.countVal === 1 ? "" : "s") + " last modified"
                                                         }
+                                                    }
+
+                                                    MouseArea {
+                                                        id: heatmapMouse
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        acceptedButtons: Qt.NoButton
+                                                        function updateHoveredCell(mx: real, my: real): void {
+                                                            const stepX = Math.max(1, heatmapCol.cellW + heatmapCol.cellGap);
+                                                            const stepY = Math.max(1, heatmapCol.cellH + heatmapCol.cellGap);
+                                                            const col = Math.floor(mx / stepX);
+                                                            const row = Math.floor(my / stepY);
+                                                            if (col < 0 || col >= heatmapCol.numWeeks || row < 0 || row >= 7) {
+                                                                heatmapGrid.hoveredCellIdx = -1;
+                                                                return;
+                                                            }
+                                                            heatmapGrid.hoveredCellIdx = col * 7 + row;
+                                                        }
+                                                        onEntered: updateHoveredCell(mouseX, mouseY)
+                                                        onPositionChanged: mouse => updateHoveredCell(mouse.x, mouse.y)
+                                                        onExited: heatmapGrid.hoveredCellIdx = -1
+                                                    }
+
+                                                    StyledToolTip {
+                                                        useParentHover: false
+                                                        extraVisibleCondition: heatmapMouse.containsMouse && heatmapGrid.hoveredDateKey.length > 0
+                                                        delay: 120
+                                                        text: heatmapGrid.hoveredDateKey + " · " + String(heatmapGrid.hoveredCountVal) + " note" + (heatmapGrid.hoveredCountVal === 1 ? "" : "s") + " last modified"
                                                     }
                                                 }
 
@@ -6083,12 +6310,12 @@ FocusScope {
                                 mutedColor: settledColors.colSubtext
                             }
 
-                            // Middle Section: Daily Schedule (exclusively backed by Dashboard Weekly Planner projection) + Right Photo & 3D Abyssal Globe + Workout Tables
+                            // Middle Section: Daily Schedule (flush-aligned with bottom-pinned + Event & active/next highlight) + Daily Pulse & 3D Abyssal Globe + Workout Tracker
                             Rectangle {
                                 id: homepageScheduleCard
                                 objectName: "nexusHomepageScheduleCard"
                                 Layout.fillWidth: true
-                                implicitHeight: Math.max(root.nexus?.homepageScheduleHeight ?? 230, scheduleCol.implicitHeight + 28)
+                                implicitHeight: scheduleCol.implicitHeight + 28
                                 radius: 12
                                 color: settledColors.colLayer0
                                 border.width: 1
@@ -6102,6 +6329,17 @@ FocusScope {
                                     if (/^\d{4}-\d{2}-\d{2}$/.test(dashIso))
                                         return dashIso;
                                     return Qt.formatDate(new Date(), "yyyy-MM-dd");
+                                }
+
+                                readonly property bool isShowingToday: {
+                                    void root.liveDateTimeStr;
+                                    return activeScheduleIso === Qt.formatDate(new Date(), "yyyy-MM-dd");
+                                }
+
+                                readonly property int currentMinuteOfDay: {
+                                    void root.liveDateTimeStr;
+                                    const now = new Date();
+                                    return now.getHours() * 60 + now.getMinutes();
                                 }
 
                                 readonly property string activeWeekdayUpper: {
@@ -6128,6 +6366,52 @@ FocusScope {
 
                                 readonly property var plannerAllDayEvents: projectedDayData?.allDayEvents ?? []
                                 readonly property var plannerTimedEvents: projectedDayData?.timedEvents ?? []
+
+                                function _parseTimedBounds(ev): var {
+                                    if (!ev)
+                                        return null;
+                                    if (typeof ev.startMinutes === "number" && Number.isFinite(ev.startMinutes)) {
+                                        const s = Math.max(0, Math.min(1440, Math.round(ev.startMinutes)));
+                                        const e = (typeof ev.endMinutes === "number" && Number.isFinite(ev.endMinutes) && ev.endMinutes > s)
+                                            ? Math.min(1440, Math.round(ev.endMinutes))
+                                            : Math.min(1440, s + 60);
+                                        return { start: s, end: e };
+                                    }
+                                    const tr = String(ev.timeRange ?? "").trim();
+                                    const m = tr.match(/^(\d{1,2}):(\d{2})(?:\s*[-–]\s*(\d{1,2}):(\d{2}))?/);
+                                    if (!m)
+                                        return null;
+                                    const s = Number(m[1]) * 60 + Number(m[2]);
+                                    const e = (m[3] !== undefined && m[4] !== undefined)
+                                        ? (Number(m[3]) * 60 + Number(m[4]))
+                                        : (s + 60);
+                                    return { start: s, end: Math.max(s + 1, e) };
+                                }
+
+                                readonly property var plannerTimedHighlightStates: {
+                                    const list = homepageScheduleCard.plannerTimedEvents ?? [];
+                                    const out = [];
+                                    if (!homepageScheduleCard.isShowingToday || list.length === 0)
+                                        return out;
+                                    const nowMin = homepageScheduleCard.currentMinuteOfDay;
+                                    let nextIdx = -1;
+                                    let bestDelta = 100000;
+                                    for (let i = 0; i < list.length; ++i) {
+                                        const b = homepageScheduleCard._parseTimedBounds(list[i]);
+                                        if (b && nowMin >= b.start && nowMin < b.end) {
+                                            out.push("now");
+                                        } else {
+                                            out.push("");
+                                            if (b && b.start > nowMin && (b.start - nowMin) < bestDelta) {
+                                                bestDelta = b.start - nowMin;
+                                                nextIdx = i;
+                                            }
+                                        }
+                                    }
+                                    if (nextIdx >= 0)
+                                        out[nextIdx] = "next";
+                                    return out;
+                                }
 
                                 function addPlannerEventFromInput(rawInput: string): void {
                                     const trimmed = String(rawInput ?? "").trim();
@@ -6176,17 +6460,22 @@ FocusScope {
                                     anchors.margins: 14
                                     spacing: 12
 
-                                    // 2-Column Split: Left `| Daily Schedule` (backed exclusively by Dashboard Weekly Planner) | Right (Street Photo + 3D Abyssal Globe) + (`Exercises & Body Tracker`)
+                                    // 2-Column Flush-Aligned Split: Left `Daily Schedule` | Right (`Daily Pulse` + `3D Abyssal Globe`) + `Exercises & Body Tracker`
                                     RowLayout {
+                                        id: homepageMiddleSplitRow
                                         Layout.fillWidth: true
+                                        Layout.fillHeight: true
                                         spacing: 14
 
-                                        // Left Column: `| Daily Schedule` (Backed Exclusively by Dashboard Weekly Planner)
+                                        // Left Column: `Daily Schedule` (Backed Exclusively by Dashboard Weekly Planner)
                                         Rectangle {
+                                            id: homepageDailyScheduleColumn
+                                            objectName: "nexusHomepageDailyScheduleColumn"
                                             Layout.fillWidth: true
+                                            Layout.fillHeight: true
                                             Layout.preferredWidth: 320
-                                            Layout.alignment: Qt.AlignTop
-                                            implicitHeight: schedTableCol.implicitHeight + 20
+                                            Layout.minimumWidth: 220
+                                            implicitHeight: schedTableCol.implicitHeight + 24
                                             radius: 8
                                             color: settledColors.colLayer1
                                             border.width: 1
@@ -6204,26 +6493,38 @@ FocusScope {
                                                     Rectangle { width: 3; height: 15; radius: 1.5; color: settledColors.colPrimary }
                                                     StyledText {
                                                         Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
                                                         text: "Daily Schedule"
                                                         font.pixelSize: Appearance.font.pixelSize.normal
                                                         font.weight: Font.Bold
                                                         color: settledColors.colPrimary
+                                                        elide: Text.ElideRight
                                                     }
                                                     Rectangle {
                                                         objectName: "nexusHomepageOpenDashboardPlannerButton"
                                                         implicitHeight: 22
                                                         implicitWidth: openPlannerTabRow.implicitWidth + 12
                                                         radius: 5
-                                                        color: settledColors.colLayer2
+                                                        color: openPlannerMouse.containsMouse ? settledColors.colPrimary : settledColors.colLayer2
                                                         RowLayout {
                                                             id: openPlannerTabRow
                                                             anchors.centerIn: parent
                                                             spacing: 4
-                                                            MaterialSymbol { text: "calendar_view_week"; iconSize: 13; color: settledColors.colPrimary }
-                                                            StyledText { text: "Weekly Planner"; font.pixelSize: 11; color: settledColors.colOnLayer1 }
+                                                            MaterialSymbol {
+                                                                text: "calendar_view_week"
+                                                                iconSize: 13
+                                                                color: openPlannerMouse.containsMouse ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                            }
+                                                            StyledText {
+                                                                text: "Weekly Planner"
+                                                                font.pixelSize: 11
+                                                                color: openPlannerMouse.containsMouse ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                            }
                                                         }
                                                         MouseArea {
+                                                            id: openPlannerMouse
                                                             anchors.fill: parent
+                                                            hoverEnabled: true
                                                             cursorShape: Qt.PointingHandCursor
                                                             onClicked: {
                                                                 if (GlobalStates.dashboardPlannerBrowser) {
@@ -6240,12 +6541,12 @@ FocusScope {
                                                     }
                                                 }
 
-                                                // Table Header (`TIME | <WEEKDAY>`) matching Obsidian Homepage Daily Schedule
+                                                // Table Header (`TIME | <WEEKDAY>`)
                                                 RowLayout {
                                                     Layout.fillWidth: true
                                                     spacing: 10
                                                     StyledText {
-                                                        Layout.preferredWidth: 96
+                                                        Layout.preferredWidth: 92
                                                         text: "TIME"
                                                         font.family: Appearance.font.family.monospace
                                                         font.pixelSize: 11
@@ -6254,6 +6555,7 @@ FocusScope {
                                                     }
                                                     StyledText {
                                                         Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
                                                         text: homepageScheduleCard.activeWeekdayUpper + " (" + homepageScheduleCard.activeScheduleIso + ")"
                                                         font.family: Appearance.font.family.monospace
                                                         font.pixelSize: 11
@@ -6288,7 +6590,7 @@ FocusScope {
                                                             anchors.rightMargin: 8
                                                             spacing: 10
                                                             StyledText {
-                                                                Layout.preferredWidth: 88
+                                                                Layout.preferredWidth: 84
                                                                 text: "ALL DAY"
                                                                 font.family: Appearance.font.family.monospace
                                                                 font.pixelSize: 11
@@ -6297,6 +6599,7 @@ FocusScope {
                                                             }
                                                             StyledText {
                                                                 Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
                                                                 text: String(modelData.title ?? "")
                                                                 font.pixelSize: 12
                                                                 font.weight: Font.DemiBold
@@ -6307,48 +6610,77 @@ FocusScope {
                                                     }
                                                 }
 
-                                                // Timed events from Weekly Planner
+                                                // Timed events from Weekly Planner (with live NOW / NEXT highlight)
                                                 Repeater {
                                                     model: homepageScheduleCard.plannerTimedEvents
                                                     delegate: Rectangle {
                                                         required property var modelData
                                                         required property int index
                                                         objectName: "nexusHomepagePlannerEvent_" + String(index)
+                                                        readonly property string timingState: String(homepageScheduleCard.plannerTimedHighlightStates[index] ?? "")
+                                                        readonly property bool isNowEvent: timingState === "now"
+                                                        readonly property bool isNextEvent: timingState === "next"
                                                         Layout.fillWidth: true
                                                         Layout.preferredHeight: 32
-                                                        radius: 5
-                                                        color: index % 2 === 0 ? "transparent" : Qt.alpha(settledColors.colLayer2, 0.35)
+                                                        radius: 6
+                                                        color: isNowEvent
+                                                            ? Qt.alpha(settledColors.colPrimary, 0.16)
+                                                            : (isNextEvent
+                                                                ? Qt.alpha(settledColors.colSecondaryContainer, 0.55)
+                                                                : (index % 2 === 0 ? "transparent" : Qt.alpha(settledColors.colLayer2, 0.35)))
+                                                        border.width: isNowEvent ? 1 : 0
+                                                        border.color: isNowEvent ? Qt.alpha(settledColors.colPrimary, 0.55) : "transparent"
 
                                                         Rectangle {
                                                             anchors.left: parent.left
                                                             anchors.top: parent.top
                                                             anchors.bottom: parent.bottom
-                                                            width: 2
-                                                            radius: 1
-                                                            color: root.plannerAccentColor(modelData.swatch)
+                                                            anchors.topMargin: 3
+                                                            anchors.bottomMargin: 3
+                                                            width: isNowEvent ? 3 : 2
+                                                            radius: 1.5
+                                                            color: isNowEvent ? settledColors.colPrimary : root.plannerAccentColor(modelData.swatch)
                                                         }
 
                                                         RowLayout {
                                                             anchors.fill: parent
-                                                            anchors.leftMargin: 8
+                                                            anchors.leftMargin: 9
                                                             anchors.rightMargin: 8
-                                                            spacing: 10
+                                                            spacing: 8
 
                                                             StyledText {
-                                                                Layout.preferredWidth: 88
+                                                                Layout.preferredWidth: 84
                                                                 text: String(modelData.timeRange ?? "")
                                                                 font.family: Appearance.font.family.monospace
                                                                 font.pixelSize: 11
-                                                                font.weight: Font.DemiBold
-                                                                color: settledColors.colSubtext
+                                                                font.weight: isNowEvent ? Font.Bold : Font.DemiBold
+                                                                color: isNowEvent ? settledColors.colPrimary : settledColors.colSubtext
                                                                 elide: Text.ElideRight
                                                             }
                                                             StyledText {
                                                                 Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
                                                                 text: String(modelData.title ?? "")
                                                                 font.pixelSize: 12
+                                                                font.weight: (isNowEvent || isNextEvent) ? Font.DemiBold : Font.Normal
                                                                 color: settledColors.colOnLayer1
                                                                 elide: Text.ElideRight
+                                                            }
+                                                            Rectangle {
+                                                                visible: isNowEvent || isNextEvent
+                                                                implicitHeight: 16
+                                                                implicitWidth: timingBadgeText.implicitWidth + 10
+                                                                radius: 4
+                                                                color: isNowEvent ? settledColors.colPrimary : settledColors.colSecondaryContainer
+                                                                StyledText {
+                                                                    id: timingBadgeText
+                                                                    anchors.centerIn: parent
+                                                                    text: isNowEvent ? "NOW" : "NEXT"
+                                                                    font.family: Appearance.font.family.monospace
+                                                                    font.pixelSize: 9
+                                                                    font.weight: Font.Bold
+                                                                    color: isNowEvent ? settledColors.colOnPrimary : settledColors.colOnSecondaryContainer
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -6357,20 +6689,29 @@ FocusScope {
                                                 StyledText {
                                                     visible: homepageScheduleCard.plannerAllDayEvents.length === 0 && homepageScheduleCard.plannerTimedEvents.length === 0
                                                     Layout.fillWidth: true
+                                                    Layout.topMargin: 4
                                                     text: "No events scheduled for this date in Weekly Planner."
                                                     font.pixelSize: 11
                                                     font.italic: true
                                                     color: settledColors.colSubtext
+                                                    wrapMode: Text.Wrap
+                                                }
+
+                                                // Flexible spacer pins `+ Event` cleanly to the bottom flush with right column
+                                                Item {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    Layout.minimumHeight: 4
                                                 }
 
                                                 // Inline Quick Add Event to Weekly Planner
                                                 RowLayout {
                                                     Layout.fillWidth: true
-                                                    Layout.topMargin: 4
                                                     spacing: 6
 
                                                     Rectangle {
                                                         Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
                                                         Layout.preferredHeight: 28
                                                         radius: 6
                                                         color: settledColors.colLayer0
@@ -6450,104 +6791,706 @@ FocusScope {
                                             }
                                         }
 
-                                        // Right Column: Top (Photo + 3D Abyssal Globe) + Bottom (Exercises & Body Tracker)
+                                        // Right Column: Top (Daily Pulse + 3D Abyssal Globe) + Bottom (Exercises & Body Tracker)
                                         ColumnLayout {
+                                            id: homepageRightColumn
+                                            objectName: "nexusHomepageRightColumn"
                                             Layout.fillWidth: true
-                                            Layout.preferredWidth: 340
-                                            Layout.alignment: Qt.AlignTop
+                                            Layout.fillHeight: true
+                                            Layout.preferredWidth: 360
+                                            Layout.minimumWidth: 260
                                             spacing: 10
 
-                                            // Top Row: Vault Street Photo + Interactive 3D Abyssal Globe (`collections.places`)
+                                            // Top Row: 100% Vector Auto-Themed Daily Pulse + Harmonized 3D Abyssal Globe
                                             RowLayout {
                                                 Layout.fillWidth: true
+                                                Layout.fillHeight: !nexusExercisesTrackerCard.visible
                                                 spacing: 10
 
-                                                // Left: Vault Street Photo (`797722956_17919373971425474_540898127545340166_n.jpg`) with Auto-Theming Color Overlay
+                                                // Left: Daily Pulse Widget (Tasks · Focus/SR · Check-in — 100% vector & auto-themed)
                                                 Rectangle {
-                                                    id: homepagePhotoCard
-                                                    objectName: "nexusHomepagePhotoCard"
+                                                    id: homepageDailyPulseCard
+                                                    objectName: "nexusHomepageDailyPulseCard"
+                                                    readonly property color themePrimaryColor: Qt.color(root._settledPrimary)
+                                                    readonly property color themeSurfaceColor: Qt.color(root.mixColorHex(settledColors.colPrimary, settledColors.colLayer1, 0.06))
                                                     Layout.fillWidth: true
+                                                    Layout.fillHeight: !nexusExercisesTrackerCard.visible
                                                     Layout.preferredWidth: 1
-                                                    Layout.preferredHeight: 204
+                                                    Layout.minimumWidth: 0
+                                                    Layout.preferredHeight: 210
+                                                    implicitHeight: 210
                                                     radius: 8
-                                                    color: root.ccStop(0)
+                                                    color: themeSurfaceColor
                                                     border.width: 1
-                                                    border.color: Qt.rgba(
-                                                        (settledColors.colPrimary ?? root.ccStop(6)).r,
-                                                        (settledColors.colPrimary ?? root.ccStop(6)).g,
-                                                        (settledColors.colPrimary ?? root.ccStop(6)).b,
-                                                        0.36
-                                                    )
+                                                    border.color: settledColors.colLayer0Border
                                                     clip: true
 
-                                                    Image {
-                                                        id: homepagePhotoImage
-                                                        objectName: "nexusHomepagePhotoImage"
-                                                        anchors.fill: parent
-                                                        source: String(root.nexus?.homepagePhotoUrl || root.nexus?.homepageCoverUrl || "")
-                                                        fillMode: Image.PreserveAspectCrop
-                                                        asynchronous: true
-                                                        cache: false
-                                                        mipmap: false
-                                                        sourceSize: Qt.size(512, 512)
-                                                        layer.enabled: root.surfaceActive && homepagePhotoImage.visible && homepagePhotoImage.status === Image.Ready
-                                                        layer.effect: MultiEffect {
-                                                            colorization: 0.72
-                                                            colorizationColor: Qt.color(root._settledPrimary)
+                                                    readonly property var pulseTodoRows: {
+                                                        const raw = Array.isArray(HostServices.Todo?.list) ? HostServices.Todo.list : [];
+                                                        const open = [];
+                                                        const done = [];
+                                                        for (let i = 0; i < raw.length; ++i) {
+                                                            const it = raw[i];
+                                                            if (!it)
+                                                                continue;
+                                                            const entry = {
+                                                                id: String(it.id ?? ""),
+                                                                content: String(it.content ?? "").trim(),
+                                                                done: Boolean(it.done),
+                                                                originalIndex: i
+                                                            };
+                                                            if (!entry.content)
+                                                                continue;
+                                                            if (entry.done)
+                                                                done.push(entry);
+                                                            else
+                                                                open.push(entry);
                                                         }
+                                                        return open.concat(done).slice(0, 8);
+                                                    }
+                                                    readonly property int pulseOpenTaskCount: {
+                                                        const raw = Array.isArray(HostServices.Todo?.list) ? HostServices.Todo.list : [];
+                                                        let n = 0;
+                                                        for (let i = 0; i < raw.length; ++i) {
+                                                            if (raw[i] && !raw[i].done)
+                                                                n += 1;
+                                                        }
+                                                        return n;
+                                                    }
+                                                    readonly property int pulseDoneTaskCount: {
+                                                        const raw = Array.isArray(HostServices.Todo?.list) ? HostServices.Todo.list : [];
+                                                        let n = 0;
+                                                        for (let i = 0; i < raw.length; ++i) {
+                                                            if (raw[i] && raw[i].done)
+                                                                n += 1;
+                                                        }
+                                                        return n;
+                                                    }
+                                                    readonly property string currentMood: {
+                                                        void root.nexus?.todayJournalInfo;
+                                                        void Persistent.states?.aquaCheckIn?.mood;
+                                                        return root.currentCheckInValue("mood");
+                                                    }
+                                                    readonly property string currentEnergy: {
+                                                        void root.nexus?.todayJournalInfo;
+                                                        void Persistent.states?.aquaCheckIn?.energy;
+                                                        return root.currentCheckInValue("energy");
                                                     }
 
-                                                    // Dynamic Auto-Theming Color Wash Layer (adapts photo tone to Alis active theme)
-                                                    Rectangle {
-                                                        id: homepagePhotoThemeOverlay
-                                                        objectName: "nexusHomepagePhotoThemeOverlay"
+                                                    ColumnLayout {
                                                         anchors.fill: parent
-                                                        readonly property color primaryTone: Qt.color(root._settledPrimary)
-                                                        readonly property color themePrimaryColor: primaryTone
-                                                        readonly property color secondaryTone: Qt.color(root._settledSecondary)
-                                                        readonly property color baseTone: root.ccStop(0)
-                                                        readonly property color themeTintColor: Qt.rgba(primaryTone.r, primaryTone.g, primaryTone.b, 0.35)
-                                                        color: "transparent"
-                                                        gradient: Gradient {
-                                                            orientation: Gradient.Vertical
-                                                            GradientStop {
-                                                                position: 0.0
-                                                                color: Qt.rgba(
-                                                                    homepagePhotoThemeOverlay.primaryTone.r,
-                                                                    homepagePhotoThemeOverlay.primaryTone.g,
-                                                                    homepagePhotoThemeOverlay.primaryTone.b,
-                                                                    0.40
-                                                                )
+                                                        anchors.margins: 10
+                                                        spacing: 7
+
+                                                        // Header + 3-view switcher (responsive for both compact 157px & wide desktop widths)
+                                                        RowLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 6
+                                                            readonly property bool showHeaderTitle: homepageDailyPulseCard.width >= 245
+
+                                                            Rectangle {
+                                                                visible: parent.showHeaderTitle
+                                                                width: 3
+                                                                height: 13
+                                                                radius: 1.5
+                                                                color: settledColors.colPrimary
                                                             }
-                                                            GradientStop {
-                                                                position: 0.50
-                                                                color: Qt.rgba(
-                                                                    homepagePhotoThemeOverlay.primaryTone.r,
-                                                                    homepagePhotoThemeOverlay.primaryTone.g,
-                                                                    homepagePhotoThemeOverlay.primaryTone.b,
-                                                                    0.34
-                                                                )
+                                                            StyledText {
+                                                                visible: parent.showHeaderTitle
+                                                                Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
+                                                                text: "Daily Pulse"
+                                                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                                                font.weight: Font.Bold
+                                                                color: settledColors.colPrimary
+                                                                elide: Text.ElideRight
                                                             }
-                                                            GradientStop {
-                                                                position: 1.0
-                                                                color: Qt.rgba(
-                                                                    homepagePhotoThemeOverlay.secondaryTone.r,
-                                                                    homepagePhotoThemeOverlay.secondaryTone.g,
-                                                                    homepagePhotoThemeOverlay.secondaryTone.b,
-                                                                    0.38
-                                                                )
+
+                                                            Rectangle {
+                                                                id: dailyPulseTabBar
+                                                                Layout.fillWidth: !parent.showHeaderTitle
+                                                                Layout.minimumWidth: 0
+                                                                implicitHeight: 24
+                                                                implicitWidth: dailyPulseTabRow.implicitWidth + 4
+                                                                radius: 6
+                                                                color: settledColors.colLayer2
+                                                                border.width: 1
+                                                                border.color: settledColors.colLayer0Border
+
+                                                                RowLayout {
+                                                                    id: dailyPulseTabRow
+                                                                    anchors.fill: parent
+                                                                    anchors.margins: 2
+                                                                    spacing: 2
+                                                                    Repeater {
+                                                                        model: [
+                                                                            { id: "tasks", label: "Tasks" },
+                                                                            { id: "focus", label: "Focus" },
+                                                                            { id: "checkin", label: "Check-in" }
+                                                                        ]
+                                                                        delegate: Rectangle {
+                                                                            required property var modelData
+                                                                            readonly property bool selected: root.dailyPulseTab === modelData.id
+                                                                            objectName: "nexusDailyPulseTab_" + modelData.id
+                                                                            Layout.fillWidth: !dailyPulseTabBar.parent.showHeaderTitle
+                                                                            Layout.minimumWidth: 0
+                                                                            Layout.preferredWidth: tabLbl.implicitWidth + 8
+                                                                            Layout.fillHeight: true
+                                                                            implicitHeight: 20
+                                                                            implicitWidth: tabLbl.implicitWidth + 10
+                                                                            radius: 4
+                                                                            color: selected
+                                                                                ? settledColors.colPrimary
+                                                                                : (tabMa.containsMouse ? settledColors.colLayer2Hover : "transparent")
+                                                                            StyledText {
+                                                                                id: tabLbl
+                                                                                anchors.verticalCenter: parent.verticalCenter
+                                                                                anchors.left: parent.left
+                                                                                anchors.right: parent.right
+                                                                                anchors.leftMargin: 3
+                                                                                anchors.rightMargin: 3
+                                                                                horizontalAlignment: Text.AlignHCenter
+                                                                                text: modelData.label
+                                                                                font.pixelSize: 10
+                                                                                font.weight: selected ? Font.Bold : Font.Medium
+                                                                                color: selected ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                                                elide: Text.ElideRight
+                                                                            }
+                                                                            MouseArea {
+                                                                                id: tabMa
+                                                                                anchors.fill: parent
+                                                                                hoverEnabled: true
+                                                                                cursorShape: Qt.PointingHandCursor
+                                                                                onClicked: root.dailyPulseTab = modelData.id
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // TAB 0: Live Tasks (HostServices.Todo with inline check toggle)
+                                                        ColumnLayout {
+                                                            objectName: "nexusDailyPulseTasksView"
+                                                            visible: root.dailyPulseTab === "tasks"
+                                                            Layout.fillWidth: true
+                                                            Layout.fillHeight: true
+                                                            spacing: 5
+
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 6
+                                                                StyledText {
+                                                                    Layout.fillWidth: true
+                                                                    Layout.minimumWidth: 0
+                                                                    text: homepageDailyPulseCard.width < 185
+                                                                        ? (String(homepageDailyPulseCard.pulseOpenTaskCount) + " open · " + String(homepageDailyPulseCard.pulseDoneTaskCount) + " ✓")
+                                                                        : (String(homepageDailyPulseCard.pulseOpenTaskCount) + " open · " + String(homepageDailyPulseCard.pulseDoneTaskCount) + " done")
+                                                                    font.pixelSize: 10
+                                                                    color: settledColors.colSubtext
+                                                                    elide: Text.ElideRight
+                                                                }
+                                                                Rectangle {
+                                                                    implicitHeight: 18
+                                                                    implicitWidth: addTaskChipRow.implicitWidth + 10
+                                                                    radius: 4
+                                                                    color: addTaskMa.containsMouse ? settledColors.colPrimary : settledColors.colLayer2
+                                                                    Row {
+                                                                        id: addTaskChipRow
+                                                                        anchors.centerIn: parent
+                                                                        spacing: 2
+                                                                        MaterialSymbol {
+                                                                            anchors.verticalCenter: parent.verticalCenter
+                                                                            text: "add"
+                                                                            iconSize: 11
+                                                                            color: addTaskMa.containsMouse ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                                        }
+                                                                        StyledText {
+                                                                            anchors.verticalCenter: parent.verticalCenter
+                                                                            text: "Task"
+                                                                            font.pixelSize: 10
+                                                                            font.weight: Font.DemiBold
+                                                                            color: addTaskMa.containsMouse ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                                        }
+                                                                    }
+                                                                    MouseArea {
+                                                                        id: addTaskMa
+                                                                        anchors.fill: parent
+                                                                        hoverEnabled: true
+                                                                        cursorShape: Qt.PointingHandCursor
+                                                                        onClicked: {
+                                                                            if (root.nexus) {
+                                                                                root.nexus.commandPaletteMode = "task";
+                                                                                root.nexus.commandPaletteSearch = "";
+                                                                                root.nexus.commandPaletteOpen = true;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            Flickable {
+                                                                Layout.fillWidth: true
+                                                                Layout.fillHeight: true
+                                                                contentWidth: width
+                                                                contentHeight: pulseTasksCol.implicitHeight
+                                                                clip: true
+                                                                boundsBehavior: Flickable.StopAtBounds
+
+                                                                ColumnLayout {
+                                                                    id: pulseTasksCol
+                                                                    width: parent.width
+                                                                    spacing: 4
+
+                                                                    Repeater {
+                                                                        model: homepageDailyPulseCard.pulseTodoRows
+                                                                        delegate: Rectangle {
+                                                                            required property var modelData
+                                                                            required property int index
+                                                                            objectName: "nexusDailyPulseTask_" + String(index)
+                                                                            Layout.fillWidth: true
+                                                                            implicitHeight: 24
+                                                                            radius: 5
+                                                                            color: taskRowMa.containsMouse
+                                                                                ? settledColors.colLayer2Hover
+                                                                                : Qt.alpha(settledColors.colLayer2, modelData.done ? 0.35 : 0.72)
+
+                                                                            RowLayout {
+                                                                                anchors.fill: parent
+                                                                                anchors.leftMargin: 6
+                                                                                anchors.rightMargin: 6
+                                                                                spacing: 6
+                                                                                MaterialSymbol {
+                                                                                    text: modelData.done ? "check_box" : "check_box_outline_blank"
+                                                                                    iconSize: 14
+                                                                                    color: modelData.done ? settledColors.colPrimary : settledColors.colSubtext
+                                                                                }
+                                                                                StyledText {
+                                                                                    Layout.fillWidth: true
+                                                                                    Layout.minimumWidth: 0
+                                                                                    text: modelData.content
+                                                                                    font.pixelSize: 11
+                                                                                    font.strikeout: modelData.done
+                                                                                    color: modelData.done ? settledColors.colSubtext : settledColors.colOnLayer1
+                                                                                    elide: Text.ElideRight
+                                                                                }
+                                                                            }
+
+                                                                            MouseArea {
+                                                                                id: taskRowMa
+                                                                                anchors.fill: parent
+                                                                                hoverEnabled: true
+                                                                                cursorShape: Qt.PointingHandCursor
+                                                                                onClicked: root.toggleDailyPulseTask(modelData)
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    Item {
+                                                                        visible: homepageDailyPulseCard.pulseTodoRows.length === 0
+                                                                        Layout.fillWidth: true
+                                                                        implicitHeight: 110
+                                                                        Column {
+                                                                            anchors.centerIn: parent
+                                                                            spacing: 4
+                                                                            MaterialSymbol {
+                                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                                text: "task_alt"
+                                                                                iconSize: 22
+                                                                                color: settledColors.colPrimary
+                                                                            }
+                                                                            StyledText {
+                                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                                text: "All tasks clear"
+                                                                                font.pixelSize: 11
+                                                                                font.weight: Font.DemiBold
+                                                                                color: settledColors.colOnLayer1
+                                                                            }
+                                                                            StyledText {
+                                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                                text: "Use + Task or Alt+T"
+                                                                                font.pixelSize: 10
+                                                                                color: settledColors.colSubtext
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // TAB 1: Focus / Spaced Repetition + Pomodoro
+                                                        ColumnLayout {
+                                                            objectName: "nexusDailyPulseFocusView"
+                                                            visible: root.dailyPulseTab === "focus"
+                                                            Layout.fillWidth: true
+                                                            Layout.fillHeight: true
+                                                            spacing: 6
+
+                                                            // Spaced Repetition Live Tile
+                                                            Rectangle {
+                                                                id: srPulseTile
+                                                                objectName: "nexusDailyPulseSrTile"
+                                                                Layout.fillWidth: true
+                                                                Layout.fillHeight: true
+                                                                radius: 6
+                                                                color: settledColors.colLayer2
+                                                                border.width: 1
+                                                                border.color: settledColors.colLayer0Border
+
+                                                                readonly property var sr: root.spacedRepetitionService
+                                                                readonly property int srDue: Number(sr?.dueCount ?? 0)
+                                                                readonly property int srStreak: Number(sr?.streakDays ?? 0)
+                                                                readonly property int srRetention: Number(sr?.retentionRate ?? 100)
+                                                                readonly property int srReviewed: Number(sr?.todayReviewedCount ?? 0)
+                                                                readonly property int srGoal: Math.max(1, Number(sr?.options?.dailyGoalCards ?? 20))
+
+                                                                ColumnLayout {
+                                                                    anchors.fill: parent
+                                                                    anchors.margins: 8
+                                                                    spacing: 4
+
+                                                                    RowLayout {
+                                                                        Layout.fillWidth: true
+                                                                        spacing: 5
+                                                                        MaterialSymbol {
+                                                                            text: "school"
+                                                                            iconSize: 14
+                                                                            color: settledColors.colPrimary
+                                                                        }
+                                                                        StyledText {
+                                                                            Layout.fillWidth: true
+                                                                            Layout.minimumWidth: 0
+                                                                            text: "Spaced Repetition"
+                                                                            font.pixelSize: 11
+                                                                            font.weight: Font.Bold
+                                                                            color: settledColors.colOnLayer1
+                                                                            elide: Text.ElideRight
+                                                                        }
+                                                                        Rectangle {
+                                                                            objectName: "nexusDailyPulseOpenSrButton"
+                                                                            implicitHeight: 20
+                                                                            implicitWidth: srBtnLbl.implicitWidth + 12
+                                                                            radius: 5
+                                                                            color: settledColors.colPrimary
+                                                                            StyledText {
+                                                                                id: srBtnLbl
+                                                                                anchors.centerIn: parent
+                                                                                text: srPulseTile.srDue > 0 ? ("Review " + srPulseTile.srDue) : "Open SR"
+                                                                                font.pixelSize: 10
+                                                                                font.weight: Font.Bold
+                                                                                color: settledColors.colOnPrimary
+                                                                            }
+                                                                            MouseArea {
+                                                                                anchors.fill: parent
+                                                                                cursorShape: Qt.PointingHandCursor
+                                                                                onClicked: root.openSpacedRepetition()
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    StyledText {
+                                                                        Layout.fillWidth: true
+                                                                        Layout.minimumWidth: 0
+                                                                        text: srPulseTile.sr
+                                                                            ? (srPulseTile.sr.ready === false
+                                                                                ? "Loading Spaced Repetition…"
+                                                                                : (String(srPulseTile.srDue) + " due · " + String(srPulseTile.srStreak) + "d streak · " + String(srPulseTile.srRetention) + "% ret"))
+                                                                            : (Boolean(HostServices.AlisIntergration?.spacedRepetitionEnabled)
+                                                                                ? "Loading Spaced Repetition…"
+                                                                                : "Spaced Repetition plugin inactive")
+                                                                        font.family: Appearance.font.family.monospace
+                                                                        font.pixelSize: 10
+                                                                        color: settledColors.colSubtext
+                                                                        elide: Text.ElideRight
+                                                                    }
+
+                                                                    Rectangle {
+                                                                        Layout.fillWidth: true
+                                                                        implicitHeight: 4
+                                                                        radius: 2
+                                                                        color: settledColors.colLayer0
+                                                                        Rectangle {
+                                                                            height: parent.height
+                                                                            radius: 2
+                                                                            width: parent.width * Math.max(0, Math.min(1, srPulseTile.srReviewed / srPulseTile.srGoal))
+                                                                            color: settledColors.colPrimary
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            // Pomodoro / Focus Timer Live Tile
+                                                            Rectangle {
+                                                                id: pomoPulseTile
+                                                                objectName: "nexusDailyPulsePomodoroTile"
+                                                                Layout.fillWidth: true
+                                                                Layout.fillHeight: true
+                                                                radius: 6
+                                                                color: settledColors.colLayer2
+                                                                border.width: 1
+                                                                border.color: settledColors.colLayer0Border
+
+                                                                readonly property var timerSvc: HostServices.TimerService ?? null
+                                                                readonly property bool running: Boolean(timerSvc?.pomodoroRunning && !timerSvc?.pomodoroPaused)
+                                                                readonly property bool paused: Boolean(timerSvc?.pomodoroRunning && timerSvc?.pomodoroPaused)
+                                                                readonly property int secsLeft: Number(timerSvc?.pomodoroSecondsLeft ?? timerSvc?.focusTime ?? 1500)
+                                                                readonly property int todayMins: Math.round(Number(timerSvc?.todayFocusSeconds ?? 0) / 60)
+                                                                readonly property int todaySess: Number(timerSvc?.todaySessions ?? 0)
+
+                                                                RowLayout {
+                                                                    anchors.fill: parent
+                                                                    anchors.margins: 8
+                                                                    spacing: 8
+
+                                                                    ColumnLayout {
+                                                                        Layout.fillWidth: true
+                                                                        Layout.minimumWidth: 0
+                                                                        spacing: 2
+                                                                        RowLayout {
+                                                                            spacing: 4
+                                                                            MaterialSymbol {
+                                                                                text: pomoPulseTile.running ? "timer" : "schedule"
+                                                                                iconSize: 14
+                                                                                color: settledColors.colPrimary
+                                                                            }
+                                                                            StyledText {
+                                                                                Layout.fillWidth: true
+                                                                                Layout.minimumWidth: 0
+                                                                                text: (pomoPulseTile.timerSvc?.pomodoroBreak ? "Break" : "Focus")
+                                                                                    + " · " + root.formatDurationMMSS(pomoPulseTile.secsLeft)
+                                                                                font.family: Appearance.font.family.monospace
+                                                                                font.pixelSize: 11
+                                                                                font.weight: Font.Bold
+                                                                                color: settledColors.colOnLayer1
+                                                                                elide: Text.ElideRight
+                                                                            }
+                                                                        }
+                                                                        StyledText {
+                                                                            Layout.fillWidth: true
+                                                                            Layout.minimumWidth: 0
+                                                                            text: String(pomoPulseTile.todaySess) + " sessions · " + String(pomoPulseTile.todayMins) + "m today"
+                                                                            font.pixelSize: 10
+                                                                            color: settledColors.colSubtext
+                                                                            elide: Text.ElideRight
+                                                                        }
+                                                                    }
+
+                                                                    Rectangle {
+                                                                        implicitHeight: 24
+                                                                        implicitWidth: 26
+                                                                        radius: 5
+                                                                        color: settledColors.colPrimary
+                                                                        MaterialSymbol {
+                                                                            anchors.centerIn: parent
+                                                                            text: pomoPulseTile.running ? "pause" : "play_arrow"
+                                                                            iconSize: 15
+                                                                            color: settledColors.colOnPrimary
+                                                                        }
+                                                                        MouseArea {
+                                                                            anchors.fill: parent
+                                                                            cursorShape: Qt.PointingHandCursor
+                                                                            onClicked: {
+                                                                                if (HostServices.TimerService && typeof HostServices.TimerService.togglePomodoro === "function")
+                                                                                    HostServices.TimerService.togglePomodoro();
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    Rectangle {
+                                                                        visible: pomoPulseTile.running || pomoPulseTile.paused
+                                                                        implicitHeight: 24
+                                                                        implicitWidth: 24
+                                                                        radius: 5
+                                                                        color: settledColors.colLayer1
+                                                                        MaterialSymbol {
+                                                                            anchors.centerIn: parent
+                                                                            text: "replay"
+                                                                            iconSize: 14
+                                                                            color: settledColors.colOnLayer1
+                                                                        }
+                                                                        MouseArea {
+                                                                            anchors.fill: parent
+                                                                            cursorShape: Qt.PointingHandCursor
+                                                                            onClicked: {
+                                                                                if (HostServices.TimerService && typeof HostServices.TimerService.resetPomodoro === "function")
+                                                                                    HostServices.TimerService.resetPomodoro();
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // TAB 2: 1-Click Check-in (Mood & Energy synced to Daily Note frontmatter)
+                                                        ColumnLayout {
+                                                            objectName: "nexusDailyPulseCheckInView"
+                                                            visible: root.dailyPulseTab === "checkin"
+                                                            Layout.fillWidth: true
+                                                            Layout.fillHeight: true
+                                                            spacing: 6
+
+                                                            StyledText {
+                                                                text: "MOOD"
+                                                                font.family: Appearance.font.family.monospace
+                                                                font.pixelSize: 9
+                                                                font.weight: Font.Bold
+                                                                color: settledColors.colSubtext
+                                                            }
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 4
+                                                                Repeater {
+                                                                    model: root.dailyPulseMoodOptions
+                                                                    delegate: Rectangle {
+                                                                        required property var modelData
+                                                                        readonly property bool active: homepageDailyPulseCard.currentMood === modelData.value
+                                                                        objectName: "nexusDailyPulseMood_" + modelData.value
+                                                                        Layout.fillWidth: true
+                                                                        Layout.minimumWidth: 0
+                                                                        implicitHeight: 34
+                                                                        radius: 6
+                                                                        color: active
+                                                                            ? settledColors.colPrimary
+                                                                            : (moodMa.containsMouse ? settledColors.colLayer2Hover : settledColors.colLayer2)
+                                                                        Column {
+                                                                            anchors.centerIn: parent
+                                                                            width: parent.width - 4
+                                                                            spacing: 1
+                                                                            MaterialSymbol {
+                                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                                text: modelData.icon
+                                                                                iconSize: 14
+                                                                                color: active ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                                            }
+                                                                            StyledText {
+                                                                                width: parent.width
+                                                                                horizontalAlignment: Text.AlignHCenter
+                                                                                elide: Text.ElideRight
+                                                                                text: modelData.label
+                                                                                font.pixelSize: 9
+                                                                                font.weight: active ? Font.Bold : Font.Medium
+                                                                                color: active ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                                            }
+                                                                        }
+                                                                        MouseArea {
+                                                                            id: moodMa
+                                                                            anchors.fill: parent
+                                                                            hoverEnabled: true
+                                                                            cursorShape: Qt.PointingHandCursor
+                                                                            onClicked: root.setDailyPulseCheckIn("mood", modelData.value)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            StyledText {
+                                                                text: "ENERGY"
+                                                                font.family: Appearance.font.family.monospace
+                                                                font.pixelSize: 9
+                                                                font.weight: Font.Bold
+                                                                color: settledColors.colSubtext
+                                                            }
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 4
+                                                                Repeater {
+                                                                    model: root.dailyPulseEnergyOptions
+                                                                    delegate: Rectangle {
+                                                                        required property var modelData
+                                                                        readonly property bool active: homepageDailyPulseCard.currentEnergy === modelData.value
+                                                                        objectName: "nexusDailyPulseEnergy_" + modelData.value
+                                                                        Layout.fillWidth: true
+                                                                        Layout.minimumWidth: 0
+                                                                        implicitHeight: 34
+                                                                        radius: 6
+                                                                        color: active
+                                                                            ? settledColors.colPrimary
+                                                                            : (energyMa.containsMouse ? settledColors.colLayer2Hover : settledColors.colLayer2)
+                                                                        Column {
+                                                                            anchors.centerIn: parent
+                                                                            width: parent.width - 4
+                                                                            spacing: 1
+                                                                            MaterialSymbol {
+                                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                                text: modelData.icon
+                                                                                iconSize: 14
+                                                                                color: active ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                                            }
+                                                                            StyledText {
+                                                                                width: parent.width
+                                                                                horizontalAlignment: Text.AlignHCenter
+                                                                                elide: Text.ElideRight
+                                                                                text: modelData.label
+                                                                                font.pixelSize: 9
+                                                                                font.weight: active ? Font.Bold : Font.Medium
+                                                                                color: active ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                                            }
+                                                                        }
+                                                                        MouseArea {
+                                                                            id: energyMa
+                                                                            anchors.fill: parent
+                                                                            hoverEnabled: true
+                                                                            cursorShape: Qt.PointingHandCursor
+                                                                            onClicked: root.setDailyPulseCheckIn("energy", modelData.value)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            Item { Layout.fillHeight: true }
+
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 6
+                                                                StyledText {
+                                                                    Layout.fillWidth: true
+                                                                    Layout.minimumWidth: 0
+                                                                    text: "Synced to today's Daily Note"
+                                                                    font.pixelSize: 9
+                                                                    color: settledColors.colSubtext
+                                                                    elide: Text.ElideRight
+                                                                }
+                                                                Rectangle {
+                                                                    implicitHeight: 18
+                                                                    implicitWidth: openDailyLbl.implicitWidth + 10
+                                                                    radius: 4
+                                                                    color: openDailyMa.containsMouse ? settledColors.colPrimary : settledColors.colLayer2
+                                                                    StyledText {
+                                                                        id: openDailyLbl
+                                                                        anchors.centerIn: parent
+                                                                        text: "Journal"
+                                                                        font.pixelSize: 9
+                                                                        font.weight: Font.Bold
+                                                                        color: openDailyMa.containsMouse ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                                    }
+                                                                    MouseArea {
+                                                                        id: openDailyMa
+                                                                        anchors.fill: parent
+                                                                        hoverEnabled: true
+                                                                        cursorShape: Qt.PointingHandCursor
+                                                                        onClicked: {
+                                                                            if (root.nexus && typeof root.nexus.openDailyNote === "function")
+                                                                                root.nexus.openDailyNote();
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
 
-                                                // Right: 3D Abyssal Globe Widget (`90_System/92_Scripts/Dataview/homepage/globe-widget.js`)
+                                                // Right: 3D Abyssal Globe Widget harmonized with Daily Pulse tonal surface
                                                 Rectangle {
+                                                    id: homepageGlobeCard
+                                                    objectName: "nexusHomepageGlobeCard"
                                                     Layout.fillWidth: true
+                                                    Layout.fillHeight: !nexusExercisesTrackerCard.visible
                                                     Layout.preferredWidth: 1
-                                                    Layout.preferredHeight: 204
+                                                    Layout.minimumWidth: 0
+                                                    Layout.preferredHeight: 210
+                                                    implicitHeight: 210
                                                     radius: 8
-                                                    color: root.ccStop(0)
+                                                    color: root.mixColorHex(settledColors.colPrimary, settledColors.colLayer1, 0.06)
                                                     border.width: 1
                                                     border.color: settledColors.colLayer0Border
                                                     clip: true
@@ -6556,7 +7499,7 @@ FocusScope {
                                                         id: homepageGlobeLoader
                                                         anchors.fill: parent
                                                         anchors.margins: 4
-                                                        asynchronous: Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                                                        asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
                                                         property bool _globeSettledOnce: false
                                                         readonly property bool hostActiveForGlobe: Boolean(root.nexus && root.nexus.isOpen) && root.visible && root.transitionSettled && ((root.nexus ? root.nexus.activeView : "homepage") === "homepage")
                                                         Component.onCompleted: {
@@ -6571,41 +7514,45 @@ FocusScope {
                                                             }
                                                         }
                                                         active: root.transitionSettled || _globeSettledOnce
+                                                        source: active ? Qt.resolvedUrl("NexusGlobeWidget.qml") : ""
                                                         onLoaded: {
                                                             _globeSettledOnce = true;
-                                                        }
-                                                        sourceComponent: Component {
-                                                            NexusGlobeWidget {
-                                                                id: homepageGlobeWidget
-                                                                anchors.fill: parent
-                                                                nexus: root.nexus
-                                                                workspace: root
-                                                                revealStaggerMs: 68
-                                                                placesModel: root.nexus?.collections?.places ?? []
-                                                                active: homepageGlobeLoader.hostActiveForGlobe
+                                                            if (item) {
+                                                                item.nexus = root.nexus;
+                                                                item.workspace = root;
+                                                                item.revealStaggerMs = 68;
                                                             }
                                                         }
                                                     }
+                                                    Binding { target: homepageGlobeLoader.item; property: "nexus"; value: root.nexus; when: homepageGlobeLoader.item !== null }
+                                                    Binding { target: homepageGlobeLoader.item; property: "workspace"; value: root; when: homepageGlobeLoader.item !== null }
+                                                    Binding { target: homepageGlobeLoader.item; property: "placesModel"; value: root.nexus?.collections?.places ?? []; when: homepageGlobeLoader.item !== null }
+                                                    Binding { target: homepageGlobeLoader.item; property: "active"; value: homepageGlobeLoader.hostActiveForGlobe; when: homepageGlobeLoader.item !== null }
                                                 }
                                             }
 
-                                            // Live Exercises & Body Tracker Bridge Card (synced from DashboardExercisesTracker / state.json)
+                                            // Live Exercises & Body Tracker Bridge Card (progress bar + streak/volume + interactive today pills)
                                             Rectangle {
                                                 id: nexusExercisesTrackerCard
                                                 objectName: "nexusExercisesTrackerCard"
                                                 visible: root.exercisesTrackerCardVisible
                                                 Layout.fillWidth: true
-                                                implicitHeight: exercisesBridgeCol.implicitHeight + 18
+                                                implicitHeight: exercisesBridgeCol.implicitHeight + 20
                                                 radius: 8
                                                 color: settledColors.colLayer1
                                                 border.width: 1
                                                 border.color: settledColors.colLayer0Border
 
+                                                readonly property int todayDone: Number(root.exercisesTrackerSummary?.todayCompletedExercises ?? 0)
+                                                readonly property int todayTotal: Number(root.exercisesTrackerSummary?.todayTotalExercises ?? 0)
+                                                readonly property int todayPct: Number(root.exercisesTrackerSummary?.todayCompletionPct ?? 0)
+                                                readonly property int streakDays: Number(root.exercisesTrackerSummary?.currentStreakDays ?? 0)
+
                                                 ColumnLayout {
                                                     id: exercisesBridgeCol
                                                     anchors.fill: parent
                                                     anchors.margins: 10
-                                                    spacing: 6
+                                                    spacing: 7
 
                                                     RowLayout {
                                                         Layout.fillWidth: true
@@ -6629,6 +7576,33 @@ FocusScope {
                                                             font.weight: Font.Bold
                                                             color: settledColors.colPrimary
                                                             elide: Text.ElideRight
+                                                        }
+
+                                                        Rectangle {
+                                                            visible: nexusExercisesTrackerCard.streakDays > 0
+                                                            implicitHeight: 20
+                                                            implicitWidth: streakRow.implicitWidth + 10
+                                                            radius: 5
+                                                            color: settledColors.colSecondaryContainer
+                                                            Row {
+                                                                id: streakRow
+                                                                anchors.centerIn: parent
+                                                                spacing: 3
+                                                                MaterialSymbol {
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                    text: "local_fire_department"
+                                                                    iconSize: 12
+                                                                    color: settledColors.colOnSecondaryContainer
+                                                                }
+                                                                StyledText {
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                    text: String(nexusExercisesTrackerCard.streakDays) + "d"
+                                                                    font.family: Appearance.font.family.monospace
+                                                                    font.pixelSize: 10
+                                                                    font.weight: Font.Bold
+                                                                    color: settledColors.colOnSecondaryContainer
+                                                                }
+                                                            }
                                                         }
 
                                                         Rectangle {
@@ -6674,17 +7648,128 @@ FocusScope {
                                                         }
                                                     }
 
+                                                    // Crisp completion progress bar (`colPrimary` over `colLayer2`)
                                                     RowLayout {
                                                         Layout.fillWidth: true
                                                         spacing: 8
+                                                        Rectangle {
+                                                            objectName: "nexusExercisesProgressTrack"
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            implicitHeight: 6
+                                                            radius: 3
+                                                            color: settledColors.colLayer2
+                                                            Rectangle {
+                                                                objectName: "nexusExercisesProgressFill"
+                                                                anchors.left: parent.left
+                                                                anchors.top: parent.top
+                                                                anchors.bottom: parent.bottom
+                                                                width: parent.width * Math.max(0, Math.min(1, nexusExercisesTrackerCard.todayPct / 100.0))
+                                                                radius: 3
+                                                                color: settledColors.colPrimary
+                                                            }
+                                                        }
+                                                        StyledText {
+                                                            text: String(nexusExercisesTrackerCard.todayDone) + "/" + String(nexusExercisesTrackerCard.todayTotal) + " (" + String(nexusExercisesTrackerCard.todayPct) + "%)"
+                                                            font.family: Appearance.font.family.monospace
+                                                            font.pixelSize: 10
+                                                            font.weight: Font.Bold
+                                                            color: settledColors.colOnLayer1
+                                                        }
+                                                    }
+
+                                                    // Interactive today's exercise pills synced live with ExercisesTracker
+                                                    Flow {
+                                                        objectName: "nexusExercisesTodayPills"
+                                                        visible: root.dailyPulseTodayExercises.length > 0
+                                                        Layout.fillWidth: true
+                                                        spacing: 5
+
+                                                        Repeater {
+                                                            model: root.dailyPulseTodayExercises.slice(0, 6)
+                                                            delegate: Rectangle {
+                                                                required property var modelData
+                                                                required property int index
+                                                                readonly property bool done: Boolean(modelData.completed)
+                                                                objectName: "nexusExercisePill_" + String(index)
+                                                                implicitHeight: 22
+                                                                implicitWidth: Math.min(150, exPillRow.implicitWidth + 12)
+                                                                radius: 6
+                                                                color: done
+                                                                    ? settledColors.colPrimary
+                                                                    : (exPillMa.containsMouse ? settledColors.colLayer2Hover : settledColors.colLayer2)
+                                                                border.width: done ? 0 : 1
+                                                                border.color: settledColors.colLayer0Border
+
+                                                                Row {
+                                                                    id: exPillRow
+                                                                    anchors.centerIn: parent
+                                                                    spacing: 4
+                                                                    MaterialSymbol {
+                                                                        anchors.verticalCenter: parent.verticalCenter
+                                                                        text: done ? "check_circle" : "radio_button_unchecked"
+                                                                        iconSize: 12
+                                                                        color: done ? settledColors.colOnPrimary : settledColors.colPrimary
+                                                                    }
+                                                                    StyledText {
+                                                                        anchors.verticalCenter: parent.verticalCenter
+                                                                        width: Math.min(implicitWidth, 118)
+                                                                        text: String(modelData.name ?? "Exercise")
+                                                                        font.pixelSize: 10
+                                                                        font.weight: done ? Font.Bold : Font.Medium
+                                                                        color: done ? settledColors.colOnPrimary : settledColors.colOnLayer1
+                                                                        elide: Text.ElideRight
+                                                                    }
+                                                                }
+
+                                                                MouseArea {
+                                                                    id: exPillMa
+                                                                    anchors.fill: parent
+                                                                    hoverEnabled: true
+                                                                    cursorShape: Qt.PointingHandCursor
+                                                                    onClicked: root.toggleTodayExercise(String(modelData.id ?? ""))
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            visible: root.dailyPulseTodayExercises.length > 6
+                                                            implicitHeight: 22
+                                                            implicitWidth: moreExLbl.implicitWidth + 10
+                                                            radius: 6
+                                                            color: settledColors.colSecondaryContainer
+                                                            StyledText {
+                                                                id: moreExLbl
+                                                                anchors.centerIn: parent
+                                                                text: "+" + String(root.dailyPulseTodayExercises.length - 6)
+                                                                font.family: Appearance.font.family.monospace
+                                                                font.pixelSize: 10
+                                                                font.weight: Font.Bold
+                                                                color: settledColors.colOnSecondaryContainer
+                                                            }
+                                                            MouseArea {
+                                                                anchors.fill: parent
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                onClicked: root.openExercisesTracker(String(root.exercisesTrackerSummary?.todayDate ?? ""))
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Volume & Body Metrics Summary Strip
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+                                                        visible: Number(root.exercisesTrackerSummary?.todayVolumeKg ?? 0) > 0
+                                                            || Number(root.exercisesTrackerSummary?.latestWeightKg ?? 0) > 0
+                                                            || Number(root.exercisesTrackerSummary?.totalBodyCheckins ?? 0) > 0
 
                                                         Rectangle {
                                                             visible: root.exercisesTrackerLatestPhotoUrl.length > 0
-                                                            Layout.preferredWidth: 40
-                                                            Layout.preferredHeight: 40
-                                                            width: 40
-                                                            height: 40
-                                                            radius: 6
+                                                            Layout.preferredWidth: 28
+                                                            Layout.preferredHeight: 28
+                                                            width: 28
+                                                            height: 28
+                                                            radius: 5
                                                             color: settledColors.colLayer0
                                                             border.width: 1
                                                             border.color: settledColors.colLayer0Border
@@ -6697,59 +7782,41 @@ FocusScope {
                                                                 asynchronous: true
                                                                 cache: false
                                                                 mipmap: false
-                                                                sourceSize: Qt.size(96, 96)
+                                                                sourceSize: Qt.size(64, 64)
                                                             }
                                                         }
 
-                                                        ColumnLayout {
+                                                        StyledText {
                                                             Layout.fillWidth: true
                                                             Layout.minimumWidth: 0
-                                                            spacing: 2
-
-                                                            StyledText {
-                                                                Layout.fillWidth: true
-                                                                Layout.minimumWidth: 0
-                                                                text: {
-                                                                    const done = Number(root.exercisesTrackerSummary?.todayCompletedExercises ?? 0);
-                                                                    const total = Number(root.exercisesTrackerSummary?.todayTotalExercises ?? 0);
-                                                                    const pct = Number(root.exercisesTrackerSummary?.todayCompletionPct ?? 0);
-                                                                    const streak = Number(root.exercisesTrackerSummary?.currentStreakDays ?? 0);
-                                                                    const parts = [String(done) + "/" + String(total) + " done (" + String(pct) + "%)"];
-                                                                    if (streak > 0)
-                                                                        parts.push(String(streak) + "d streak");
-                                                                    const vol = Number(root.exercisesTrackerSummary?.todayVolumeKg ?? 0);
-                                                                    if (vol > 0)
-                                                                        parts.push(String(Math.round(vol)) + " kg vol");
-                                                                    return parts.join(" · ");
+                                                            text: {
+                                                                const metrics = [];
+                                                                const rawUnit = String(root.exercisesTrackerSummary?.weightUnit
+                                                                    || HostServices.AlisIntergration?.exercisesTracker?.preferences?.weightUnit
+                                                                    || "kg").trim().toLowerCase();
+                                                                const trackerUnit = rawUnit === "lb" ? "lb" : "kg";
+                                                                const vol = Number(root.exercisesTrackerSummary?.todayVolumeKg ?? 0);
+                                                                if (vol > 0) {
+                                                                    const dispVol = trackerUnit === "lb" ? Math.round(vol * 2.20462262185) : Math.round(vol);
+                                                                    metrics.push(String(dispVol) + " " + trackerUnit + " vol");
                                                                 }
-                                                                font.family: Appearance.font.family.monospace
-                                                                font.pixelSize: 10
-                                                                color: settledColors.colOnLayer1
-                                                                elide: Text.ElideRight
-                                                            }
-
-                                                            StyledText {
-                                                                visible: Number(root.exercisesTrackerSummary?.latestWeightKg ?? 0) > 0
-                                                                    || Number(root.exercisesTrackerSummary?.totalBodyCheckins ?? 0) > 0
-                                                                Layout.fillWidth: true
-                                                                Layout.minimumWidth: 0
-                                                                text: {
-                                                                    const metrics = [];
-                                                                    const wt = Number(root.exercisesTrackerSummary?.latestWeightKg ?? 0);
-                                                                    const bf = Number(root.exercisesTrackerSummary?.latestBodyFatPct ?? 0);
-                                                                    const ckCount = Number(root.exercisesTrackerSummary?.totalBodyCheckins ?? 0);
-                                                                    if (wt > 0)
-                                                                        metrics.push(wt.toFixed(1) + " kg");
-                                                                    if (bf > 0)
-                                                                        metrics.push(bf.toFixed(1) + "% BF");
-                                                                    if (ckCount > 0)
-                                                                        metrics.push(String(ckCount) + " check-ins");
-                                                                    return "Body · " + metrics.join(" · ");
+                                                                const wt = Number(root.exercisesTrackerSummary?.latestWeightKg ?? 0);
+                                                                const bf = Number(root.exercisesTrackerSummary?.latestBodyFatPct ?? 0);
+                                                                const ckCount = Number(root.exercisesTrackerSummary?.totalBodyCheckins ?? 0);
+                                                                if (wt > 0) {
+                                                                    const dispWt = trackerUnit === "lb" ? (wt * 2.20462262185) : wt;
+                                                                    metrics.push(dispWt.toFixed(1) + " " + trackerUnit);
                                                                 }
-                                                                font.pixelSize: 10
-                                                                color: settledColors.colSubtext
-                                                                elide: Text.ElideRight
+                                                                if (bf > 0)
+                                                                    metrics.push(bf.toFixed(1) + "% BF");
+                                                                if (ckCount > 0)
+                                                                    metrics.push(String(ckCount) + " check-ins");
+                                                                return metrics.join(" · ");
                                                             }
+                                                            font.family: Appearance.font.family.monospace
+                                                            font.pixelSize: 10
+                                                            color: settledColors.colSubtext
+                                                            elide: Text.ElideRight
                                                         }
                                                     }
                                                 }
@@ -7091,12 +8158,12 @@ FocusScope {
                         }
                     }
 
-                    // LRU idle-evict inactive heavy view Loaders after 120s to bound QML scene RAM
+                    // LRU idle-evict inactive heavy view Loaders on close / long idle without polling when hidden
                     Timer {
                         id: viewLruEvictTimer
                         interval: 60000
                         repeat: true
-                        running: root.visible
+                        running: root.visible && Boolean(root.nexus?.isOpen ?? false)
                         onTriggered: {
                             const now = Date.now();
                             const idleLimitMs = 120000;
@@ -7118,54 +8185,59 @@ FocusScope {
                     // ───────────────────────────────────────────────────────
                     // VIEW 2: FULL VAULT GRAPH VIEW
                     // ───────────────────────────────────────────────────────
-                    Loader {
-                        id: fullGraphLoader
-                        objectName: "nexusFullGraphLoader"
+                    Item {
+                        id: nexusFullGraphViewContainer
+                        objectName: "nexusFullGraphView"
                         anchors.fill: parent
                         anchors.margins: 14
                         anchors.rightMargin: secondaryPaneLoader.visible ? (secondaryPaneLoader.width + 20) : 14
-                        asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
-                        readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "graph"
-                        property double lastActiveMs: 0
-                        visible: shouldLoad
-                        active: false
-                        function _syncActive(): void {
-                            lastActiveMs = Date.now();
-                            if (shouldLoad && !active)
-                                active = true;
-                        }
-                        Component.onCompleted: _syncActive()
-                        onShouldLoadChanged: _syncActive()
-                        sourceComponent: Component {
-                            Item {
-                                objectName: "nexusFullGraphView"
-                                anchors.fill: parent
+                        visible: fullGraphLoader.shouldLoad
 
-                                NexusGraphCanvas {
-                                    id: fullGraphCanvas
-                                    objectName: "nexusFullGraphCanvas"
-                                    anchors.fill: parent
-                                    workspace: root
-                                    isLocal: false
-                                    compact: false
-                                    allow3D: true
-                                    default3DOnOpen: true
-                                    graphData: ((root.nexus?.activeView ?? "homepage") === "graph")
-                                        ? (root.nexus?.vaultGraph ?? {
-                                            "nodes": [],
-                                            "edges": [],
-                                            "groups": []
-                                        })
-                                        : ({
-                                            "nodes": [],
-                                            "edges": [],
-                                            "groups": []
-                                        })
-                                    currentPath: String(root.nexus?.currentPath ?? "")
-                                    clusterPalette: root.clusterPalette
-                                    onNodeActivated: nodeData => root.activateGraphNode(nodeData)
+                        Loader {
+                            id: fullGraphLoader
+                            objectName: "nexusFullGraphLoader"
+                            anchors.fill: parent
+                            asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                            readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "graph"
+                            property double lastActiveMs: 0
+                            active: false
+                            source: active ? Qt.resolvedUrl("NexusGraphCanvas.qml") : ""
+                            function _syncActive(): void {
+                                lastActiveMs = Date.now();
+                                if (shouldLoad && !active)
+                                    active = true;
+                            }
+                            Component.onCompleted: _syncActive()
+                            onShouldLoadChanged: _syncActive()
+                            onLoaded: {
+                                if (item) {
+                                    item.objectName = "nexusFullGraphCanvas";
+                                    item.workspace = root;
+                                    item.isLocal = false;
+                                    item.compact = false;
+                                    item.allow3D = true;
+                                    item.default3DOnOpen = true;
                                 }
                             }
+                        }
+                        Binding { target: fullGraphLoader.item; property: "workspace"; value: root; when: fullGraphLoader.item !== null }
+                        Binding { target: fullGraphLoader.item; property: "isLocal"; value: false; when: fullGraphLoader.item !== null }
+                        Binding { target: fullGraphLoader.item; property: "compact"; value: false; when: fullGraphLoader.item !== null }
+                        Binding { target: fullGraphLoader.item; property: "allow3D"; value: true; when: fullGraphLoader.item !== null }
+                        Binding {
+                            target: fullGraphLoader.item
+                            property: "graphData"
+                            value: ((root.nexus?.activeView ?? "homepage") === "graph")
+                                ? (root.nexus?.vaultGraph ?? { "nodes": [], "edges": [], "groups": [] })
+                                : ({ "nodes": [], "edges": [], "groups": [] })
+                            when: fullGraphLoader.item !== null
+                        }
+                        Binding { target: fullGraphLoader.item; property: "currentPath"; value: String(root.nexus?.currentPath ?? ""); when: fullGraphLoader.item !== null }
+                        Binding { target: fullGraphLoader.item; property: "clusterPalette"; value: root.clusterPalette; when: fullGraphLoader.item !== null }
+                        Connections {
+                            target: fullGraphLoader.item
+                            ignoreUnknownSignals: true
+                            function onNodeActivated(nodeData): void { root.activateGraphNode(nodeData); }
                         }
                     }
 
@@ -7904,20 +8976,23 @@ FocusScope {
                                         }
                                     }
 
-                                    ToolTip.visible: dayCellMouse.containsMouse && (calDayCell.solidDotCount > 0 || calDayCell.hasOpenTasks)
-                                    ToolTip.delay: 260
-                                    ToolTip.text: {
-                                        const parts = [String(calDayCell.modelData.dateStr ?? "")];
-                                        const wc = Number(calDayCell.modelData.wordCount ?? 0);
-                                        if (wc > 0)
-                                            parts.push(String(wc) + " words");
-                                        else if (calDayCell.modelData.hasJournal)
-                                            parts.push("Daily note");
-                                        const openT = Number(calDayCell.modelData.openTasks ?? 0);
-                                        const doneT = Number(calDayCell.modelData.doneTasks ?? 0);
-                                        if (openT > 0 || doneT > 0)
-                                            parts.push(String(openT) + " open / " + String(doneT) + " done tasks");
-                                        return parts.join(" · ");
+                                    StyledToolTip {
+                                        useParentHover: false
+                                        extraVisibleCondition: dayCellMouse.containsMouse && (calDayCell.solidDotCount > 0 || calDayCell.hasOpenTasks)
+                                        delay: 260
+                                        text: {
+                                            const parts = [String(calDayCell.modelData.dateStr ?? "")];
+                                            const wc = Number(calDayCell.modelData.wordCount ?? 0);
+                                            if (wc > 0)
+                                                parts.push(String(wc) + " words");
+                                            else if (calDayCell.modelData.hasJournal)
+                                                parts.push("Daily note");
+                                            const openT = Number(calDayCell.modelData.openTasks ?? 0);
+                                            const doneT = Number(calDayCell.modelData.doneTasks ?? 0);
+                                            if (openT > 0 || doneT > 0)
+                                                parts.push(String(openT) + " open / " + String(doneT) + " done tasks");
+                                            return parts.join(" · ");
+                                        }
                                     }
 
                                     MouseArea {
@@ -8043,7 +9118,8 @@ FocusScope {
                             if (nexusVaultGraphCard && !nexusVaultGraphCard._graphSettledOnce)
                                 nexusVaultGraphCard._graphSettledOnce = true;
                         });
-                    vaultGraphCanvas.requestPaint();
+                    if (vaultGraphCanvas)
+                        vaultGraphCanvas.requestPaint();
                 }
 
                 // External top-edge hover slide-open/close icon tab bar (temporarily adjusts Vault Graph card height)
@@ -8063,7 +9139,7 @@ FocusScope {
                             "icon": "center_focus_strong",
                             "tip": "Reset View",
                             "active": false,
-                            "onClick": () => vaultGraphCanvas.resetView()
+                            "onClick": () => { if (vaultGraphCanvas) vaultGraphCanvas.resetView(); }
                         },
                         {
                             "icon": "open_in_full",
@@ -8093,20 +9169,35 @@ FocusScope {
                         : settledColors.colLayer0Border
                     clip: true
 
-                    NexusGraphCanvas {
-                        id: vaultGraphCanvas
-                        objectName: "nexusVaultGraphCanvas"
+                    Loader {
+                        id: vaultGraphLoader
                         anchors.fill: parent
                         anchors.margins: 4
-                        workspace: root
-                        isLocal: false
-                        compact: true
-                        allowNoteMotion: false
-                        revealStaggerMs: 36
-                        graphData: nexusVaultGraphCard.graphData
-                        currentPath: String(root.nexus?.currentPath ?? "")
-                        clusterPalette: root.clusterPalette
-                        onNodeActivated: nodeData => root.activateGraphNode(nodeData)
+                        asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                        source: Qt.resolvedUrl("NexusGraphCanvas.qml")
+                        onLoaded: {
+                            if (item) {
+                                item.objectName = "nexusVaultGraphCanvas";
+                                item.workspace = root;
+                                item.isLocal = false;
+                                item.compact = true;
+                                item.allowNoteMotion = false;
+                                item.revealStaggerMs = 36;
+                            }
+                        }
+                    }
+                    Binding { target: vaultGraphLoader.item; property: "workspace"; value: root; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "isLocal"; value: false; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "compact"; value: true; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "allowNoteMotion"; value: false; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "revealStaggerMs"; value: 36; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "graphData"; value: nexusVaultGraphCard.graphData; when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "currentPath"; value: String(root.nexus?.currentPath ?? ""); when: vaultGraphLoader.item !== null }
+                    Binding { target: vaultGraphLoader.item; property: "clusterPalette"; value: root.clusterPalette; when: vaultGraphLoader.item !== null }
+                    Connections {
+                        target: vaultGraphLoader.item
+                        ignoreUnknownSignals: true
+                        function onNodeActivated(nodeData): void { root.activateGraphNode(nodeData); }
                     }
                 }
             }
@@ -9441,9 +10532,20 @@ FocusScope {
     // ═══════════════════════════════════════════════════════════════════════
     // COMMAND PALETTE / QUICK SWITCHER / QUICK TASK MODAL (Alt+Enter / Alt+Esc / Alt+T)
     // ═══════════════════════════════════════════════════════════════════════
-    NexusCommandPaletteModal {
-        id: commandPaletteOverlay
-        workspace: root
+    Loader {
+        id: commandPaletteLoader
+        anchors.fill: parent
+        z: 500
+        asynchronous: false
+        readonly property bool shouldLoad: Boolean(root.nexus?.commandPaletteOpen ?? false)
+            || Boolean(root.nexus?.vaultLoaded ?? false)
+        visible: Boolean(root.nexus?.commandPaletteOpen ?? false)
+        function _syncSource(): void {
+            if (shouldLoad && source.toString().length === 0)
+                setSource(Qt.resolvedUrl("NexusCommandPaletteModal.qml"), { workspace: root });
+        }
+        Component.onCompleted: _syncSource()
+        onShouldLoadChanged: _syncSource()
     }
 
     // Floating Drag-and-Drop Card Reorder Preview Badge
@@ -9498,501 +10600,56 @@ FocusScope {
         }
     }
 
-    Rectangle {
-        id: nexusContextMenuPopup
-        objectName: "nexusContextMenuPopup"
-        visible: root.contextMenuOpen
+    Loader {
+        id: contextMenuLoader
+        x: 0
+        y: 0
         z: 701
-        x: Math.max(8, Math.min(root.width - width - 8, root.contextMenuX))
-        y: Math.max(8, Math.min(root.height - height - 8, root.contextMenuY))
-        width: 220
-        implicitHeight: contextMenuCol.implicitHeight + 12
-        height: implicitHeight
-        radius: 9
-        color: settledColors.colLayer1
-        border.width: 1
-        border.color: settledColors.colLayer0Border
-
-        ColumnLayout {
-            id: contextMenuCol
-            anchors.fill: parent
-            anchors.margins: 6
-            spacing: 2
-
-            RowLayout {
-                visible: Boolean(root.contextMenuData?.title)
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                Layout.leftMargin: 6
-                Layout.rightMargin: 6
-                spacing: 6
-                MaterialSymbol {
-                    text: root.contextMenuData?.isDir ? "folder" : (root.contextMenuData?.type === "tag" ? "tag" : "description")
-                    iconSize: 13
-                    color: settledColors.colSubtext
-                }
-                StyledText {
-                    Layout.fillWidth: true
-                    text: String(root.contextMenuData?.title ?? "")
-                    font.pixelSize: Appearance.font.pixelSize.smallest
-                    font.weight: Font.DemiBold
-                    color: settledColors.colSubtext
-                    elide: Text.ElideRight
-                }
-            }
-
-            Rectangle {
-                visible: Boolean(root.contextMenuData?.title)
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                Layout.bottomMargin: 2
-                color: settledColors.colLayer0Border
-            }
-
-            Repeater {
-                model: root.contextMenuOpen ? root.getContextMenuActions() : []
-                delegate: Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: modelData.separator ? 7 : 30
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: !modelData.separator
-                        radius: 6
-                        color: itemMouse.containsMouse
-                            ? (modelData.isDestructive ? Qt.rgba(settledColors.colError.r, settledColors.colError.g, settledColors.colError.b, 0.18) : settledColors.colSecondaryContainer)
-                            : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-                            MaterialSymbol {
-                                text: String(modelData.icon ?? "")
-                                iconSize: 15
-                                color: modelData.isDestructive ? settledColors.colError : (itemMouse.containsMouse ? settledColors.colPrimary : settledColors.colSubtext)
-                            }
-                            StyledText {
-                                Layout.fillWidth: true
-                                text: String(modelData.label ?? "")
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                font.weight: Font.DemiBold
-                                color: modelData.isDestructive ? settledColors.colError : (itemMouse.containsMouse ? settledColors.colOnSecondaryContainer : settledColors.colOnLayer1)
-                                elide: Text.ElideRight
-                            }
-                        }
-                        MouseArea {
-                            id: itemMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (typeof modelData.onTrigger === "function") {
-                                    modelData.onTrigger();
-                                }
-                            }
-                        }
-                    }
-                    Rectangle {
-                        visible: Boolean(modelData.separator)
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 4
-                        anchors.rightMargin: 4
-                        height: 1
-                        color: settledColors.colLayer0Border
-                    }
-                }
-            }
+        active: root.contextMenuOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/NexusContextMenuPopup.qml"), { workspace: root, settledColors: settledColors });
+            else if (!active)
+                source = "";
         }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
     }
 
-    Rectangle {
-        id: nexusRenameDialog
-        objectName: "nexusRenameDialog"
-        visible: root.renameDialogOpen
+    Loader {
+        id: renameDialogLoader
+        anchors.centerIn: parent
         z: 750
-        anchors.centerIn: parent
-        width: 380
-        implicitHeight: renameCol.implicitHeight + 28
-        height: implicitHeight
-        radius: 10
-        color: settledColors.colLayer1
-        border.width: 1
-        border.color: settledColors.colPrimary
-
-        ColumnLayout {
-            id: renameCol
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 12
-
-            StyledText {
-                text: "Rename"
-                font.pixelSize: Appearance.font.pixelSize.normal
-                font.weight: Font.Bold
-                color: settledColors.colPrimary
-            }
-            StyledText {
-                text: root.renameDialogOldPath
-                font.family: Appearance.font.family.monospace
-                font.pixelSize: Appearance.font.pixelSize.smallest
-                color: settledColors.colSubtext
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 36
-                radius: 6
-                color: settledColors.colLayer0
-                border.width: 1
-                border.color: renameInput.activeFocus ? settledColors.colPrimary : settledColors.colLayer0Border
-
-                TextInput {
-                    id: renameInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    font.pixelSize: Appearance.font.pixelSize.small
-                    color: settledColors.colOnLayer1
-                    selectByMouse: true
-                    focus: root.renameDialogOpen
-                    Connections {
-                        target: root
-                        function onRenameDialogOpenChanged(): void {
-                            if (root.renameDialogOpen)
-                                renameInput.text = String(root.renameDialogNewName ?? "");
-                        }
-                    }
-                    onAccepted: {
-                        if (inputMethodComposing)
-                            return;
-                        const newName = text.trim();
-                        if (newName.length > 0 && root.nexus) {
-                            const oldP = root.renameDialogOldPath;
-                            let newP = newName;
-                            if (oldP.includes("/")) {
-                                const dir = oldP.substring(0, oldP.lastIndexOf("/"));
-                                newP = dir + "/" + newName;
-                            }
-                            if (!newP.endsWith(".md") && oldP.endsWith(".md")) {
-                                newP += ".md";
-                            }
-                            root.nexus.renamePath(oldP, newP);
-                        }
-                        root.renameDialogOpen = false;
-                    }
-                    Keys.onEscapePressed: event => {
-                        if (inputMethodComposing) {
-                            event.accepted = false;
-                            return;
-                        }
-                        root.renameDialogOpen = false;
-                        event.accepted = true;
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignRight
-                spacing: 8
-                Rectangle {
-                    implicitWidth: 80
-                    implicitHeight: 30
-                    radius: 6
-                    color: cancelBtnMouse.containsMouse ? settledColors.colLayer2Hover : settledColors.colLayer2
-                    StyledText {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: settledColors.colSubtext
-                    }
-                    MouseArea {
-                        id: cancelBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.renameDialogOpen = false
-                    }
-                }
-                Rectangle {
-                    implicitWidth: 80
-                    implicitHeight: 30
-                    radius: 6
-                    color: renameBtnMouse.containsMouse ? settledColors.colPrimary : settledColors.colSecondaryContainer
-                    StyledText {
-                        anchors.centerIn: parent
-                        text: "Rename"
-                        font.weight: Font.DemiBold
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: renameBtnMouse.containsMouse ? settledColors.colOnPrimary : settledColors.colOnSecondaryContainer
-                    }
-                    MouseArea {
-                        id: renameBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: renameInput.accepted()
-                    }
-                }
-            }
+        active: root.renameDialogOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/NexusRenameDialog.qml"), { workspace: root, settledColors: settledColors });
+            else if (!active)
+                source = "";
         }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
     }
 
-    // Tag Wrangler+ Modal Dialog (Atomic Vault-Wide Tag Rename / Merge)
-    Rectangle {
-        id: nexusTagActionDialog
-        objectName: "nexusTagActionDialog"
-        visible: root.tagDialogOpen
-        z: 752
+    Loader {
+        id: tagActionDialogLoader
         anchors.centerIn: parent
-        width: 400
-        implicitHeight: tagActionCol.implicitHeight + 28
-        height: implicitHeight
-        radius: 10
-        color: settledColors.colLayer1
-        border.width: 1
-        border.color: settledColors.colPrimary
-
-        ColumnLayout {
-            id: tagActionCol
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 12
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                MaterialSymbol {
-                    text: root.tagDialogMode === "merge" ? "merge_type" : "drive_file_rename_outline"
-                    iconSize: 18
-                    color: settledColors.colPrimary
-                }
-                StyledText {
-                    Layout.fillWidth: true
-                    text: root.tagDialogMode === "merge" ? "Merge Tag Across Vault" : "Rename Tag Across Vault"
-                    font.pixelSize: Appearance.font.pixelSize.normal
-                    font.weight: Font.Bold
-                    color: settledColors.colPrimary
-                }
-            }
-
-            StyledText {
-                Layout.fillWidth: true
-                text: (root.tagDialogMode === "merge" ? "Merge #" : "Rename #") + root.tagDialogSourceTag + " into:"
-                font.family: Appearance.font.family.monospace
-                font.pixelSize: Appearance.font.pixelSize.smallest
-                color: settledColors.colSubtext
-                elide: Text.ElideMiddle
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 36
-                radius: 6
-                color: settledColors.colLayer0
-                border.width: 1
-                border.color: tagActionInput.activeFocus ? settledColors.colPrimary : settledColors.colLayer0Border
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 4
-                    StyledText {
-                        text: "#"
-                        font.family: Appearance.font.family.monospace
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        font.weight: Font.Bold
-                        color: settledColors.colPrimary
-                    }
-                    TextInput {
-                        id: tagActionInput
-                        objectName: "nexusTagActionInput"
-                        Layout.fillWidth: true
-                        verticalAlignment: TextInput.AlignVCenter
-                        font.family: Appearance.font.family.monospace
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        color: settledColors.colOnLayer1
-                        selectByMouse: true
-                        focus: root.tagDialogOpen
-                        Connections {
-                            target: root
-                            function onTagDialogOpenChanged(): void {
-                                if (root.tagDialogOpen)
-                                    tagActionInput.text = String(root.tagDialogTargetTag ?? "");
-                            }
-                            function onTagDialogTargetTagChanged(): void {
-                                if (root.tagDialogOpen && !tagActionInput.activeFocus && !tagActionInput.inputMethodComposing)
-                                    tagActionInput.text = String(root.tagDialogTargetTag ?? "");
-                            }
-                        }
-                        onAccepted: {
-                            if (inputMethodComposing)
-                                return;
-                            const nextTag = text.trim().replace(/^#+/, "");
-                            if (nextTag.length > 0 && nextTag !== root.tagDialogSourceTag && root.nexus) {
-                                if (root.tagDialogMode === "merge")
-                                    root.nexus.mergeTag(root.tagDialogSourceTag, nextTag, root.tagDialogIncludeSubtags);
-                                else
-                                    root.nexus.renameTag(root.tagDialogSourceTag, nextTag, root.tagDialogIncludeSubtags);
-                            }
-                            root.tagDialogOpen = false;
-                            root.restoreWorkspaceFocus();
-                        }
-                        Keys.onEscapePressed: event => {
-                            if (inputMethodComposing) {
-                                event.accepted = false;
-                                return;
-                            }
-                            root.tagDialogOpen = false;
-                            root.restoreWorkspaceFocus();
-                            event.accepted = true;
-                        }
-                    }
-                }
-            }
-
-            // Existing Tag Quick-Pick Suggestions when Merging
-            Flow {
-                id: tagMergeSuggestions
-                objectName: "nexusTagMergeSuggestions"
-                visible: root.tagDialogMode === "merge" && mergeCandidateTags.length > 0
-                Layout.fillWidth: true
-                spacing: 5
-                readonly property var mergeCandidateTags: {
-                    if (root.tagDialogMode !== "merge")
-                        return [];
-                    const srcLow = root.tagDialogSourceTag.toLowerCase();
-                    const q = tagActionInput.text.trim().replace(/^#+/, "").toLowerCase();
-                    const all = root.nexus?.tags ?? [];
-                    const out = [];
-                    for (let i = 0; i < all.length && out.length < 8; ++i) {
-                        const rawName = String(all[i]?.tag ?? all[i]?.name ?? "").replace(/^#+/, "").trim();
-                        if (rawName.length === 0 || rawName.toLowerCase() === srcLow)
-                            continue;
-                        if (q.length > 0 && rawName.toLowerCase().indexOf(q) === -1)
-                            continue;
-                        out.push(rawName);
-                    }
-                    return out;
-                }
-
-                Repeater {
-                    model: tagMergeSuggestions.mergeCandidateTags
-                    delegate: Rectangle {
-                        required property string modelData
-                        height: 22
-                        width: sugTxt.implicitWidth + 12
-                        radius: 11
-                        color: sugMouse.containsMouse ? settledColors.colSecondaryContainer : settledColors.colLayer2
-                        border.width: 1
-                        border.color: sugMouse.containsMouse ? settledColors.colPrimary : settledColors.colLayer0Border
-                        StyledText {
-                            id: sugTxt
-                            anchors.centerIn: parent
-                            text: "#" + modelData
-                            font.family: Appearance.font.family.monospace
-                            font.pixelSize: 10
-                            color: sugMouse.containsMouse ? settledColors.colPrimary : settledColors.colOnLayer1
-                        }
-                        MouseArea {
-                            id: sugMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                tagActionInput.text = modelData;
-                                root.tagDialogTargetTag = modelData;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Include nested subtags checkbox
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Rectangle {
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    radius: 4
-                    color: root.tagDialogIncludeSubtags ? settledColors.colPrimary : settledColors.colLayer0
-                    border.width: 1
-                    border.color: root.tagDialogIncludeSubtags ? settledColors.colPrimary : settledColors.colLayer0Border
-                    MaterialSymbol {
-                        visible: root.tagDialogIncludeSubtags
-                        anchors.centerIn: parent
-                        text: "check"
-                        iconSize: 12
-                        color: settledColors.colOnPrimary
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.tagDialogIncludeSubtags = !root.tagDialogIncludeSubtags
-                    }
-                }
-                StyledText {
-                    Layout.fillWidth: true
-                    text: "Include nested subtags (#" + root.tagDialogSourceTag + "/...)"
-                    font.pixelSize: Appearance.font.pixelSize.smallest
-                    color: settledColors.colOnLayer1
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Item { Layout.fillWidth: true }
-                Rectangle {
-                    implicitWidth: 80
-                    implicitHeight: 30
-                    radius: 6
-                    color: cancelTagBtnMouse.containsMouse ? settledColors.colLayer2Hover : settledColors.colLayer2
-                    StyledText {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: settledColors.colSubtext
-                    }
-                    MouseArea {
-                        id: cancelTagBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.tagDialogOpen = false;
-                            root.restoreWorkspaceFocus();
-                        }
-                    }
-                }
-                Rectangle {
-                    implicitWidth: 92
-                    implicitHeight: 30
-                    radius: 6
-                    color: applyTagBtnMouse.containsMouse ? settledColors.colPrimary : settledColors.colSecondaryContainer
-                    StyledText {
-                        anchors.centerIn: parent
-                        text: root.tagDialogMode === "merge" ? "Merge Tag" : "Rename Tag"
-                        font.weight: Font.DemiBold
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: applyTagBtnMouse.containsMouse ? settledColors.colOnPrimary : settledColors.colOnSecondaryContainer
-                    }
-                    MouseArea {
-                        id: applyTagBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: tagActionInput.accepted()
-                    }
-                }
-            }
+        z: 752
+        active: root.tagDialogOpen
+        visible: active
+        asynchronous: false
+        function _syncSource(): void {
+            if (active && status === Loader.Null)
+                setSource(Qt.resolvedUrl("components/NexusTagActionDialog.qml"), { workspace: root, settledColors: settledColors });
+            else if (!active)
+                source = "";
         }
+        onActiveChanged: _syncSource()
+        Component.onCompleted: _syncSource()
     }
 
     Loader {

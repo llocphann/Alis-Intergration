@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -80,6 +82,18 @@ struct Args {
     compat_args: Vec<String>,
 }
 
+fn parse_mpd_host_password(host: &str) -> (&str, Option<&str>) {
+    if host.starts_with('/') {
+        return (host, None);
+    }
+    if let Some((password, target)) = host.split_once('@')
+        && !target.is_empty()
+    {
+        return (target, Some(password));
+    }
+    (host, None)
+}
+
 struct MpdClient {
     stream: BufReader<Box<dyn ReadWrite + Send>>,
 }
@@ -94,15 +108,16 @@ impl MpdClient {
     }
 
     fn connect_with_timeout(host: &str, port: u16, read_timeout: Option<Duration>) -> Result<Self> {
-        let stream: Box<dyn ReadWrite + Send> = if host.starts_with('/') {
-            let stream = UnixStream::connect(host)
-                .with_context(|| format!("connect MPD unix socket {host}"))?;
+        let (target_host, password) = parse_mpd_host_password(host);
+        let stream: Box<dyn ReadWrite + Send> = if target_host.starts_with('/') {
+            let stream = UnixStream::connect(target_host)
+                .with_context(|| format!("connect MPD unix socket {target_host}"))?;
             stream.set_read_timeout(read_timeout)?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
             Box::new(stream)
         } else {
-            let stream = TcpStream::connect((host, port))
-                .with_context(|| format!("connect MPD {host}:{port}"))?;
+            let stream = TcpStream::connect((target_host, port))
+                .with_context(|| format!("connect MPD {target_host}:{port}"))?;
             stream.set_read_timeout(read_timeout)?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
             let _ = stream.set_nodelay(true);
@@ -115,6 +130,11 @@ impl MpdClient {
         let greeting = client.read_line()?;
         if !greeting.starts_with("OK MPD ") {
             bail!("invalid_greeting");
+        }
+        if let Some(pwd) = password
+            && !pwd.is_empty()
+        {
+            client.command("password", [pwd])?;
         }
         Ok(client)
     }
@@ -185,6 +205,7 @@ impl MpdClient {
     }
 
     fn binary(&mut self, name: &str, uri: &str) -> Result<Option<(Vec<u8>, String)>> {
+        const MAX_MPD_BINARY_BYTES: usize = 16 * 1024 * 1024;
         let mut data = Vec::new();
         let mut mime = String::new();
         let mut offset = 0usize;
@@ -213,10 +234,20 @@ impl MpdClient {
                     continue;
                 };
                 match key.to_ascii_lowercase().as_str() {
-                    "size" => total_size = value.parse::<usize>().ok(),
+                    "size" => {
+                        total_size = value.parse::<usize>().ok();
+                        if total_size.is_some_and(|size| size > MAX_MPD_BINARY_BYTES) {
+                            bail!("binary_too_large");
+                        }
+                    }
                     "type" => mime = value.trim().to_owned(),
                     "binary" => {
                         chunk_size = value.parse::<usize>().context("invalid_binary_size")?;
+                        if chunk_size > MAX_MPD_BINARY_BYTES
+                            || data.len().saturating_add(chunk_size) > MAX_MPD_BINARY_BYTES
+                        {
+                            bail!("binary_too_large");
+                        }
                         if chunk_size > 0 {
                             let start = data.len();
                             data.resize(start + chunk_size, 0);
@@ -253,10 +284,19 @@ struct MpdManager {
     resolved_music_root: Mutex<Option<String>>,
     art_lookup: Mutex<ArtLookup>,
     client: Mutex<Option<MpdClient>>,
+    state_gen: AtomicU64,
+    has_idle_watcher: AtomicBool,
+    mpris_wake_fd: Option<OwnedFd>,
 }
 
 impl MpdManager {
-    fn new(host: String, port: u16, music_root_override: String) -> Self {
+    pub(crate) fn new(host: String, port: u16, music_root_override: String) -> Self {
+        let wake_raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        let mpris_wake_fd = if wake_raw >= 0 {
+            Some(unsafe { OwnedFd::from_raw_fd(wake_raw) })
+        } else {
+            None
+        };
         Self {
             host,
             port,
@@ -264,7 +304,54 @@ impl MpdManager {
             resolved_music_root: Mutex::new(None),
             art_lookup: Mutex::new(ArtLookup::default()),
             client: Mutex::new(None),
+            state_gen: AtomicU64::new(1),
+            has_idle_watcher: AtomicBool::new(false),
+            mpris_wake_fd,
         }
+    }
+
+    pub(crate) fn state_generation(&self) -> u64 {
+        self.state_gen.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_state_generation(&self) {
+        self.state_gen.fetch_add(1, Ordering::Release);
+        if let Some(fd) = &self.mpris_wake_fd {
+            let one: u64 = 1;
+            unsafe {
+                let _ = libc::write(
+                    fd.as_raw_fd(),
+                    (&one as *const u64) as *const libc::c_void,
+                    std::mem::size_of::<u64>(),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn wake_fd(&self) -> Option<RawFd> {
+        self.mpris_wake_fd.as_ref().map(|fd| fd.as_raw_fd())
+    }
+
+    pub(crate) fn drain_wake(&self) {
+        if let Some(fd) = &self.mpris_wake_fd {
+            let mut val: u64 = 0;
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        fd.as_raw_fd(),
+                        (&mut val as *mut u64) as *mut libc::c_void,
+                        std::mem::size_of::<u64>(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mark_idle_watcher(&self) -> bool {
+        !self.has_idle_watcher.swap(true, Ordering::Relaxed)
     }
 
     fn with_client<T>(
@@ -314,7 +401,8 @@ impl MpdManager {
             Ok(value) => Ok(value),
             Err(err) => {
                 *guard = None;
-                if had_cached && !err.to_string().starts_with("ACK ") {
+                let err_msg = err.to_string();
+                if had_cached && !err_msg.starts_with("ACK ") && err_msg != "binary_too_large" {
                     let mut fresh = MpdClient::connect(&self.host, self.port)?;
                     let root = resolve_root(
                         &mut fresh,
@@ -331,6 +419,33 @@ impl MpdManager {
                 }
             }
         }
+    }
+
+    pub(crate) fn run_mpris_idle_watcher(&self) {
+        const MPRIS_IDLE_SUBSYSTEMS: &[&str] =
+            &["player", "playlist", "mixer", "options", "stored_playlist"];
+        loop {
+            let mut client = match MpdClient::connect_idle(&self.host, self.port) {
+                Ok(client) => client,
+                Err(_) => {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+            };
+            self.bump_state_generation();
+            while client.command("idle", MPRIS_IDLE_SUBSYSTEMS).is_ok() {
+                self.bump_state_generation();
+            }
+            self.bump_state_generation();
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    pub(crate) fn compact_caches_and_trim(&self) {
+        if let Ok(mut art_lookup) = self.art_lookup.lock() {
+            art_lookup.compact_in_place();
+        }
+        trim_allocator_heap();
     }
 }
 
@@ -1368,6 +1483,27 @@ fn art_filename_rank(name: &str) -> Option<usize> {
 }
 
 impl ArtLookup {
+    const MAX_FOLDERS: usize = 512;
+    const MAX_CACHED_ART: usize = 512;
+    const MAX_MISSING_EMBEDDED: usize = 1024;
+    const MAX_PROBED_DURATIONS: usize = 2048;
+
+    fn insert_cached(&mut self, key: String, url: String) {
+        if !self.cached.contains_key(&key) && self.cached.len() >= Self::MAX_CACHED_ART {
+            self.cached.clear();
+        }
+        self.cached.insert(key, url);
+    }
+
+    fn mark_missing_embedded(&mut self, key: String) {
+        if !self.missing_embedded.contains(&key)
+            && self.missing_embedded.len() >= Self::MAX_MISSING_EMBEDDED
+        {
+            self.missing_embedded.clear();
+        }
+        self.missing_embedded.insert(key);
+    }
+
     fn ensure_cache_indexed(&mut self) {
         if self.cache_indexed {
             return;
@@ -1400,7 +1536,7 @@ impl ArtLookup {
             }
         }
         for (key, (_, path)) in best_by_key {
-            self.cached.insert(key, file_url(&path));
+            self.insert_cached(key, file_url(&path));
         }
     }
 
@@ -1441,6 +1577,9 @@ impl ArtLookup {
         }
         let art = best.map(|(_, path)| file_url(&path)).unwrap_or_default();
 
+        if self.folders.len() >= Self::MAX_FOLDERS {
+            self.folders.clear();
+        }
         self.folders.insert(directory, art.clone());
         art
     }
@@ -1468,7 +1607,7 @@ impl ArtLookup {
             let path = self.cache.join(format!("{key}{ext}"));
             if fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
                 let url = file_url(&path);
-                self.cached.insert(key, url.clone());
+                self.insert_cached(key, url.clone());
                 return url;
             }
         }
@@ -1483,8 +1622,34 @@ impl ArtLookup {
             return cached;
         }
         let probed = probe_local_audio_duration(path_text);
+        if self.probed_durations.len() >= Self::MAX_PROBED_DURATIONS {
+            self.probed_durations.clear();
+        }
         self.probed_durations.insert(path_text.to_owned(), probed);
         probed
+    }
+
+    fn compact_in_place(&mut self) {
+        self.folders = self
+            .folders
+            .drain()
+            .map(|(k, v)| (PathBuf::from(k.as_os_str()), String::from(v.as_str())))
+            .collect();
+        self.cached = self
+            .cached
+            .drain()
+            .map(|(k, v)| (String::from(k.as_str()), String::from(v.as_str())))
+            .collect();
+        self.missing_embedded = self
+            .missing_embedded
+            .drain()
+            .map(|k| String::from(k.as_str()))
+            .collect();
+        self.probed_durations = self
+            .probed_durations
+            .drain()
+            .map(|(k, v)| (String::from(k.as_str()), v))
+            .collect();
     }
 }
 
@@ -1555,12 +1720,55 @@ fn art_extension(data: &[u8], mime: &str) -> &'static str {
     }
 }
 
+fn prune_art_cache_dir(cache: &Path, max_files: usize, max_bytes: u64) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    let mut files = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(".tmp."))
+        {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        files.push((modified, len, path));
+    }
+    if files.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut remaining = files.len();
+    for (_, len, path) in files {
+        if remaining <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
 fn write_cached_art(
     cache: &Path,
     track: &Map<String, Value>,
     data: &[u8],
     mime: &str,
 ) -> Result<String> {
+    static ART_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     if data.is_empty() {
         return Ok(String::new());
     }
@@ -1570,15 +1778,20 @@ fn write_cached_art(
         art_cache_key(track),
         art_extension(data, mime)
     ));
-    let temporary = target.with_extension(format!(
-        "{}.tmp",
-        target
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("img")
-    ));
+    let seq = ART_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ext = target
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("img");
+    let temporary = target.with_extension(format!("{ext}.tmp.{}.{seq}", std::process::id()));
     fs::write(&temporary, data)?;
-    fs::rename(&temporary, &target)?;
+    if let Err(err) = fs::rename(&temporary, &target) {
+        let _ = fs::remove_file(&temporary);
+        return Err(err.into());
+    }
+    if seq.is_multiple_of(16) {
+        prune_art_cache_dir(cache, 500, 150 * 1024 * 1024);
+    }
     Ok(file_url(&target))
 }
 
@@ -1709,16 +1922,15 @@ pub(crate) fn resolve_current_mpd_art(
     if art_lookup.missing_embedded.contains(&key) {
         return;
     }
-    if let Some((data, mime)) = fetch_mpd_art(client, &uri) {
-        if let Ok(written) = write_cached_art(&art_lookup.cache, obj, &data, &mime)
-            && !written.is_empty()
-        {
-            art_lookup.cached.insert(key, written.clone());
-            obj.insert("art".into(), json!(written));
-            return;
-        }
+    if let Some((data, mime)) = fetch_mpd_art(client, &uri)
+        && let Ok(written) = write_cached_art(&art_lookup.cache, obj, &data, &mime)
+        && !written.is_empty()
+    {
+        art_lookup.insert_cached(key, written.clone());
+        obj.insert("art".into(), json!(written));
+        return;
     }
-    art_lookup.missing_embedded.insert(key);
+    art_lookup.mark_missing_embedded(key);
 }
 
 fn status_payload_mode_with_art(
@@ -1894,7 +2106,7 @@ fn populate_library_art(
         }
         let Some((data, mime)) = fetch_mpd_art(client, track_str(&tracks[first_index], "uri"))
         else {
-            art_lookup.missing_embedded.insert(key);
+            art_lookup.mark_missing_embedded(key);
             continue;
         };
         let Ok(art) = write_cached_art(&art_lookup.cache, &tracks[first_index], &data, &mime)
@@ -1904,7 +2116,7 @@ fn populate_library_art(
         if art.is_empty() {
             continue;
         }
-        art_lookup.cached.insert(key, art.clone());
+        art_lookup.insert_cached(key, art.clone());
         for index in indexes {
             tracks[index].insert("art".into(), json!(art));
         }
@@ -1926,6 +2138,7 @@ fn snapshot_with_art(
     for record in &library_records {
         tracks.push(build_track(record, root, art_lookup));
     }
+    drop(library_records);
 
     tracks.sort_by_cached_key(|track| {
         (
@@ -2224,6 +2437,14 @@ fn write_json_line(stream: &mut UnixStream, value: &Value) -> Result<()> {
     Ok(())
 }
 
+#[inline]
+fn trim_allocator_heap() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        let _ = libc::malloc_trim(0);
+    }
+}
+
 fn handle_client(
     stream: UnixStream,
     manager: Arc<MpdManager>,
@@ -2287,10 +2508,20 @@ fn handle_client(
         }
 
         let id = request.id;
-        let result = manager.with_client(|client, root, art_lookup| {
-            handle_operation(client, root, art_lookup, &request.op, &request.params)
-        });
-        write_json_line(reader.get_mut(), &response(id, result))?;
+        let should_trim = matches!(
+            request.op.as_str(),
+            "snapshot" | "status" | "enqueue" | "enqueue-many"
+        );
+        let write_result = {
+            let result = manager.with_client(|client, root, art_lookup| {
+                handle_operation(client, root, art_lookup, &request.op, &request.params)
+            });
+            write_json_line(reader.get_mut(), &response(id, result))
+        };
+        if should_trim {
+            manager.compact_caches_and_trim();
+        }
+        write_result?;
     }
     Ok(())
 }
@@ -2323,6 +2554,7 @@ fn idle_loop(
         let mut client = match MpdClient::connect_idle(&host, port) {
             Ok(client) => client,
             Err(error) => {
+                manager.bump_state_generation();
                 broadcast(
                     &subscribers,
                     &json!({
@@ -2337,6 +2569,7 @@ fn idle_loop(
             }
         };
 
+        manager.bump_state_generation();
         broadcast(
             &subscribers,
             &json!({"v": 1, "type": "connection", "connected": true}),
@@ -2354,6 +2587,7 @@ fn idle_loop(
                         })
                         .collect::<Vec<_>>();
                     if !changed.is_empty() {
+                        manager.bump_state_generation();
                         if changed.iter().any(|subsystem| subsystem == "database")
                             && let Ok(mut art_lookup) = manager.art_lookup.lock()
                         {
@@ -2390,6 +2624,7 @@ fn idle_loop(
                     }
                 }
                 Err(error) => {
+                    manager.bump_state_generation();
                     broadcast(
                         &subscribers,
                         &json!({
@@ -2870,7 +3105,17 @@ fn prepare_socket(path: &Path) -> Result<UnixListener> {
     UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))
 }
 
+fn configure_allocator() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        let _ = libc::mallopt(libc::M_ARENA_MAX, 1);
+        let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
+        let _ = libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+    }
+}
+
 fn main() -> Result<()> {
+    configure_allocator();
     let args = Args::parse();
     if let Some(track) = args.lyrics.as_deref() {
         println!("{}", serde_json::to_string(&local_lyrics(track))?);
@@ -2902,6 +3147,7 @@ fn main() -> Result<()> {
     }
 
     let subscribers = Arc::new(Mutex::new(Vec::new()));
+    manager.mark_idle_watcher();
 
     if !args.no_mpris {
         let mpris_manager = manager.clone();
@@ -2921,6 +3167,15 @@ fn main() -> Result<()> {
         thread::spawn(move || idle_loop(host, port, manager, subscribers));
     }
 
+    struct ClientSlotGuard(Arc<AtomicUsize>);
+    impl Drop for ClientSlotGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    const MAX_CLIENT_THREADS: usize = 64;
+    let active_clients = Arc::new(AtomicUsize::new(0));
+
     let listener = prepare_socket(&socket)?;
     for connection in listener.incoming() {
         let stream = match connection {
@@ -2930,9 +3185,16 @@ fn main() -> Result<()> {
                 continue;
             }
         };
+        if active_clients.load(Ordering::Relaxed) >= MAX_CLIENT_THREADS {
+            drop(stream);
+            continue;
+        }
+        active_clients.fetch_add(1, Ordering::Relaxed);
+        let guard = ClientSlotGuard(active_clients.clone());
         let manager = manager.clone();
         let subscribers = subscribers.clone();
         thread::spawn(move || {
+            let _guard = guard;
             if let Err(error) = handle_client(stream, manager, subscribers) {
                 eprintln!("alis-mpdd: client error: {error:#}");
             }
@@ -3741,5 +4003,125 @@ mod tests {
         assert_eq!(art_lookup.cached_art(obj), written);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_mpd_host_password_and_authenticates_on_connect() {
+        assert_eq!(
+            crate::parse_mpd_host_password("secret@127.0.0.1"),
+            ("127.0.0.1", Some("secret"))
+        );
+        assert_eq!(
+            crate::parse_mpd_host_password("secret@/run/mpd.sock"),
+            ("/run/mpd.sock", Some("secret"))
+        );
+        assert_eq!(
+            crate::parse_mpd_host_password("/run/mpd.sock"),
+            ("/run/mpd.sock", None)
+        );
+        assert_eq!(
+            crate::parse_mpd_host_password("127.0.0.1"),
+            ("127.0.0.1", None)
+        );
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fake auth MPD");
+        let port = listener.local_addr().expect("fake auth addr").port();
+        let saw_auth = Arc::new(Mutex::new(false));
+        let saw_auth_srv = saw_auth.clone();
+
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept fake auth MPD");
+            let mut reader = BufReader::new(stream);
+            reader.get_mut().write_all(b"OK MPD 0.24.0\n").unwrap();
+            reader.get_mut().flush().unwrap();
+            let mut authed = false;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let cmd = line.trim_end_matches(['\r', '\n']);
+                if cmd == "password \"topsecret\"" {
+                    authed = true;
+                    *saw_auth_srv.lock().unwrap() = true;
+                    reader.get_mut().write_all(b"OK\n").unwrap();
+                } else if cmd == "ping" && authed {
+                    reader.get_mut().write_all(b"OK\n").unwrap();
+                } else {
+                    reader.get_mut().write_all(b"ACK [4@0] {cmd} permission denied\n").unwrap();
+                }
+                reader.get_mut().flush().unwrap();
+            }
+        });
+
+        let mut client = MpdClient::connect("topsecret@127.0.0.1", port).expect("connect with password");
+        client.command("ping", std::iter::empty::<&str>()).expect("authenticated ping");
+        drop(client);
+        handle.join().expect("join fake auth MPD");
+        assert!(*saw_auth.lock().unwrap());
+    }
+
+    #[test]
+    fn bump_state_generation_signals_and_drains_mpris_eventfd() {
+        let manager = Arc::new(MpdManager::new("127.0.0.1".into(), 6600, String::new()));
+        let wfd = manager.wake_fd().expect("eventfd wake handle must initialize on Linux");
+
+        // Initially quiescent: poll(0) must return 0.
+        let mut pfd = libc::pollfd {
+            fd: wfd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0);
+
+        // Background bump wakes blocked poll() immediately (< 100ms, well below 10s timeout).
+        let bg = manager.clone();
+        let t0 = std::time::Instant::now();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            bg.bump_state_generation();
+        });
+        let rc = unsafe { libc::poll(&mut pfd, 1, 2000) };
+        let elapsed = t0.elapsed();
+        handle.join().expect("join wake thread");
+        assert_eq!(rc, 1, "eventfd poll must wake on bump_state_generation");
+        assert_ne!(pfd.revents & libc::POLLIN, 0);
+        assert!(elapsed < Duration::from_millis(500), "wake took too long: {elapsed:?}");
+
+        // Draining resets the counter so subsequent poll(0) returns 0.
+        manager.drain_wake();
+        pfd.revents = 0;
+        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0);
+    }
+
+    #[test]
+    fn art_lookup_compact_in_place_preserves_all_entries() {
+        let mut lookup = crate::ArtLookup::default();
+        lookup
+            .folders
+            .insert(PathBuf::from("/music/album"), "file:///music/album/cover.jpg".to_owned());
+        lookup
+            .cached
+            .insert("artist-album".to_owned(), "file:///cache/artist-album.png".to_owned());
+        lookup.missing_embedded.insert("no-art-key".to_owned());
+        lookup
+            .probed_durations
+            .insert("/music/album/01.flac".to_owned(), 214.5);
+
+        lookup.compact_in_place();
+
+        assert_eq!(
+            lookup.folders.get(&PathBuf::from("/music/album")).map(String::as_str),
+            Some("file:///music/album/cover.jpg")
+        );
+        assert_eq!(
+            lookup.cached.get("artist-album").map(String::as_str),
+            Some("file:///cache/artist-album.png")
+        );
+        assert!(lookup.missing_embedded.contains("no-art-key"));
+        assert_eq!(
+            lookup.probed_durations.get("/music/album/01.flac").copied(),
+            Some(214.5)
+        );
     }
 }

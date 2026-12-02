@@ -2,13 +2,13 @@ name: CPU capability probe contract
 on:
   push:
     paths:
-      - 'services/TlpRuntimeCapabilities.qml'
+      - 'plugins/tlp/services/TlpRuntimeCapabilities.qml'
       - 'scripts/test-tlp-vendor-probes.py'
       - 'Makefile'
       - '.github/workflows/cpu-vendor-probe.yml'
   pull_request:
     paths:
-      - 'services/TlpRuntimeCapabilities.qml'
+      - 'plugins/tlp/services/TlpRuntimeCapabilities.qml'
       - 'scripts/test-tlp-vendor-probes.py'
       - 'Makefile'
       - '.github/workflows/cpu-vendor-probe.yml'

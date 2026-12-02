@@ -1,3 +1,4 @@
+# X-Alis-Managed=true
 [D-BUS Service]
 Name=org.freedesktop.FileManager1
 Exec=@ALIS_FILES_BIN@ --dbus-service

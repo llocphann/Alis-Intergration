@@ -887,24 +887,32 @@ ColumnLayout {
                         id: standardNoteRuledCanvas
                         objectName: "nexusStandardNoteRuledCanvas"
                         visible: standardNotePaperCard.isStandardSheet
-                        anchors.fill: parent
-                        anchors.topMargin: 46
+                        x: 0
+                        width: parent.width
+                        readonly property int pitch: 28
+                        readonly property int firstRuleY: 46
+                        readonly property real visibleLocalTop: Math.max(firstRuleY, outlinerFlickable.contentY - standardNotePaperCard.y)
+                        y: Math.min(parent.height, firstRuleY + Math.max(0, Math.floor((visibleLocalTop - firstRuleY) / pitch) * pitch))
+                        height: Math.max(0, Math.min(parent.height - y, Math.max(360, outlinerFlickable.height) + pitch * 3))
                         z: 0
                         property string themeSig: root.themeSignature
                         onThemeSigChanged: requestPaint()
                         onWidthChanged: requestPaint()
                         onHeightChanged: requestPaint()
+                        onYChanged: requestPaint()
                         onPaint: {
                             const ctx = getContext("2d");
                             ctx.clearRect(0, 0, width, height);
+                            if (width <= 2 || height <= 2)
+                                return;
                             const lineCol = settledColors.colLayer0Border;
                             ctx.strokeStyle = Qt.rgba(lineCol.r, lineCol.g, lineCol.b, 0.34);
                             ctx.lineWidth = 1;
-                            const pitch = 28;
-                            for (let y = pitch; y < height - 8; y += pitch) {
+                            const startOffset = (y <= firstRuleY + 1) ? pitch : 0;
+                            for (let ly = startOffset; ly < height - 8; ly += pitch) {
                                 ctx.beginPath();
-                                ctx.moveTo(14, y + 0.5);
-                                ctx.lineTo(Math.max(14, width - 14), y + 0.5);
+                                ctx.moveTo(14, ly + 0.5);
+                                ctx.lineTo(Math.max(14, width - 14), ly + 0.5);
                                 ctx.stroke();
                             }
                             const acc = settledColors.colPrimary;

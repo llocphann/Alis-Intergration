@@ -329,6 +329,71 @@ for (const cid of Object.keys(sandbox.Essential4000.CARDS_BY_ID)) {
     assert.strictEqual(sandbox.Prompts.containsAnswerForm(front, probe), false, `Cloze leak in ${cid}: ${front}`);
 }
 
+// 8. Verify unitVocabularyCards count (78), Again in-session relearning + lapseReturnInterval graduation, and weekendsEnabled=false
+const unitCards = sandbox.unitVocabularyCards(nowMs, baseOpts, sandbox.analyzeTerm);
+assert.strictEqual(unitCards.length, 78);
+assert.strictEqual(unitCards[0].id, "sr-unit01-01");
+assert.ok(unitCards[0].term && unitCards[0].meaningVi && unitCards[0].definitionEn && unitCards[0].collocations.length > 0);
+
+const matureSample = {
+    id: "sr-test-lapse-1",
+    category: "vocabulary",
+    language: "en",
+    term: "resilient",
+    meaning: "able to recover",
+    reps: 4,
+    interval: 20,
+    ease: 250,
+    lapses: 0,
+    state: "mature"
+};
+const lapsed = sandbox.computeNextSchedule(matureSample, "again", nowMs, { lapseMultiplier: 0.5, leechThreshold: 6, weekendsEnabled: true });
+assert.strictEqual(lapsed.state, "relearning");
+assert.strictEqual(lapsed.label, "<10m");
+assert.strictEqual(lapsed.intervalDays, 0.01);
+assert.strictEqual(lapsed.card.lapseReturnInterval, 10);
+const graduated = sandbox.computeNextSchedule(lapsed.card, "good", nowMs + 600000, { lapseMultiplier: 0.5, leechThreshold: 6, weekendsEnabled: true });
+assert.strictEqual(graduated.intervalDays, 10);
+assert.strictEqual(graduated.card.lapseReturnInterval, 0);
+
+// Friday 2026-11-27 12:00 UTC -> +1d lands on Saturday; weekendsEnabled=false must shift to Monday (+3d)
+const fridayNoonMs = Date.UTC(2026, 10, 27, 12, 0, 0);
+const noWeekendCard = { id: "sr-test-wknd", category: "knowledge", language: "en", term: "Q", meaning: "A", reps: 0, interval: 0, ease: 250, state: "new" };
+const wkndSched = sandbox.computeNextSchedule(noWeekendCard, "hard", fridayNoonMs, { weekendsEnabled: false });
+const wkndDow = new Date(wkndSched.nextDueMs).getDay();
+assert.ok(wkndDow !== 0 && wkndDow !== 6, `Expected non-weekend due day, got dow=${wkndDow}`);
+
+// Wave 2B: suspend / bury filtering, analytics counts, & CSV/Anki TSV export
+const activeC = sandbox.normalizeCard({ id: "c-act", term: "activeWord", meaning: "still due", reps: 1, interval: 1, dueAt: nowMs - 1000, state: "young" }, nowMs);
+const suspC = sandbox.normalizeCard({ id: "c-susp", term: "suspendedWord", meaning: "paused", reps: 1, interval: 1, dueAt: nowMs - 1000, state: "young", suspended: true }, nowMs);
+const todayKeyNow = sandbox.civilDayKey(nowMs);
+const buriedC = sandbox.normalizeCard({ id: "c-bur", term: "buriedWord", meaning: "tomorrow", reps: 1, interval: 1, dueAt: nowMs - 1000, state: "young", buriedUntilDay: todayKeyNow }, nowMs);
+assert.strictEqual(suspC.suspended, true);
+assert.strictEqual(buriedC.buriedUntilDay, todayKeyNow);
+
+const qToday = sandbox.buildStudyQueue([activeC, suspC, buriedC], {}, {}, nowMs, { dailyNewLimit: 20, dailyReviewLimit: 50 });
+assert.deepStrictEqual(Array.from(qToday.map(c => c.id)), ["c-act"]);
+
+const qTomorrow = sandbox.buildStudyQueue([activeC, suspC, buriedC], {}, {}, nowMs + 86400000, { dailyNewLimit: 20, dailyReviewLimit: 50 });
+assert.strictEqual(qTomorrow.some(c => c.id === "c-bur"), true);
+assert.strictEqual(qTomorrow.some(c => c.id === "c-susp"), false);
+
+const anCounts = sandbox.computeAnalytics([activeC, suspC, buriedC], {}, nowMs, {});
+assert.strictEqual(anCounts.counts.suspendedCount, 1);
+assert.strictEqual(anCounts.counts.buriedCount, 1);
+assert.strictEqual(anCounts.counts.due, 1);
+
+const csvOut = sandbox.exportCardsTabular([
+    { term: 'hello, "world"', meaning: "hi there", meaningVi: "xin chào", example: 'Hello, "world"!', cefrLevel: "A1", deck: "General", state: "new", interval: 0, ease: 250, reps: 0, lapses: 0, suspended: false }
+], "csv");
+assert.ok(csvOut.startsWith("term,meaning,meaningVi,"), "Expected CSV header");
+assert.ok(csvOut.includes('"hello, ""world""' + '"'), "Expected RFC 4180 escaped comma & quote");
+
+const tsvOut = sandbox.exportCardsTabular([activeC], "tsv");
+const tsvCols = tsvOut.split("\t");
+assert.strictEqual(tsvCols.length, 3);
+assert.ok(tsvCols[0].includes("activeWord"));
+
 console.log("ALIS_INTERGRATION_SR_ENGINE_PASS");
 """
     res = subprocess.run(["node", "-e", node_script], cwd=ROOT, capture_output=True, text=True, check=False)
@@ -393,6 +458,11 @@ def verify_qml_contracts() -> None:
     assert "function buildMatchingRound(" in sr_service
     assert "function syncConfiguredStudyDirection(" in sr_service
     assert "function refreshClock(" in sr_service
+    assert "function buryCard(" in sr_service
+    assert "function suspendCard(" in sr_service
+    assert "function unburyAll(" in sr_service
+    assert "function exportFilteredCards(" in sr_service
+    assert "alis/sr-tts" in sr_service
     assert 'value: "matching"' in sr_settings
     assert '"reverse_flashcard"' in sr_settings
     assert '"reverse_mcq"' in sr_settings

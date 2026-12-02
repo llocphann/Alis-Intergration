@@ -21,6 +21,8 @@ ColumnLayout {
 
     readonly property string settingKey: String(root.definition?.key ?? "")
     readonly property bool isSataLinkPower: root.settingKey.startsWith("SATA_LINKPWR_ON_")
+    readonly property bool isCpuScalingFreq: root.settingKey.startsWith("CPU_SCALING_MIN_FREQ_")
+        || root.settingKey.startsWith("CPU_SCALING_MAX_FREQ_")
     readonly property string settingType: root.isSataLinkPower
         ? "select"
         : String(root.definition?.type ?? "text")
@@ -53,11 +55,15 @@ ColumnLayout {
         Translation.tr(TlpSettingsService.displayValue(root.definition, value)))
     readonly property var editorNumberRange: root.computeNumberRange()
     readonly property real editorHeight: 30 * Appearance.fontSizeScale
-    readonly property real editorWidth: root.isSataLinkPower
+    readonly property real _baseEditorWidth: root.isSataLinkPower
         ? 188
         : (root.settingType === "list" ? 216 : 184)
+    readonly property real editorWidth: editorLoader.width > 0
+        ? editorLoader.width
+        : root._baseEditorWidth
 
     Layout.fillWidth: true
+    Layout.minimumWidth: 0
     spacing: 0
 
     function gpuFrequencyMatch(key): var {
@@ -305,6 +311,19 @@ ColumnLayout {
         let result = action + "\n" + parameter + "\n" + state
         if (note.length > 0)
             result += "\n" + note
+        if (root.isCpuScalingFreq) {
+            const trimmedFreq = root.currentValue.trim()
+            const khz = /^\d+$/.test(trimmedFreq) ? Number.parseInt(trimmedFreq, 10) : 0
+            if (Number.isFinite(khz) && khz > 0)
+                result += "\n" + Translation.tr("Target: %1 kHz (%2 GHz)")
+                    .arg(String(Math.round(khz))).arg((khz / 1000000).toFixed(2))
+            const range = root.runtimeRangeFor(root.settingKey)
+            if (range !== null)
+                result += "\n" + Translation.tr("Hardware range: %1–%2 kHz (%3–%4 GHz)")
+                    .arg(String(Math.round(range.min))).arg(String(Math.round(range.max)))
+                    .arg((range.min / 1000000).toFixed(2))
+                    .arg((range.max / 1000000).toFixed(2))
+        }
         if (warning.length > 0)
             result += "\n" + warning
         return result
@@ -321,13 +340,14 @@ ColumnLayout {
         StyledSwitch {
             Layout.alignment: Qt.AlignVCenter
             hoverEnabled: true
+            checkable: false
             checked: root.managed
             enabled: root.editable
             onClicked: {
-                if (checked)
-                    root.setValue(root.defaultValue())
-                else
+                if (root.managed)
                     root.unsetValue()
+                else
+                    root.setValue(root.defaultValue())
             }
 
             StyledToolTip {
@@ -337,7 +357,8 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 64
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 140
             Layout.alignment: Qt.AlignVCenter
             spacing: 0
 
@@ -384,8 +405,10 @@ ColumnLayout {
         Loader {
             id: editorLoader
             Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: root.editorWidth
-            Layout.maximumWidth: root.editorWidth
+            Layout.fillWidth: true
+            Layout.minimumWidth: 116
+            Layout.preferredWidth: root._baseEditorWidth
+            Layout.maximumWidth: root._baseEditorWidth
             opacity: root.managed ? 1 : 0.72
             enabled: root.editable
             active: true
@@ -531,6 +554,13 @@ ColumnLayout {
             placeholderText: {
                 if (root.managed && root.currentValue.length === 0)
                     return Translation.tr("Explicit empty value")
+                if (root.isCpuScalingFreq) {
+                    const range = root.runtimeRangeFor(root.settingKey)
+                    if (range !== null)
+                        return Translation.tr("kHz (%1–%2, 0 = default)")
+                            .arg(String(Math.round(range.min)))
+                            .arg(String(Math.round(range.max)))
+                }
                 const example = TlpSettingsService.exampleValue(root.definition)
                 if (root.currentValue.trim().length === 0 && example.length > 0)
                     return Translation.tr("Example: %1").arg(example)
@@ -566,10 +596,10 @@ ColumnLayout {
             Qt.callLater(() => { if (root._live) editorLoader.active = true })
         }
 
-        function onManagedValuesChanged(): void { reloadEditor() }
-        function onEffectiveValuesChanged(): void { reloadEditor() }
+        function onManagedValuesChanged(): void { if (root._live) reloadEditor() }
+        function onEffectiveValuesChanged(): void { if (root._live) reloadEditor() }
         function onPendingValuesChanged(): void {
-            if (!TlpSettingsService.hasPendingChanges)
+            if (root._live && !TlpSettingsService.hasPendingChanges)
                 reloadEditor()
         }
     }

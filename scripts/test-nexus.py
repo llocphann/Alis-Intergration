@@ -1536,13 +1536,28 @@ ShellRoot {{
                 ws.embeddedSurface = false
                 GlobalStates.abyssPerimeterActive = false
 
-                // 16. Automatic NexusGraphCanvas, NexusGlobeWidget & Homepage Photo Overlay auto-theming repaint without waiting for hover
+                // 16. Automatic NexusGraphCanvas, NexusGlobeWidget & Homepage Daily Pulse auto-theming repaint without waiting for hover
                 nexus.openHomepage()
                 wait(40)
-                const photoCard = findChild(ws, "nexusHomepagePhotoCard")
-                const photoOverlay = findChild(ws, "nexusHomepagePhotoThemeOverlay")
-                check(photoCard !== null && photoOverlay !== null && photoOverlay.visible === true, "missing nexusHomepagePhotoCard or nexusHomepagePhotoThemeOverlay next to 3D Globe")
-                const prevPhotoOverlayColor = String(photoOverlay.themePrimaryColor)
+                check(findChild(ws, "nexusHomepagePhotoCard") === null, "static nexusHomepagePhotoCard must be removed in favor of Daily Pulse")
+                const pulseCard = findChild(ws, "nexusHomepageDailyPulseCard")
+                const globeCard = findChild(ws, "nexusHomepageGlobeCard")
+                check(pulseCard !== null && pulseCard.visible === true && globeCard !== null && globeCard.visible === true, "missing nexusHomepageDailyPulseCard or nexusHomepageGlobeCard in middle section")
+                check(String(pulseCard.color) === String(globeCard.color), "Daily Pulse and 3D Abyssal Globe cards must share harmonized tonal surface color")
+                const focusTab = findChild(ws, "nexusDailyPulseTab_focus")
+                const checkinTab = findChild(ws, "nexusDailyPulseTab_checkin")
+                const tasksTab = findChild(ws, "nexusDailyPulseTab_tasks")
+                check(focusTab !== null && checkinTab !== null && tasksTab !== null, "Daily Pulse must expose tasks/focus/checkin tab switcher")
+                ws.dailyPulseTab = "focus"
+                wait(20)
+                check(findChild(ws, "nexusDailyPulseFocusView")?.visible === true, "Daily Pulse Focus view did not activate")
+                ws.dailyPulseTab = "checkin"
+                wait(20)
+                check(findChild(ws, "nexusDailyPulseCheckInView")?.visible === true, "Daily Pulse Check-in view did not activate")
+                ws.dailyPulseTab = "tasks"
+                wait(20)
+                check(findChild(ws, "nexusDailyPulseTasksView")?.visible === true, "Daily Pulse Tasks view did not activate")
+                const prevPulsePrimaryColor = String(pulseCard.themePrimaryColor)
                 const localGraphCanvas = findChild(ws, "nexusLocalGraphCanvas")
                 check(vGraphCanvas.workspace === ws && localGraphCanvas !== null && localGraphCanvas.workspace === ws && fGraphCanvas.workspace === ws, "all 3 NexusGraphCanvas instances must bind workspace: root for auto-theming")
                 check(String(ws.autoThemedFolderColor("25", "#73a7b3")).toLowerCase() !== "#73a7b3" && String(ws.autoThemedFolderColor("01", "#c5e4eb")).toLowerCase() !== "#c5e4eb", "autoThemedFolderColor must dynamically theme 2-digit subfolder prefixes (01..99), not just multiples of 10")
@@ -1559,7 +1574,7 @@ ShellRoot {{
                 Appearance.m3colors.m3tertiary = "#ee8899"
                 tryVerify(() => vGraphCanvas.paintCount > prevVaultPaintCount && localGraphCanvas.paintCount > prevLocalPaintCount && globeWidget.paintCount > prevGlobePaintCount, 2000)
                 check(ws.themeCommitCount === prevThemeCommits + 1, "multi-property palette update while open must coalesce into 1 settled theme commit, got " + (ws.themeCommitCount - prevThemeCommits))
-                check(String(photoOverlay.themePrimaryColor) !== prevPhotoOverlayColor, "nexusHomepagePhotoThemeOverlay must reactively update its theme color when Alis theme changes")
+                check(String(pulseCard.themePrimaryColor) !== prevPulsePrimaryColor && String(pulseCard.color) === String(globeCard.color), "nexusHomepageDailyPulseCard and nexusHomepageGlobeCard must reactively update their theme colors when Alis theme changes")
                 const newVaultNodeHex = String(vGraphCanvas.resolvedNodeColors?.[0]?.hex ?? "")
                 check(newVaultNodeHex.length > 0 && newVaultNodeHex !== prevVaultNodeHex && vGraphCanvas.lastPaintedNodeHex === newVaultNodeHex, "NexusGraphCanvas must rebuild resolvedNodeColors and repaint immediately when theme changes without waiting for hover (before=" + prevVaultNodeHex + ", after=" + newVaultNodeHex + ")")
                 // Verify zero background work during wallpaperSelectorOpen / coverflowSelectorOpen or when closed/hidden, followed by immediate sync on reopen

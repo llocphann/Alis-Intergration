@@ -13,6 +13,7 @@ Rectangle {
     property string viewMode: "table" // "table" | "board" | "gallery" | "timeline"
     property string sortKey: "title"
     property bool sortAsc: true
+    property int renamingViewIdx: -1
 
     color: settledColors?.colLayer0 ?? Appearance.colors.colLayer0
     radius: 12
@@ -21,6 +22,50 @@ Rectangle {
     readonly property var qData: nexus?.queryResults ?? ({ "rows": [], "schemaKeys": [], "groups": [], "aggregations": ({}), "total": 0 })
     readonly property var rows: Array.isArray(qData.rows) ? qData.rows : []
     readonly property var schemaKeys: Array.isArray(qData.schemaKeys) ? qData.schemaKeys.slice(0, 6) : []
+
+    function _cellValue(rowObj, keyName: string): string {
+        if (!rowObj || !keyName)
+            return "";
+        const raw = rowObj.frontmatter?.[keyName] !== undefined ? rowObj.frontmatter[keyName] : rowObj[keyName];
+        if (Array.isArray(raw))
+            return raw.join(" ");
+        return raw === undefined || raw === null ? "" : String(raw);
+    }
+
+    function buildCsvText(): string {
+        const rows = dbRoot.rows;
+        const dynKeys = dbRoot.schemaKeys;
+        const esc = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+        const headers = ["Title", "Path", "Folder", "Tags"].concat(dynKeys);
+        const lines = [headers.map(esc).join(",")];
+        for (let i = 0; i < rows.length; ++i) {
+            const r = rows[i] || {};
+            const baseCols = [r.title, r.relPath, r.folder, Array.isArray(r.tags) ? r.tags.join(" ") : (r.tags ?? "")];
+            for (let k = 0; k < dynKeys.length; ++k)
+                baseCols.push(dbRoot._cellValue(r, dynKeys[k]));
+            lines.push(baseCols.map(esc).join(","));
+        }
+        return lines.join("\n");
+    }
+
+    function buildMarkdownTable(): string {
+        const rows = dbRoot.rows;
+        const dynKeys = dbRoot.schemaKeys;
+        const clean = v => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+        const headers = ["Title", "Folder", "Tags"].concat(dynKeys);
+        const lines = [
+            "| " + headers.map(clean).join(" | ") + " |",
+            "| " + headers.map(() => "---").join(" | ") + " |"
+        ];
+        for (let i = 0; i < rows.length; ++i) {
+            const r = rows[i] || {};
+            const cols = [r.title || r.relPath, r.folder, Array.isArray(r.tags) ? r.tags.join(", ") : (r.tags ?? "")];
+            for (let k = 0; k < dynKeys.length; ++k)
+                cols.push(dbRoot._cellValue(r, dynKeys[k]));
+            lines.push("| " + cols.map(clean).join(" | ") + " |");
+        }
+        return lines.join("\n");
+    }
 
     function triggerRun(): void {
         if (!nexus)
@@ -123,10 +168,11 @@ Rectangle {
                     id: folderField
                     Layout.preferredWidth: 130; Layout.minimumWidth: 0
                     implicitHeight: 26
-                    placeholderText: "Folder..."
+                    placeholderText: Translation.tr("Folder...")
                     color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     background: Rectangle { radius: 6; color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0 }
+                    onAccepted: dbRoot.triggerRun()
                 }
 
                 TextField {
@@ -137,13 +183,14 @@ Rectangle {
                     color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     background: Rectangle { radius: 6; color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0 }
+                    onAccepted: dbRoot.triggerRun()
                 }
 
                 TextField {
                     id: whereField
                     Layout.fillWidth: true; Layout.minimumWidth: 80
                     implicitHeight: 26
-                    placeholderText: "Filter e.g. status = active; rating >= 4"
+                    placeholderText: Translation.tr("Filter e.g. status = active; rating >= 4")
                     color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     background: Rectangle { radius: 6; color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0 }
@@ -155,10 +202,11 @@ Rectangle {
                     Layout.preferredWidth: 100; Layout.minimumWidth: 0
                     implicitHeight: 26
                     text: "status"
-                    placeholderText: "Group by"
+                    placeholderText: Translation.tr("Group by")
                     color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     background: Rectangle { radius: 6; color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0 }
+                    onAccepted: dbRoot.triggerRun()
                 }
 
                 Rectangle {
@@ -166,7 +214,7 @@ Rectangle {
                     color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
                     StyledText {
                         anchors.centerIn: parent
-                        text: "Run"
+                        text: Translation.tr("Run")
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         font.weight: Font.DemiBold
@@ -180,7 +228,7 @@ Rectangle {
                     color: dbRoot.settledColors?.colSecondaryContainer ?? Appearance.colors.colSecondaryContainer
                     StyledText {
                         anchors.centerIn: parent
-                        text: "+ Save"
+                        text: "+ " + Translation.tr("Save")
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
@@ -215,15 +263,7 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            const rows = dbRoot.rows;
-                            const esc = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
-                            const lines = ["Title,Path,Folder,Status,Tags"];
-                            for (let i = 0; i < rows.length; ++i) {
-                                const r = rows[i] || {};
-                                const st = r.frontmatter?.status ?? r.status ?? "";
-                                lines.push([r.title, r.relPath, r.folder, st, Array.isArray(r.tags) ? r.tags.join(" ") : (r.tags ?? "")].map(esc).join(","));
-                            }
-                            const text = lines.join("\n");
+                            const text = dbRoot.buildCsvText();
                             if (typeof dbRoot.nexus?.copyToClipboard === "function")
                                 dbRoot.nexus.copyToClipboard(text, "Copied CSV");
                             else
@@ -245,15 +285,7 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            const rows = dbRoot.rows;
-                            const clean = v => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-                            const lines = ["| Title | Folder | Status | Tags |", "| --- | --- | --- | --- |"];
-                            for (let i = 0; i < rows.length; ++i) {
-                                const r = rows[i] || {};
-                                const st = r.frontmatter?.status ?? r.status ?? "";
-                                lines.push("| " + [r.title || r.relPath, r.folder, st, Array.isArray(r.tags) ? r.tags.join(", ") : (r.tags ?? "")].map(clean).join(" | ") + " |");
-                            }
-                            const text = lines.join("\n");
+                            const text = dbRoot.buildMarkdownTable();
                             if (typeof dbRoot.nexus?.copyToClipboard === "function")
                                 dbRoot.nexus.copyToClipboard(text, "Copied Markdown");
                             else
@@ -261,10 +293,34 @@ Rectangle {
                         }
                     }
                 }
+
+                Rectangle {
+                    objectName: "nexusDbSaveExportButton"
+                    height: 26; width: 58; radius: 6
+                    color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0
+                    StyledText {
+                        anchors.centerIn: parent
+                        text: Translation.tr("Export")
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
+                    }
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (!dbRoot.nexus || typeof dbRoot.nexus.createNoteWithContent !== "function")
+                                return;
+                            const baseTitle = "Database Export " + (tagField.text.trim() || folderField.text.trim() || dbRoot.viewMode);
+                            const rel = dbRoot.nexus.createNoteWithContent("00_Capture/Exports", baseTitle, dbRoot.buildMarkdownTable() + "\n");
+                            if (rel)
+                                dbRoot.nexus.vimStatusMessage = "Exported view to " + rel;
+                        }
+                    }
+                }
             }
         }
 
-        // Saved view presets strip
+        // Saved view presets strip (apply / inline rename on dblclick / delete)
         RowLayout {
             visible: (dbRoot.nexus?.savedDatabaseViews?.length ?? 0) > 0
             Layout.fillWidth: true
@@ -273,25 +329,85 @@ Rectangle {
             Repeater {
                 model: (dbRoot.nexus?.savedDatabaseViews ?? []).slice(0, 6)
                 delegate: Rectangle {
+                    id: presetChip
                     required property var modelData
-                    height: 22; width: Math.max(54, svLbl.implicitWidth + 16); radius: 11
+                    required property int index
+                    readonly property bool isRenaming: dbRoot.renamingViewIdx === index
+                    height: 24; width: isRenaming ? 130 : Math.max(66, svRow.implicitWidth + 14); radius: 12
                     color: dbRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
-                    StyledText {
-                        id: svLbl
+                    RowLayout {
+                        id: svRow
+                        visible: !presetChip.isRenaming
                         anchors.centerIn: parent
-                        text: String(modelData.name ?? "")
-                        horizontalAlignment: Text.AlignHCenter
+                        spacing: 4
+                        StyledText {
+                            text: String(presetChip.modelData.name ?? "")
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                        }
+                        MaterialSymbol {
+                            text: "edit"
+                            iconSize: 12
+                            color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    dbRoot.renamingViewIdx = presetChip.index;
+                                    renameField.text = String(presetChip.modelData.name ?? "");
+                                    renameField.forceActiveFocus();
+                                }
+                            }
+                        }
+                        MaterialSymbol {
+                            text: "close"
+                            iconSize: 12
+                            color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (dbRoot.nexus && typeof dbRoot.nexus.deleteDatabaseView === "function")
+                                        dbRoot.nexus.deleteDatabaseView(presetChip.index);
+                                }
+                            }
+                        }
+                    }
+                    TextField {
+                        id: renameField
+                        visible: presetChip.isRenaming
+                        anchors.fill: parent
+                        anchors.margins: 2
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                        background: Rectangle { radius: 10; color: dbRoot.settledColors?.colLayer0 ?? Appearance.colors.colLayer0 }
+                        onAccepted: {
+                            const trimmed = text.trim();
+                            if (trimmed.length > 0 && dbRoot.nexus && typeof dbRoot.nexus.renameDatabaseView === "function")
+                                dbRoot.nexus.renameDatabaseView(presetChip.index, trimmed);
+                            dbRoot.renamingViewIdx = -1;
+                        }
+                        onActiveFocusChanged: {
+                            if (!activeFocus && presetChip.isRenaming) {
+                                const trimmed = text.trim();
+                                if (trimmed.length > 0 && dbRoot.nexus && typeof dbRoot.nexus.renameDatabaseView === "function")
+                                    dbRoot.nexus.renameDatabaseView(presetChip.index, trimmed);
+                                dbRoot.renamingViewIdx = -1;
+                            }
+                        }
+                        Keys.onEscapePressed: dbRoot.renamingViewIdx = -1
                     }
                     MouseArea {
+                        visible: !presetChip.isRenaming
+                        z: -1
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            dbRoot.viewMode = String(modelData.viewMode ?? "table");
-                            folderField.text = String(modelData.folder ?? "");
-                            tagField.text = String(modelData.tag ?? "");
-                            whereField.text = Array.isArray(modelData.whereFilters) ? modelData.whereFilters.join("; ") : "";
-                            groupField.text = String(modelData.groupBy ?? "status");
+                            dbRoot.viewMode = String(presetChip.modelData.viewMode ?? "table");
+                            folderField.text = String(presetChip.modelData.folder ?? "");
+                            tagField.text = String(presetChip.modelData.tag ?? "");
+                            whereField.text = Array.isArray(presetChip.modelData.whereFilters) ? presetChip.modelData.whereFilters.join("; ") : "";
+                            groupField.text = String(presetChip.modelData.groupBy ?? "status");
                             dbRoot.triggerRun();
                         }
                     }
@@ -304,94 +420,108 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            // 1. Table View
-            ListView {
+            // 1. Table View (horizontally scrollable when frontmatter schema has many columns)
+            Flickable {
+                id: tableHScroll
                 visible: dbRoot.viewMode === "table"
                 anchors.fill: parent
                 clip: true
-                spacing: 4
-                model: dbRoot.rows
-                header: Rectangle {
-                    width: ListView.view.width
-                    height: 28; radius: 6
-                    color: dbRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
-                        StyledText {
-                            Layout.fillWidth: true
-                            text: "Title"
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            font.weight: Font.Bold
-                            color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
-                        }
-                        StyledText {
-                            Layout.preferredWidth: 120
-                            text: "Folder"
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
-                        }
-                        Repeater {
-                            model: dbRoot.schemaKeys.slice(0, 3)
-                            delegate: StyledText {
-                                required property var modelData
-                                Layout.preferredWidth: 88
-                                text: String(modelData)
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                readonly property int tableColsCount: Math.min(dbRoot.schemaKeys.length, 8)
+                readonly property int tableMinWidth: 360 + tableColsCount * 96
+                contentWidth: Math.max(width, tableMinWidth)
+                contentHeight: height
+                ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                ListView {
+                    width: Math.max(tableHScroll.width, tableHScroll.tableMinWidth)
+                    height: tableHScroll.height
+                    clip: true
+                    spacing: 4
+                    model: dbRoot.rows
+                    header: Rectangle {
+                        width: ListView.view.width
+                        height: 28; radius: 6
+                        color: dbRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                            StyledText {
+                                Layout.fillWidth: true; Layout.minimumWidth: 150
+                                text: "Title"
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                font.weight: Font.Bold
+                                color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary
+                            }
+                            StyledText {
+                                Layout.preferredWidth: 120
+                                text: "Folder"
                                 font.pixelSize: Appearance.font.pixelSize.smallest
                                 color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
-                                elide: Text.ElideRight
                             }
+                            Repeater {
+                                model: dbRoot.schemaKeys.slice(0, 8)
+                                delegate: StyledText {
+                                    required property var modelData
+                                    Layout.preferredWidth: 88
+                                    text: String(modelData)
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Item { Layout.preferredWidth: 50 }
                         }
-                        Item { Layout.preferredWidth: 50 }
                     }
-                }
-                delegate: Rectangle {
-                    id: tableRowItem
-                    required property var modelData
-                    width: ListView.view.width
-                    height: 32; radius: 6
-                    color: dbRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
-                        StyledText {
-                            Layout.fillWidth: true; Layout.minimumWidth: 0
-                            text: String(tableRowItem.modelData.title ?? tableRowItem.modelData.relPath ?? "")
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
-                            elide: Text.ElideRight
-                        }
-                        StyledText {
-                            Layout.preferredWidth: 120; Layout.minimumWidth: 0
-                            text: String(tableRowItem.modelData.folder ?? "")
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
-                            elide: Text.ElideLeft
-                        }
-                        Repeater {
-                            model: dbRoot.schemaKeys.slice(0, 3)
-                            delegate: StyledText {
-                                required property var modelData
-                                Layout.preferredWidth: 88; Layout.minimumWidth: 0
-                                text: String(tableRowItem.modelData?.frontmatter?.[String(modelData)] ?? "—")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
+                    delegate: Rectangle {
+                        id: tableRowItem
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 32; radius: 6
+                        color: dbRoot.settledColors?.colLayer1 ?? Appearance.colors.colLayer1
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                            StyledText {
+                                Layout.fillWidth: true; Layout.minimumWidth: 150
+                                text: String(tableRowItem.modelData.title ?? tableRowItem.modelData.relPath ?? "")
+                                font.pixelSize: Appearance.font.pixelSize.smaller
                                 color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
                                 elide: Text.ElideRight
                             }
-                        }
-                        Rectangle {
-                            height: 22; width: 46; radius: 5
-                            color: dbRoot.settledColors?.colSecondaryContainer ?? Appearance.colors.colSecondaryContainer
-                            StyledText { anchors.centerIn: parent; text: "Split"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Appearance.font.pixelSize.smallest; color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary }
-                            MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: if (dbRoot.nexus && modelData.relPath) dbRoot.nexus.openInSecondaryPane(String(modelData.relPath))
+                            StyledText {
+                                Layout.preferredWidth: 120; Layout.minimumWidth: 0
+                                text: String(tableRowItem.modelData.folder ?? "")
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                color: dbRoot.settledColors?.colSubtext ?? Appearance.colors.colSubtext
+                                elide: Text.ElideLeft
+                            }
+                            Repeater {
+                                model: dbRoot.schemaKeys.slice(0, 8)
+                                delegate: StyledText {
+                                    required property var modelData
+                                    Layout.preferredWidth: 88; Layout.minimumWidth: 0
+                                    text: String(tableRowItem.modelData?.frontmatter?.[String(modelData)] ?? "—")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    color: dbRoot.settledColors?.colOnLayer1 ?? Appearance.colors.colOnLayer1
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Rectangle {
+                                height: 22; width: 46; radius: 5
+                                color: dbRoot.settledColors?.colSecondaryContainer ?? Appearance.colors.colSecondaryContainer
+                                StyledText { anchors.centerIn: parent; text: "Split"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Appearance.font.pixelSize.smallest; color: dbRoot.settledColors?.colPrimary ?? Appearance.colors.colPrimary }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: if (dbRoot.nexus && modelData.relPath) dbRoot.nexus.openInSecondaryPane(String(modelData.relPath))
+                                }
                             }
                         }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        anchors.rightMargin: 56
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: if (dbRoot.nexus && modelData.relPath) dbRoot.nexus.openFile(String(modelData.relPath), true)
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.rightMargin: 56
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (dbRoot.nexus && modelData.relPath) dbRoot.nexus.openFile(String(modelData.relPath), true)
+                        }
                     }
                 }
             }

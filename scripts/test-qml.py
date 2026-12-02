@@ -9,23 +9,88 @@ import tempfile
 import sys
 
 root = Path(__file__).resolve().parents[1]
+qmlformat_bin = None
+for cand in ("qmlformat6", "/usr/lib/qt6/bin/qmlformat", "/usr/lib/x86_64-linux-gnu/qt6/bin/qmlformat", "qmlformat"):
+    if cand.startswith("/"):
+        if Path(cand).is_file() and os.access(cand, os.X_OK):
+            qmlformat_bin = cand
+            break
+    else:
+        found = shutil.which(cand)
+        if found:
+            qmlformat_bin = found
+            break
+
+if not qmlformat_bin:
+    print("SKIP: Qt6 qmlformat not installed")
+    raise SystemExit(77)
+
+
+def _probe_qt_version(parser_path: str) -> tuple[int, int] | None:
+    import re
+    sys.path.insert(0, str(root / "scripts"))
+    from integration_test_host import resolve_host_root
+
+    host = resolve_host_root(root, required=False)
+    ver_str = ""
+    if host is not None and (host / "scripts/lib/qml-parser-qt-version.sh").is_file():
+        res = subprocess.run(
+            ["bash", str(host / "scripts/lib/qml-parser-qt-version.sh"), parser_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            ver_str = res.stdout.strip()
+    if not ver_str:
+        for tool, args in (("qtpaths6", ["--qt-version"]), ("qmake6", ["-query", "QT_VERSION"]), (parser_path, ["--version"])):
+            resolved = tool if tool.startswith("/") else shutil.which(tool)
+            if not resolved:
+                continue
+            res = subprocess.run([resolved, *args], capture_output=True, text=True, check=False)
+            m = re.search(r"(\d+)\.(\d+)", (res.stdout or "") + "\n" + (res.stderr or ""))
+            if m and int(m.group(1)) >= 5:
+                ver_str = f"{m.group(1)}.{m.group(2)}"
+                break
+    m = re.match(r"(\d+)\.(\d+)", ver_str)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+qt_ver = _probe_qt_version(qmlformat_bin)
+if qt_ver is not None and (qt_ver[0] * 100 + qt_ver[1]) < 608:
+    print(f"SKIP: Qt {qt_ver[0]}.{qt_ver[1]} qmlformat ({qmlformat_bin}) is below required 6.8")
+    raise SystemExit(77)
+
 files = sorted(root.rglob("*.qml"))
 for path in files:
-    subprocess.run(["/usr/lib/qt6/bin/qmlformat", str(path)], stdout=subprocess.DEVNULL, check=True)
+    subprocess.run([qmlformat_bin, str(path)], stdout=subprocess.DEVNULL, check=True)
 print("ALIS_INTERGRATION_QML_PARSE_PASS", len(files))
+
+
+def _resolve_runtime_deps():
+    qs_bin = shutil.which("qs") or shutil.which("quickshell")
+    if not qs_bin:
+        return None
+    sys.path.insert(0, str(root / "scripts"))
+    from integration_test_host import resolve_host_root
+
+    host = resolve_host_root(root, required=False)
+    if host is None or not host.is_dir():
+        return None
+    return host
 
 
 def test_nexus_shortcut_escape_recovery():
     """Dedicated headless Quickshell test: Alt+Enter -> Esc -> Alt+Esc -> Esc -> Alt+T -> Esc -> Alt+Enter / Alt+N / Alt+1."""
-    sys.path.insert(0, str(root / "scripts"))
-    from integration_test_host import resolve_host_root
-
-    host = resolve_host_root(root)
+    host = _resolve_runtime_deps()
+    if host is None:
+        print("SKIP_RUNTIME: qs or Alis host unavailable for Nexus shortcut recovery test")
+        return
     sys.path.insert(0, str(host / "scripts"))
     from native_test_session import private_wayland, run_qs
 
     bin_path = root / "plugins" / "nexus" / "assets" / "bin" / "alis-nexus"
-    if not bin_path.is_file() or not host.is_dir():
+    if not bin_path.is_file():
         return
 
     with tempfile.TemporaryDirectory(prefix="alis-qml-nexus-shortcut-") as tmp:
@@ -229,15 +294,12 @@ ShellRoot {{
 
 def test_alis_files_prompt_escape_tab_recovery():
     """Dedicated headless Quickshell test: a -> Esc -> Yazi ([, ], 1..3) and Alt+1..3 tab switches + / -> Esc + Ctrl+L -> Esc."""
-    sys.path.insert(0, str(root / "scripts"))
-    from integration_test_host import resolve_host_root
-
-    host = resolve_host_root(root)
+    host = _resolve_runtime_deps()
+    if host is None:
+        print("SKIP_RUNTIME: qs or Alis host unavailable for Alis-files prompt escape test")
+        return
     sys.path.insert(0, str(host / "scripts"))
     from native_test_session import private_wayland, run_qs
-
-    if not host.is_dir():
-        return
 
     with tempfile.TemporaryDirectory(prefix="alis-qml-files-escape-") as tmp:
         private = Path(tmp)
@@ -347,6 +409,8 @@ ShellRoot {{
             property bool toastUndoable: false
             property bool toastIsError: false
             property string errorMessage: ""
+            property string busyDriveDevice: ""
+            property string busyDriveAction: ""
             property var quickLookEntry: null
             property string quickLookText: ""
             function switchTab(idx, _sec) {{
@@ -404,10 +468,15 @@ ShellRoot {{
             function compressPaths(_ps, _n, _f) {{}}
             function extractArchive(_p, _h) {{}}
             function mountDrive(_d) {{}}
-            function unmountDrive(_d) {{}}
+            function unmountDrive(_mp, _dev, _rem) {{}}
+            function safelyRemoveDrive(_dev, _name, _mp) {{}}
+            function repairDrive(_dev, _name, _mp, _uuid, _fs) {{}}
+            function checkDrive(_dev, _name, _mp, _uuid, _fs) {{}}
             function addBookmark(_p, _n) {{}}
             function removeBookmark(_p) {{}}
             function openExternal(_p) {{}}
+            function executeFile(_p) {{}}
+            function executeInTerminal(_p) {{}}
             function runAlisAction(_a, _p) {{}}
             function showToast(_m, _u) {{}}
         }}

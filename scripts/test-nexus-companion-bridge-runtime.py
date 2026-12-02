@@ -3,9 +3,29 @@
 from pathlib import Path
 import datetime,hashlib,json,os,re,shutil,sys,tempfile
 from zoneinfo import ZoneInfo
-HOST=Path(os.environ.get('ALIS_BRIDGE_HOST','/home/llocphann/.config/quickshell/alis'))
-PLUGIN=Path(os.environ.get('ALIS_BRIDGE_PLUGIN','/home/llocphann/.local/share/alis-intergration/current')).resolve()
-COMPANION=Path(os.environ.get('ALIS_BRIDGE_COMPANION','/home/llocphann/.local/share/alis-companion/current')).resolve()
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'scripts'))
+from integration_test_host import resolve_host_root  # noqa: E402
+
+HOST=Path(os.environ['ALIS_BRIDGE_HOST']) if os.environ.get('ALIS_BRIDGE_HOST') else resolve_host_root(ROOT)
+def _resolve_companion():
+ if os.environ.get('ALIS_BRIDGE_COMPANION'):
+  return Path(os.environ['ALIS_BRIDGE_COMPANION']).resolve()
+ sibling=ROOT.parent/'Alis-Companion'
+ if (sibling/'services/AquaMind.qml').is_file():
+  return sibling.resolve()
+ installed=Path.home()/'.local/share/alis-companion/current'
+ if installed.exists():
+  return installed.resolve()
+ return None
+
+COMPANION=_resolve_companion()
+if not HOST.is_dir() or not (HOST/'scripts/native_test_session.py').is_file():
+ print('SKIP: Alis host source unavailable');raise SystemExit(0)
+if COMPANION is None or not (COMPANION/'services/AquaMind.qml').is_file():
+ print('SKIP: Alis-Companion source/installation unavailable');raise SystemExit(0)
+import install as integration_installer  # noqa: E402
 OUT=Path(os.environ.get('ALIS_BRIDGE_EVIDENCE','/tmp/alis-journal-bridge-evidence'));OUT.mkdir(parents=True,exist_ok=True)
 sys.path.insert(0,str(HOST/'scripts'))
 from native_test_session import private_wayland,run_qs
@@ -81,8 +101,9 @@ ShellRoot {
 with tempfile.TemporaryDirectory(prefix='alis-full-checkin-') as name:
  p=Path(name);home=p/'home';home.mkdir();shell=p/'shell';shell.mkdir()
  for entry in ('services','modules','GlobalStates.qml','qmldir','scripts','defaults','translations','assets'):(shell/entry).symlink_to(HOST/entry)
- package=p/'data/alis-intergration/releases'/PLUGIN.name;package.parent.mkdir(parents=True);shutil.copytree(PLUGIN,package)
- (package.parents[1]/'current').symlink_to(Path('releases')/PLUGIN.name)
+ data_root=p/'data/alis-intergration'
+ release,_installed_plugins=integration_installer.install_plugin(data_root,'nexus',ROOT,allow_dirty=True)
+ PLUGIN=release.resolve()
  vault=p/'Vault';journals=vault/'Journal';journals.mkdir(parents=True);(vault/'20_Notes').mkdir()
  today=datetime.datetime.now(ZoneInfo(TZ)).date();old=today-datetime.timedelta(days=1)
  rel='Journal/'+today.strftime('%d-%m-%Y')+'-fixture.md';oldrel='Journal/'+old.strftime('%d-%m-%Y')+'-fixture.md'

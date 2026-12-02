@@ -2,10 +2,14 @@ use crate::config::{SortField, SortOrder};
 use crate::git::GitBadge;
 use chrono::{DateTime, Local};
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -133,7 +137,15 @@ impl FileEntry {
     }
 
     pub fn supports_local_music(&self) -> bool {
-        !self.is_dir && self.kind == FileKind::Audio
+        if self.is_dir {
+            folder_contains_audio(&self.path)
+        } else {
+            self.kind == FileKind::Audio
+        }
+    }
+
+    pub fn supports_image_tools(&self) -> bool {
+        !self.is_dir && !self.is_broken_symlink && self.kind == FileKind::Image
     }
 
     pub fn supports_nexus(&self) -> bool {
@@ -146,6 +158,11 @@ impl FileEntry {
 
     pub fn is_extractable_archive(&self) -> bool {
         !self.is_dir && crate::archive::is_supported_archive(&self.path)
+    }
+
+    /// True when the file's user execute bit (`+x`) is enabled (and it is not a directory/broken link).
+    pub fn is_executable(&self) -> bool {
+        !self.is_dir && !self.is_broken_symlink && (self.mode & 0o100) != 0
     }
 }
 
@@ -169,9 +186,8 @@ pub fn classify_path(path: &Path, is_dir: bool, mode: u32) -> FileKind {
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "ico" | "tif" | "tiff" | "jxl" => {
-            FileKind::Image
-        }
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "ico" | "tif" | "tiff"
+        | "jxl" | "heic" | "heif" => FileKind::Image,
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" | "wma" | "aiff" => FileKind::Audio,
         "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "flv" | "wmv" => FileKind::Video,
         "pdf" => FileKind::Pdf,
@@ -204,6 +220,164 @@ pub fn classify_path(path: &Path, is_dir: bool, mode: u32) -> FileKind {
     }
 }
 
+pub fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+fn unescape_mountinfo_path(raw: &str) -> PathBuf {
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let oct = &raw[i + 1..i + 4];
+            if let Ok(v) = u8::from_str_radix(oct, 8) {
+                out.push(v);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    PathBuf::from(OsStr::from_bytes(&out))
+}
+
+fn parse_mountinfo_entries() -> Vec<(PathBuf, String)> {
+    type MountinfoCache = Mutex<Option<(Instant, Vec<(PathBuf, String)>)>>;
+    static CACHE: OnceLock<MountinfoCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, ref cached)) = *guard
+        && ts.elapsed() < Duration::from_millis(1500)
+    {
+        return cached.clone();
+    }
+    let Ok(raw) = fs::read_to_string("/proc/self/mountinfo") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let lp: Vec<&str> = left.split_whitespace().collect();
+        let rp: Vec<&str> = right.split_whitespace().collect();
+        if lp.len() < 5 || rp.is_empty() {
+            continue;
+        }
+        let mp = unescape_mountinfo_path(lp[4]);
+        let fstype = rp[0].to_string();
+        out.push((mp, fstype));
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), out.clone()));
+    }
+    out
+}
+
+fn is_remote_or_fuse_fstype(lower: &str, path: &Path) -> bool {
+    if matches!(
+        lower,
+        "cifs"
+            | "smb3"
+            | "smbfs"
+            | "nfs"
+            | "nfs4"
+            | "sshfs"
+            | "davfs"
+            | "9p"
+            | "afs"
+            | "ceph"
+            | "glusterfs"
+            | "gphotofs"
+            | "mtpfs"
+            | "fuse.sshfs"
+            | "fuse.gvfsd-fuse"
+            | "fuse.rclone"
+            | "fuse.s3fs"
+            | "fuse.davfs"
+            | "fuse.mtpfs"
+            | "fuse.jmtpfs"
+            | "fuse.go-mtpfs"
+            | "fuse.encfs"
+            | "fuse.gocryptfs"
+            | "fuse.portal"
+    ) {
+        return true;
+    }
+    if lower.starts_with("fuse.") && lower != "fuse.ntfs" && lower != "fuse.exfat" {
+        let p_str = path.to_string_lossy();
+        if p_str.contains("/gvfs/")
+            || lower.contains("ssh")
+            || lower.contains("smb")
+            || lower.contains("ftp")
+            || lower.contains("dav")
+            || lower.contains("rclone")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true when `path` resides on a remote, network, or slow userspace FUSE mount
+/// (e.g. sshfs, gvfsd-fuse, rclone, cifs/smb, nfs, mtp) where aggressive inotify watching
+/// or thumbnail generation should be skipped to prevent stalls.
+pub fn is_remote_or_fuse_path(path: &Path) -> bool {
+    let mounts = parse_mountinfo_entries();
+    let mut best_len = 0usize;
+    let mut best_fs: Option<String> = None;
+    for (mp, fstype) in mounts {
+        if path.starts_with(&mp) {
+            let len = mp.as_os_str().len();
+            if len >= best_len {
+                best_len = len;
+                best_fs = Some(fstype);
+            }
+        }
+    }
+    let Some(fs_type) = best_fs else {
+        return false;
+    };
+    is_remote_or_fuse_fstype(&fs_type.to_ascii_lowercase(), path)
+}
+
+/// Bounded check for whether a folder contains at least one audio track (up to 2 levels, 128 entries).
+pub fn folder_contains_audio(dir: &Path) -> bool {
+    if !dir.is_dir() || is_remote_or_fuse_path(dir) {
+        return false;
+    }
+    let mut queue: Vec<(PathBuf, u8)> = vec![(dir.to_path_buf(), 0)];
+    let mut inspected = 0usize;
+    while let Some((cur, depth)) = queue.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            inspected += 1;
+            if inspected > 128 {
+                return false;
+            }
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() && !ft.is_symlink() {
+                if depth < 1 {
+                    queue.push((p, depth + 1));
+                }
+            } else if ft.is_file() && classify_path(&p, false, 0o644) == FileKind::Audio {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn trash_files_dir() -> PathBuf {
     crate::config::data_dir().join("Trash/files")
 }
@@ -216,37 +390,185 @@ pub fn is_trash_dir(path: &Path) -> bool {
     path == trash_files_dir()
 }
 
+/// Returns `(trash_root, mount_topdir)` for the user's home XDG Trash plus any mounted
+/// external filesystems containing `.Trash-$UID` or `.Trash/$UID` (FreeDesktop Trash spec).
+pub fn all_trash_roots() -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut roots = Vec::new();
+    let home_trash = crate::config::data_dir().join("Trash");
+    let home_dev = fs::metadata(&home_trash)
+        .or_else(|_| fs::metadata(crate::config::data_dir()))
+        .ok()
+        .map(|m| m.dev());
+    roots.push((home_trash.clone(), None));
+
+    let uid = current_euid();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    seen.insert(home_trash);
+
+    for (mp, fstype) in parse_mountinfo_entries() {
+        let low = fstype.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "proc"
+                | "sysfs"
+                | "devtmpfs"
+                | "devpts"
+                | "tmpfs"
+                | "cgroup"
+                | "cgroup2"
+                | "pstore"
+                | "securityfs"
+                | "debugfs"
+                | "tracefs"
+                | "configfs"
+                | "fusectl"
+                | "hugetlbfs"
+                | "mqueue"
+                | "autofs"
+                | "efivarfs"
+                | "bpf"
+                | "ramfs"
+                | "rpc_pipefs"
+                | "overlay"
+                | "squashfs"
+        ) {
+            continue;
+        }
+        if mp == Path::new("/") || is_remote_or_fuse_fstype(&low, &mp) {
+            continue;
+        }
+        if let Some(hdev) = home_dev
+            && fs::metadata(&mp).ok().map(|m| m.dev()) == Some(hdev)
+        {
+            continue;
+        }
+        for cand in [
+            mp.join(format!(".Trash-{uid}")),
+            mp.join(".Trash").join(uid.to_string()),
+        ] {
+            if cand.join("files").is_dir() && seen.insert(cand.clone()) {
+                roots.push((cand, Some(mp.clone())));
+            }
+        }
+    }
+    roots
+}
+
+/// Given a trashed item path inside `<trash_root>/files/<name>`, returns `(trash_root, info_path, mount_topdir)`.
+pub fn trash_item_location(trash_item: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+    let name = trash_item.file_name()?;
+    let files_dir = trash_item.parent()?;
+    if files_dir.file_name().and_then(|s| s.to_str()) != Some("files") {
+        return None;
+    }
+    let trash_root = files_dir.parent()?.to_path_buf();
+    let mut info_name = name.to_os_string();
+    info_name.push(".trashinfo");
+    let info_path = trash_root.join("info").join(info_name);
+
+    let home_trash = crate::config::data_dir().join("Trash");
+    let mount_topdir = if trash_root == home_trash {
+        None
+    } else {
+        // `.Trash-$uid` -> parent is mount topdir; `.Trash/$uid` -> grandparent is mount topdir.
+        let parent = trash_root.parent()?;
+        if parent.file_name().and_then(|s| s.to_str()) == Some(".Trash") {
+            parent.parent().map(Path::to_path_buf)
+        } else {
+            Some(parent.to_path_buf())
+        }
+    };
+    Some((trash_root, info_path, mount_topdir))
+}
+
+pub fn trash_info_path_for(trash_item: &Path) -> Option<PathBuf> {
+    trash_item_location(trash_item).map(|(_, info, _)| info)
+}
+
+pub fn is_in_any_trash(path: &Path) -> bool {
+    if path.starts_with(trash_files_dir()) {
+        return true;
+    }
+    all_trash_roots()
+        .into_iter()
+        .any(|(root, _)| path.starts_with(root.join("files")))
+}
+
+pub fn count_all_trash_items() -> usize {
+    let mut total = 0usize;
+    for (root, _) in all_trash_roots() {
+        let files = root.join("files");
+        if let Ok(rd) = fs::read_dir(&files) {
+            total += rd.filter_map(Result::ok).count();
+        }
+    }
+    total
+}
+
 pub fn read_directory(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<FileEntry>> {
     let mut items = Vec::new();
     let in_trash = is_trash_dir(dir);
+    if in_trash {
+        let _ = fs::create_dir_all(dir);
+        for (trash_root, _) in all_trash_roots() {
+            let files_dir = trash_root.join("files");
+            let Ok(rd) = fs::read_dir(&files_dir) else {
+                continue;
+            };
+            for entry_res in rd {
+                let Ok(entry) = entry_res else {
+                    continue;
+                };
+                let path = entry.path();
+                let Ok(mut fe) = FileEntry::from_path(path.clone()) else {
+                    continue;
+                };
+                if !show_hidden && fe.is_hidden {
+                    continue;
+                }
+                fe.trash_original_path = read_trash_original_path_for(&path);
+                items.push(fe);
+            }
+        }
+        return Ok(items);
+    }
+
     for entry_res in fs::read_dir(dir)? {
         let Ok(entry) = entry_res else {
             continue;
         };
         let path = entry.path();
-        let Ok(mut fe) = FileEntry::from_path(path) else {
+        let Ok(fe) = FileEntry::from_path(path) else {
             continue;
         };
         if !show_hidden && fe.is_hidden {
             continue;
-        }
-        if in_trash {
-            fe.trash_original_path = read_trash_original_path(&fe.name);
         }
         items.push(fe);
     }
     Ok(items)
 }
 
-pub fn read_trash_original_path(name: &str) -> Option<String> {
-    let info_file = trash_info_dir().join(format!("{name}.trashinfo"));
+pub fn read_trash_original_path_os_for(trash_item: &Path) -> Option<PathBuf> {
+    let (_, info_file, mount_topdir) = trash_item_location(trash_item)?;
     let raw = fs::read_to_string(info_file).ok()?;
     for line in raw.lines() {
         if let Some(rest) = line.strip_prefix("Path=") {
-            return Some(crate::dbus::percent_decode(rest));
+            let decoded = PathBuf::from(crate::dbus::percent_decode_os(rest.trim_end_matches('\r')));
+            if decoded.is_absolute() {
+                return Some(decoded);
+            }
+            if let Some(top) = mount_topdir {
+                return Some(top.join(decoded));
+            }
+            return Some(crate::config::home_dir().join(decoded));
         }
     }
     None
+}
+
+pub fn read_trash_original_path_for(trash_item: &Path) -> Option<String> {
+    read_trash_original_path_os_for(trash_item).map(|p| p.to_string_lossy().to_string())
 }
 
 pub fn sort_entries(entries: &mut [FileEntry], field: SortField, order: SortOrder, dirs_first: bool) {
@@ -395,5 +717,28 @@ mod tests {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1536), "1.50 KB");
         assert_eq!(format_size(12 * 1024 * 1024), "12.0 MB");
+    }
+
+    #[test]
+    fn executable_detection_honors_user_exec_bit() {
+        let mk = |is_dir: bool, broken: bool, mode: u32| FileEntry {
+            name: "run.sh".into(),
+            path: PathBuf::from("/tmp/run.sh"),
+            is_dir,
+            is_symlink: false,
+            is_broken_symlink: broken,
+            is_hidden: false,
+            size: 12,
+            modified: None,
+            mode,
+            kind: classify_path(Path::new("run.sh"), is_dir, mode),
+            git_badge: None,
+            trash_original_path: None,
+        };
+        assert!(mk(false, false, 0o755).is_executable());
+        assert!(mk(false, false, 0o700).is_executable());
+        assert!(!mk(false, false, 0o644).is_executable());
+        assert!(!mk(true, false, 0o755).is_executable());
+        assert!(!mk(false, true, 0o755).is_executable());
     }
 }

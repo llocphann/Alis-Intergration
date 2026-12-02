@@ -3,29 +3,36 @@ use crate::archive::{self, ArchiveFormat};
 use crate::config::{AppConfig, SortField, SortOrder, config_path, home_dir};
 use crate::disk_usage;
 use crate::fs_ops::{
-    self, UndoAction, UndoManager, create_entry_yazi, create_file, create_folder, empty_trash,
-    remove_permanent_batch, rename_single, restore_from_trash, transfer_batch, trash_batch,
-    unique_destination_for,
+    self, BulkRenameRule, CaseTransform, ConflictPolicy, TransferProgress, UndoAction, UndoManager,
+    batch_move_pairs, create_entry_yazi, create_file, create_folder, create_symlink,
+    detect_transfer_conflicts, empty_trash, estimate_transfer_bytes, execute_bulk_rename,
+    execute_planned_transfers, plan_transfers, preview_bulk_rename, remove_permanent_batch,
+    rename_single, resolve_symlink_target, restore_from_trash, trash_batch,
 };
 use crate::git;
 use crate::model::{
-    FileEntry, FileKind, format_permissions, format_size, format_time, is_trash_dir,
-    read_directory, sort_entries, trash_files_dir,
+    FileEntry, FileKind, count_all_trash_items, format_permissions, format_size, format_time,
+    is_in_any_trash, is_remote_or_fuse_path, is_trash_dir, read_directory, sort_entries,
+    trash_files_dir,
 };
 use crate::mounts;
 use crate::properties;
 use crate::search;
 use crate::thumbnails;
+use gtk4::prelude::{FileExt, FileMonitorExt, VolumeMonitorExt};
+use gtk4::{gio, glib};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
@@ -35,12 +42,50 @@ struct RpcRequest {
     params: Value,
 }
 
-#[derive(Default)]
+type SharedGvfsMounts = Arc<Mutex<Vec<mounts::DriveItem>>>;
+type DirWatchSender = Arc<dyn Fn(&str, Option<PathBuf>) + Send + Sync>;
+
 struct DaemonState {
     config: AppConfig,
-    undo: UndoManager,
+    /// Dedicated undo mutex & busy guard so long undo/redo ops never stall `list`/`init`/`drives`.
+    undo: Arc<Mutex<UndoManager>>,
+    undo_busy: Arc<AtomicBool>,
     active_search_cancel: Option<Arc<AtomicBool>>,
     active_props_dir_cancel: Option<Arc<AtomicBool>>,
+    active_disk_usage_cancel: Option<Arc<AtomicBool>>,
+    active_duplicates_cancel: Option<Arc<AtomicBool>>,
+    active_transfers: HashMap<u64, Arc<AtomicBool>>,
+    next_transfer_id: u64,
+    non_block_gvfs: SharedGvfsMounts,
+    async_events_armed: Arc<AtomicBool>,
+    writer: Option<SharedWriter>,
+    dir_watcher: Option<DirWatchSender>,
+    active_path: Option<String>,
+    secondary_path: Option<String>,
+    selected_paths: Vec<String>,
+}
+
+impl Default for DaemonState {
+    fn default() -> Self {
+        Self {
+            config: AppConfig::default(),
+            undo: Arc::new(Mutex::new(UndoManager::default())),
+            undo_busy: Arc::new(AtomicBool::new(false)),
+            active_search_cancel: None,
+            active_props_dir_cancel: None,
+            active_disk_usage_cancel: None,
+            active_duplicates_cancel: None,
+            active_transfers: HashMap::new(),
+            next_transfer_id: 1,
+            non_block_gvfs: Arc::new(Mutex::new(Vec::new())),
+            async_events_armed: Arc::new(AtomicBool::new(false)),
+            writer: None,
+            dir_watcher: None,
+            active_path: None,
+            secondary_path: None,
+            selected_paths: Vec::new(),
+        }
+    }
 }
 
 type SharedDaemon = Arc<Mutex<DaemonState>>;
@@ -48,8 +93,24 @@ type SharedWriter = Arc<Mutex<BufWriter<io::Stdout>>>;
 
 const OVERLAY_THUMB_MAX_PENDING: usize = 256;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThumbPane {
+    Primary,
+    Secondary,
+}
+
+impl ThumbPane {
+    fn from_params(params: &Value) -> Self {
+        match params.get("pane").and_then(|v| v.as_str()) {
+            Some("secondary") => Self::Secondary,
+            _ => Self::Primary,
+        }
+    }
+}
+
 struct ThumbJob {
     id: u64,
+    pane: ThumbPane,
     epoch: u64,
     params: Value,
 }
@@ -58,7 +119,8 @@ struct ThumbPool {
     queue: Mutex<VecDeque<ThumbJob>>,
     cvar: Condvar,
     closed: AtomicBool,
-    generation: Arc<AtomicU64>,
+    primary_gen: Arc<AtomicU64>,
+    secondary_gen: Arc<AtomicU64>,
     writer: SharedWriter,
 }
 
@@ -76,12 +138,13 @@ fn send_thumb_cancelled(writer: &SharedWriter, job: &ThumbJob) {
 }
 
 impl ThumbPool {
-    fn start(writer: SharedWriter, generation: Arc<AtomicU64>) -> Arc<Self> {
+    fn start(writer: SharedWriter) -> Arc<Self> {
         let pool = Arc::new(Self {
             queue: Mutex::new(VecDeque::with_capacity(64)),
             cvar: Condvar::new(),
             closed: AtomicBool::new(false),
-            generation,
+            primary_gen: Arc::new(AtomicU64::new(1)),
+            secondary_gen: Arc::new(AtomicU64::new(1)),
             writer: writer.clone(),
         });
         let workers = std::thread::available_parallelism()
@@ -97,8 +160,16 @@ impl ThumbPool {
         pool
     }
 
+    fn pane_gen(&self, pane: ThumbPane) -> &AtomicU64 {
+        match pane {
+            ThumbPane::Primary => &self.primary_gen,
+            ThumbPane::Secondary => &self.secondary_gen,
+        }
+    }
+
     fn enqueue(&self, id: u64, params: Value) {
-        let epoch = self.generation.load(Ordering::Relaxed);
+        let pane = ThumbPane::from_params(&params);
+        let epoch = self.pane_gen(pane).load(Ordering::Relaxed);
         let mut evicted = Vec::new();
         if let Ok(mut q) = self.queue.lock() {
             while q.len() >= OVERLAY_THUMB_MAX_PENDING {
@@ -106,7 +177,12 @@ impl ThumbPool {
                     evicted.push(old);
                 }
             }
-            q.push_back(ThumbJob { id, epoch, params });
+            q.push_back(ThumbJob {
+                id,
+                pane,
+                epoch,
+                params,
+            });
             self.cvar.notify_one();
         }
         for job in &evicted {
@@ -114,8 +190,28 @@ impl ThumbPool {
         }
     }
 
-    fn cancel_stale(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+    fn cancel_pane(&self, pane: ThumbPane) {
+        self.pane_gen(pane).fetch_add(1, Ordering::Relaxed);
+        let mut drained = Vec::new();
+        if let Ok(mut q) = self.queue.lock() {
+            let mut keep = VecDeque::with_capacity(q.len());
+            while let Some(job) = q.pop_front() {
+                if job.pane == pane {
+                    drained.push(job);
+                } else {
+                    keep.push_back(job);
+                }
+            }
+            *q = keep;
+        }
+        for job in &drained {
+            send_thumb_cancelled(&self.writer, job);
+        }
+    }
+
+    fn cancel_all(&self) {
+        self.primary_gen.fetch_add(1, Ordering::Relaxed);
+        self.secondary_gen.fetch_add(1, Ordering::Relaxed);
         let drained: Vec<ThumbJob> = if let Ok(mut q) = self.queue.lock() {
             q.drain(..).collect()
         } else {
@@ -161,12 +257,12 @@ impl ThumbPool {
             let Some(job) = job else {
                 continue;
             };
-            if job.epoch != self.generation.load(Ordering::Relaxed) {
+            if job.epoch != self.pane_gen(job.pane).load(Ordering::Relaxed) {
                 send_thumb_cancelled(writer, &job);
                 continue;
             }
             let res = cmd_thumb(&job.params);
-            if job.epoch == self.generation.load(Ordering::Relaxed) {
+            if job.epoch == self.pane_gen(job.pane).load(Ordering::Relaxed) {
                 send_result(writer, job.id, res);
             } else {
                 send_thumb_cancelled(writer, &job);
@@ -175,19 +271,435 @@ impl ThumbPool {
     }
 }
 
+const INTERACTIVE_RPC_WORKERS: usize = 3;
+const ASYNC_RPC_WORKERS: usize = 6;
+
+struct AsyncRpcJob {
+    id: u64,
+    cmd: String,
+    params: Value,
+}
+
+/// Bounded worker pool for concurrent JSON-RPC commands (used separately for interactive
+/// navigation/config commands and heavy bulk/I/O operations so slow ops never stall navigation).
+struct AsyncRpcPool {
+    queue: Mutex<VecDeque<AsyncRpcJob>>,
+    cvar: Condvar,
+    closed: AtomicBool,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl AsyncRpcPool {
+    fn start(name_prefix: &'static str, workers: usize, state: SharedDaemon, writer: SharedWriter) -> Arc<Self> {
+        let pool = Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            cvar: Condvar::new(),
+            closed: AtomicBool::new(false),
+            workers: Mutex::new(Vec::with_capacity(workers)),
+        });
+        let mut handles = Vec::with_capacity(workers);
+        for idx in 0..workers {
+            let p = pool.clone();
+            let st = state.clone();
+            let wr = writer.clone();
+            if let Ok(jh) = std::thread::Builder::new()
+                .name(format!("{name_prefix}-{idx}"))
+                .spawn(move || p.worker_loop(&st, &wr))
+            {
+                handles.push(jh);
+            }
+        }
+        if let Ok(mut w) = pool.workers.lock() {
+            *w = handles;
+        }
+        pool
+    }
+
+    fn enqueue(&self, id: u64, cmd: String, params: Value) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push_back(AsyncRpcJob { id, cmd, params });
+            self.cvar.notify_one();
+        }
+    }
+
+    /// Signals EOF and waits for all already-enqueued jobs to drain and flush responses.
+    fn shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.cvar.notify_all();
+        let handles: Vec<std::thread::JoinHandle<()>> = self
+            .workers
+            .lock()
+            .map(|mut w| std::mem::take(&mut *w))
+            .unwrap_or_default();
+        for jh in handles {
+            let _ = jh.join();
+        }
+    }
+
+    fn worker_loop(&self, state: &SharedDaemon, writer: &SharedWriter) {
+        loop {
+            let job = {
+                let mut q = match self.queue.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                while q.is_empty() && !self.closed.load(Ordering::Acquire) {
+                    q = match self.cvar.wait(q) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                match q.pop_front() {
+                    Some(job) => job,
+                    None => return,
+                }
+            };
+            if job.cmd == "_init_async_meta" {
+                let drives = list_drives_json_from_state(state);
+                send_json(
+                    writer,
+                    &json!({
+                        "event": "drives_changed",
+                        "data": { "drives": drives },
+                    }),
+                );
+                let trash_count = count_trash_items();
+                send_json(
+                    writer,
+                    &json!({
+                        "event": "trash_count_changed",
+                        "data": { "trash_count": trash_count },
+                    }),
+                );
+                continue;
+            }
+            let res = handle_command(&job.cmd, &job.params, state);
+            send_result(writer, job.id, res);
+        }
+    }
+}
+
+struct HotplugWatcherHandle {
+    ctx: glib::MainContext,
+    main_loop: glib::MainLoop,
+    shutdown: Arc<AtomicBool>,
+    dir_watcher: DirWatchSender,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HotplugWatcherHandle {
+    fn stop(mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let ml = self.main_loop.clone();
+        self.ctx.invoke(move || ml.quit());
+        if let Some(jh) = self.thread.take() {
+            let _ = jh.join();
+        }
+    }
+}
+
+type GlibDirWatchApply = Box<dyn Fn(String, Option<PathBuf>)>;
+
+thread_local! {
+    static GLIB_DIR_WATCH_APPLY: std::cell::RefCell<Option<GlibDirWatchApply>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Runs GLib's default `MainContext` on a dedicated background thread so:
+/// 1) UDisks2 hotplug/mount/block/drive D-Bus signals fire immediately,
+/// 2) `gio::VolumeMonitor` (for non-block GVfs mounts like MTP/SFTP/SMB) stays live, and
+/// 3) Live per-pane `gio::FileMonitor` (inotify) watches active local directories (skipping
+///    remote/FUSE mounts) with 220ms debounce and emits `dir_changed` events to the Overlay
+///    with zero idle polling wakeups.
+fn start_udisks_hotplug_watcher(
+    writer: SharedWriter,
+    non_block_gvfs: SharedGvfsMounts,
+    async_events_armed: Arc<AtomicBool>,
+) -> HotplugWatcherHandle {
+    let ctx = glib::MainContext::default();
+    let main_loop = glib::MainLoop::new(Some(&ctx), false);
+    let shutdown = Arc::new(AtomicBool::new(false));
+
+    // Event-driven watch dispatch onto GLib's main context (zero periodic polling).
+    let ctx_for_watch = ctx.clone();
+    let sh_for_watch = shutdown.clone();
+    let dir_watcher: DirWatchSender = Arc::new(move |pane: &str, dir: Option<PathBuf>| {
+        if sh_for_watch.load(Ordering::SeqCst) {
+            return;
+        }
+        let pane_owned = pane.to_string();
+        ctx_for_watch.invoke(move || {
+            GLIB_DIR_WATCH_APPLY.with(|cell| {
+                if let Some(ref apply_fn) = *cell.borrow() {
+                    apply_fn(pane_owned, dir);
+                }
+            });
+        });
+    });
+
+    let ctx_thread = ctx.clone();
+    let ml_thread = main_loop.clone();
+    let sh_thread = shutdown.clone();
+    let armed_thread = async_events_armed;
+
+    let jh = std::thread::spawn(move || {
+        let _ = ctx_thread.with_thread_default(|| {
+            let dir_monitors: std::rc::Rc<
+                std::cell::RefCell<HashMap<String, (PathBuf, gio::FileMonitor)>>,
+            > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+            let pending_dir_emits: std::rc::Rc<
+                std::cell::RefCell<HashMap<String, glib::SourceId>>,
+            > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+
+            {
+                let mons = dir_monitors.clone();
+                let pend_map = pending_dir_emits.clone();
+                let wr_dir = writer.clone();
+                let sh_dir = sh_thread.clone();
+                GLIB_DIR_WATCH_APPLY.with(|cell| {
+                    *cell.borrow_mut() = Some(Box::new(move |pane: String, dir_opt: Option<PathBuf>| {
+                        if sh_dir.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let Some(dir) = dir_opt else {
+                            mons.borrow_mut().remove(&pane);
+                            if let Some(prev) = pend_map.borrow_mut().remove(&pane) {
+                                prev.remove();
+                            }
+                            return;
+                        };
+                        if let Some((cur, _)) = mons.borrow().get(&pane)
+                            && *cur == dir
+                        {
+                            return;
+                        }
+                        mons.borrow_mut().remove(&pane);
+                        if !dir.is_dir() || is_remote_or_fuse_path(&dir) {
+                            return;
+                        }
+                        let gdir = gio::File::for_path(&dir);
+                        if let Ok(mon) =
+                            gdir.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                        {
+                            let pend_c = pend_map.clone();
+                            let wr_c = wr_dir.clone();
+                            let sh_c = sh_dir.clone();
+                            let pane_c = pane.clone();
+                            let dir_c = dir.clone();
+                            mon.connect_changed(move |_, _, _, event| {
+                                if sh_c.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                if !matches!(
+                                    event,
+                                    gio::FileMonitorEvent::Created
+                                        | gio::FileMonitorEvent::Deleted
+                                        | gio::FileMonitorEvent::MovedIn
+                                        | gio::FileMonitorEvent::MovedOut
+                                        | gio::FileMonitorEvent::Renamed
+                                        | gio::FileMonitorEvent::ChangesDoneHint
+                                ) {
+                                    return;
+                                }
+                                if let Some(prev) = pend_c.borrow_mut().remove(&pane_c) {
+                                    prev.remove();
+                                }
+                                let pend_clear = pend_c.clone();
+                                let wr_e = wr_c.clone();
+                                let sh_e = sh_c.clone();
+                                let pane_e = pane_c.clone();
+                                let path_str = dir_c.to_string_lossy().to_string();
+                                let sid = glib::timeout_add_local_once(
+                                    Duration::from_millis(220),
+                                    move || {
+                                        pend_clear.borrow_mut().remove(&pane_e);
+                                        if sh_e.load(Ordering::SeqCst) {
+                                            return;
+                                        }
+                                        send_json(
+                                            &wr_e,
+                                            &json!({
+                                                "event": "dir_changed",
+                                                "data": {
+                                                    "pane": pane_e,
+                                                    "path": path_str,
+                                                }
+                                            }),
+                                        );
+                                    },
+                                );
+                                pend_c.borrow_mut().insert(pane_c.clone(), sid);
+                            });
+                            mons.borrow_mut().insert(pane, (dir, mon));
+                        }
+                    }));
+                });
+            }
+
+            let pending: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let schedule_emit: std::rc::Rc<dyn Fn()> = {
+                let pending = pending.clone();
+                let wr = writer.clone();
+                let gvfs = non_block_gvfs.clone();
+                let sh_sched = sh_thread.clone();
+                std::rc::Rc::new(move || {
+                    if sh_sched.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Some(prev) = pending.borrow_mut().take() {
+                        prev.remove();
+                    }
+                    let pending_clear = pending.clone();
+                    let wr_emit = wr.clone();
+                    let gvfs_emit = gvfs.clone();
+                    let sh_emit = sh_sched.clone();
+                    let sid = glib::timeout_add_local_once(
+                        Duration::from_millis(180),
+                        move || {
+                            *pending_clear.borrow_mut() = None;
+                            if sh_emit.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            let snap = snapshot_gvfs_mounts(&gvfs_emit);
+                            send_json(
+                                &wr_emit,
+                                &json!({
+                                    "event": "drives_changed",
+                                    "data": { "drives": list_drives_json(&snap) },
+                                }),
+                            );
+                        },
+                    );
+                    *pending.borrow_mut() = Some(sid);
+                })
+            };
+
+            // Keep non-block GVfs mounts (MTP/SFTP/SMB) synchronized on MainContext::default().
+            let monitor = gio::VolumeMonitor::get();
+            let initial_gvfs = mounts::collect_non_block_gio_mounts();
+            let had_initial_gvfs = !initial_gvfs.is_empty();
+            if let Ok(mut guard) = non_block_gvfs.lock() {
+                *guard = initial_gvfs;
+            }
+            {
+                let gvfs = non_block_gvfs.clone();
+                let emit = schedule_emit.clone();
+                monitor.connect_mount_added(move |_, _| {
+                    if let Ok(mut guard) = gvfs.lock() {
+                        *guard = mounts::collect_non_block_gio_mounts();
+                    }
+                    emit();
+                });
+            }
+            {
+                let gvfs = non_block_gvfs.clone();
+                let emit = schedule_emit.clone();
+                monitor.connect_mount_removed(move |_, _| {
+                    if let Ok(mut guard) = gvfs.lock() {
+                        *guard = mounts::collect_non_block_gio_mounts();
+                    }
+                    emit();
+                });
+            }
+            {
+                let gvfs = non_block_gvfs.clone();
+                let emit = schedule_emit.clone();
+                monitor.connect_mount_changed(move |_, _| {
+                    if let Ok(mut guard) = gvfs.lock() {
+                        *guard = mounts::collect_non_block_gio_mounts();
+                    }
+                    emit();
+                });
+            }
+
+            let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok();
+            let _subs = bus
+                .as_ref()
+                .map(|b| {
+                    let emit = schedule_emit.clone();
+                    mounts::subscribe_udisks_hotplug(b, move || emit())
+                })
+                .unwrap_or_default();
+
+            if sh_thread.load(Ordering::SeqCst) {
+                return;
+            }
+            // Push discovered GVfs mounts asynchronously once the overlay client
+            // has armed event delivery, without blocking daemon startup.
+            // SeqCst fence pairs with stdin's SeqCst arm before `_init_async_meta`
+            // reads `non_block_gvfs` (Dekker ordering: initial GVfs mounts cannot
+            // be missed by both `_init_async_meta` and `schedule_emit`).
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if had_initial_gvfs && armed_thread.load(Ordering::SeqCst) {
+                schedule_emit();
+            }
+            // Guard against quit() arriving right before main_loop.run() enters its loop.
+            let sh_idle = sh_thread.clone();
+            let ml_idle = ml_thread.clone();
+            glib::idle_add_local_once(move || {
+                if sh_idle.load(Ordering::SeqCst) {
+                    ml_idle.quit();
+                }
+            });
+
+            ml_thread.run();
+            GLIB_DIR_WATCH_APPLY.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            for (_, sid) in pending_dir_emits.borrow_mut().drain() {
+                sid.remove();
+            }
+            dir_monitors.borrow_mut().clear();
+            drop(monitor);
+        });
+    });
+
+    HotplugWatcherHandle {
+        ctx,
+        main_loop,
+        shutdown,
+        dir_watcher,
+        thread: Some(jh),
+    }
+}
+
 /// Runs the persistent newline-delimited JSON-RPC stdio bridge for the Alis Abyss Overlay.
-/// Starts in <5ms with zero GTK display dependency; heavy operations run on background threads
-/// and thumbnails share a bounded worker pool so memory stays compact and navigation stays instant.
+/// Stdin dispatcher never blocks on filesystem I/O: interactive ops (`init`/`list`/`drives`)
+/// run on a fast pool, heavy bulk ops run on an async pool, thumbnails use per-pane
+/// cancellable workers, and instant control commands (`cancel_transfer`) run inline.
 pub fn run_stdio_daemon() {
+    let non_block_gvfs: SharedGvfsMounts = Arc::new(Mutex::new(Vec::new()));
+    let async_events_armed = Arc::new(AtomicBool::new(false));
+    let async_events_armed_stdin = async_events_armed.clone();
+    let writer: SharedWriter = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
+    let hotplug_watcher = start_udisks_hotplug_watcher(
+        writer.clone(),
+        non_block_gvfs.clone(),
+        async_events_armed.clone(),
+    );
     let state = Arc::new(Mutex::new(DaemonState {
         config: AppConfig::load(),
-        undo: UndoManager::default(),
+        undo: Arc::new(Mutex::new(UndoManager::default())),
+        undo_busy: Arc::new(AtomicBool::new(false)),
         active_search_cancel: None,
         active_props_dir_cancel: None,
+        active_disk_usage_cancel: None,
+        active_duplicates_cancel: None,
+        active_transfers: HashMap::new(),
+        next_transfer_id: 1,
+        non_block_gvfs,
+        async_events_armed,
+        writer: Some(writer.clone()),
+        dir_watcher: Some(hotplug_watcher.dir_watcher.clone()),
+        active_path: None,
+        secondary_path: None,
+        selected_paths: Vec::new(),
     }));
-    let writer: SharedWriter = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
-    let thumb_gen = Arc::new(AtomicU64::new(1));
-    let thumb_pool = ThumbPool::start(writer.clone(), thumb_gen);
+    let thumb_pool = ThumbPool::start(writer.clone());
+    let fast_pool = AsyncRpcPool::start("alis-files-fast", INTERACTIVE_RPC_WORKERS, state.clone(), writer.clone());
+    let rpc_pool = AsyncRpcPool::start("alis-files-rpc", ASYNC_RPC_WORKERS, state.clone(), writer.clone());
+    let mut socket_guard = start_unix_socket_listener(daemon_socket_path(), state.clone(), writer.clone());
 
     let stdin = io::stdin();
     for line_res in stdin.lock().lines() {
@@ -212,10 +724,25 @@ pub fn run_stdio_daemon() {
         }
 
         if req.cmd == "list" {
-            thumb_pool.cancel_stale();
+            thumb_pool.cancel_pane(ThumbPane::from_params(&req.params));
+        } else if matches!(
+            req.cmd.as_str(),
+            "unmount" | "safely_remove" | "repair_drive" | "check_drive"
+        ) {
+            thumb_pool.cancel_all();
         }
 
-        let async_cmds = matches!(
+        // Instant non-blocking control commands execute inline on stdin
+        if matches!(
+            req.cmd.as_str(),
+            "cancel_transfer" | "cancel_duplicates" | "cancel_disk_usage" | "watch"
+        ) {
+            let res = handle_command(&req.cmd, &req.params, &state);
+            send_result(&writer, req.id, res);
+            continue;
+        }
+
+        let heavy_cmds = matches!(
             req.cmd.as_str(),
             "git_status"
                 | "search"
@@ -234,8 +761,16 @@ pub fn run_stdio_daemon() {
                 | "compress"
                 | "extract"
                 | "disk_usage"
+                | "bulk_rename_preview"
+                | "bulk_rename_apply"
+                | "batch_move"
+                | "find_duplicates"
                 | "mount"
+                | "connect_server"
                 | "unmount"
+                | "safely_remove"
+                | "repair_drive"
+                | "check_drive"
                 | "alis_action"
                 | "read_text_preview"
                 | "properties"
@@ -243,21 +778,48 @@ pub fn run_stdio_daemon() {
                 | "checksum"
                 | "set_permissions"
                 | "set_default_app"
+                | "paste_clipboard_file"
+                | "clipboard_get"
+                | "clipboard_set"
+                | "pdf_info"
+                | "pdf_page"
+                | "folder_has_audio"
         );
 
-        if async_cmds {
-            let st = state.clone();
-            let wr = writer.clone();
-            std::thread::spawn(move || {
-                let res = handle_command(&req.cmd, &req.params, &st);
-                send_result(&wr, req.id, res);
-            });
+        if heavy_cmds {
+            rpc_pool.enqueue(req.id, req.cmd, req.params);
         } else {
-            let res = handle_command(&req.cmd, &req.params, &state);
-            send_result(&writer, req.id, res);
+            let spawn_async_init_meta = req.cmd == "init"
+                && req
+                    .params
+                    .get("async_meta")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            if spawn_async_init_meta {
+                // Arm BEFORE enqueuing `_init_async_meta` so GVfs hotplug discovery
+                // cannot race past `_init_async_meta`'s snapshot without emitting.
+                async_events_armed_stdin.store(true, Ordering::SeqCst);
+            }
+            // Fast interactive commands (`init`, `list`, `drives`, `sync_config`, `save_config`,
+            // `save_session`, `bookmark_*`, `open`, `execute*`, `check_conflicts`, `list_open_with`,
+            // `open_with`, `create_symlink`, `resolve_symlink`, `clipboard_*`, `pdf_info`) never block stdin!
+            fast_pool.enqueue(req.id, req.cmd, req.params);
+            if spawn_async_init_meta {
+                fast_pool.enqueue(0, "_init_async_meta".to_string(), Value::Null);
+            }
         }
     }
+    cancel_background_scans(&state);
+    if let Ok(st) = state.lock() {
+        for flag in st.active_transfers.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    drop(socket_guard.take());
+    fast_pool.shutdown();
+    rpc_pool.shutdown();
     thumb_pool.shutdown();
+    hotplug_watcher.stop();
 }
 
 fn send_result(writer: &SharedWriter, id: u64, res: Result<Value, String>) {
@@ -293,28 +855,323 @@ fn send_json(writer: &SharedWriter, val: &Value) {
     }
 }
 
+struct UndoBusyReset(Arc<AtomicBool>);
+impl Drop for UndoBusyReset {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct ActiveTransferGuard {
+    state: SharedDaemon,
+    job_id: u64,
+}
+impl Drop for ActiveTransferGuard {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.active_transfers.remove(&self.job_id);
+        }
+    }
+}
+
+fn push_undo(state: &SharedDaemon, action: UndoAction) {
+    let undo_arc = match state.lock() {
+        Ok(st) => st.undo.clone(),
+        Err(_) => return,
+    };
+    if let Ok(mut u) = undo_arc.lock() {
+        u.push(action);
+    }
+}
+
 fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     match cmd {
-        "init" => cmd_init(state),
+        "init" => cmd_init(params, state),
         "list" => cmd_list(params, state),
+        "get_state" => {
+            let (active_path, secondary_path, selected_paths) = {
+                let st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
+                (
+                    st.active_path.clone(),
+                    st.secondary_path.clone(),
+                    st.selected_paths.clone(),
+                )
+            };
+            let resolved_active = active_path.unwrap_or_else(|| home_dir().to_string_lossy().to_string());
+            let split_active = secondary_path.as_deref().is_some_and(|p| !p.is_empty());
+            Ok(json!({
+                "activePath": resolved_active,
+                "selectedPaths": selected_paths,
+                "splitActive": split_active,
+                "secondaryPath": secondary_path.unwrap_or_default(),
+                "pid": std::process::id(),
+                "via": "socket",
+            }))
+        }
+        "watch" => {
+            let pane = opt_str(params, "pane").unwrap_or_else(|| "primary".into());
+            let dir = opt_nonempty_str(params, "path").map(|p| expand_path(&p));
+            let watcher = {
+                if let Ok(mut st) = state.lock() {
+                    let dir_str = dir.as_ref().map(|p| p.to_string_lossy().to_string());
+                    if pane == "secondary" {
+                        st.secondary_path = dir_str;
+                    } else if let Some(s) = dir_str {
+                        st.active_path = Some(s);
+                    }
+                    st.dir_watcher.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(cb) = watcher {
+                cb(&pane, dir.clone());
+            }
+            Ok(json!({
+                "pane": pane,
+                "watching": dir.map(|p| p.to_string_lossy().to_string()),
+            }))
+        }
+        "cancel_transfer" => {
+            let job_id = params.get("job_id").and_then(|v| v.as_u64());
+            let mut cancelled = 0usize;
+            if let Ok(st) = state.lock() {
+                if let Some(id) = job_id {
+                    if let Some(flag) = st.active_transfers.get(&id) {
+                        flag.store(true, Ordering::Relaxed);
+                        cancelled = 1;
+                    }
+                } else {
+                    for flag in st.active_transfers.values() {
+                        flag.store(true, Ordering::Relaxed);
+                        cancelled += 1;
+                    }
+                }
+            }
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "cancel_duplicates" => {
+            let mut cancelled = false;
+            if let Ok(mut st) = state.lock()
+                && let Some(flag) = st.active_duplicates_cancel.take()
+            {
+                flag.store(true, Ordering::Relaxed);
+                cancelled = true;
+            }
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "cancel_disk_usage" => {
+            let mut cancelled = false;
+            if let Ok(mut st) = state.lock()
+                && let Some(flag) = st.active_disk_usage_cancel.take()
+            {
+                flag.store(true, Ordering::Relaxed);
+                cancelled = true;
+            }
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "check_conflicts" => cmd_check_conflicts(params),
+        "folder_has_audio" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let has_audio = crate::model::folder_contains_audio(&p);
+            Ok(json!({
+                "path": p.to_string_lossy(),
+                "has_audio": has_audio,
+            }))
+        }
         "git_status" => cmd_git_status(params),
         "search" => cmd_search(params, state),
         "thumb" => cmd_thumb(params),
-        "drives" => Ok(json!({ "drives": list_drives_json() })),
+        "pdf_info" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let pages = thumbnails::pdf_page_count(&p).unwrap_or(1);
+            Ok(json!({
+                "path": p.to_string_lossy(),
+                "pages": pages,
+            }))
+        }
+        "pdf_page" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let page = params.get("page").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as u32;
+            let size = params
+                .get("size")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1200)
+                .clamp(120, 2048) as i32;
+            let rendered = thumbnails::render_pdf_page(&p, page, size);
+            Ok(json!({
+                "path": p.to_string_lossy(),
+                "page": page,
+                "thumb_path": rendered.map(|rp| rp.to_string_lossy().to_string()),
+            }))
+        }
+        "clipboard_set" => {
+            if params.get("clear").and_then(|v| v.as_bool()) == Some(true) {
+                alis_actions::clipboard_clear()?;
+                Ok(json!({ "ok": true, "cleared": true }))
+            } else if let Some(text) = opt_str(params, "text") {
+                alis_actions::clipboard_set_text(&text)?;
+                Ok(json!({ "ok": true }))
+            } else {
+                let paths = req_paths(params, "paths")?;
+                let is_cut = params
+                    .get("is_cut")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                alis_actions::clipboard_set_files(&paths, is_cut)?;
+                Ok(json!({ "count": paths.len(), "is_cut": is_cut }))
+            }
+        }
+        "clipboard_get" => {
+            let (paths, is_cut) = alis_actions::clipboard_read_files().unwrap_or_default();
+            let list: Vec<String> = paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            Ok(json!({ "paths": list, "is_cut": is_cut }))
+        }
+        "paste_clipboard_file" => {
+            let dir = expand_path(&req_str(params, "dir")?);
+            let (created, msg) = alis_actions::paste_clipboard_as_file(&dir)?;
+            push_undo(
+                state,
+                UndoAction::Created {
+                    label: msg.clone(),
+                    paths: vec![created.clone()],
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "created": created.to_string_lossy(),
+                "message": msg,
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
+        }
+        "list_open_with" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let apps = properties::list_apps_for_path(&p);
+            Ok(json!({
+                "path": p.to_string_lossy(),
+                "apps": apps,
+            }))
+        }
+        "open_with" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let app_id = req_str(params, "app_id")?;
+            let msg = properties::launch_with_app(&p, &app_id)?;
+            Ok(json!({
+                "opened": p.to_string_lossy(),
+                "app_id": app_id,
+                "message": msg,
+            }))
+        }
+        "create_symlink" => {
+            let target = PathBuf::from(req_str(params, "target")?);
+            let dest_dir = expand_path(&req_str(params, "dest_dir")?);
+            let name = opt_nonempty_str(params, "name");
+            let created = create_symlink(&target, &dest_dir, name.as_deref())?;
+            let link_name = created
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let msg = format!("Created symlink '{link_name}'");
+            push_undo(
+                state,
+                UndoAction::Created {
+                    label: msg.clone(),
+                    paths: vec![created.clone()],
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "created": created.to_string_lossy(),
+                "message": msg,
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
+        }
+        "resolve_symlink" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let resolved = resolve_symlink_target(&p)?;
+            let is_dir = resolved.is_dir();
+            let parent = resolved
+                .parent()
+                .map(|pp| pp.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/".into());
+            Ok(json!({
+                "target": resolved.to_string_lossy(),
+                "parent": parent,
+                "is_dir": is_dir,
+            }))
+        }
+        "drives" => Ok(json!({ "drives": list_drives_json_from_state(state) })),
         "mount" => {
             let dev = req_str(params, "block_device")?;
             let mp = mounts::mount_volume(&dev)?;
-            Ok(json!({ "mount_point": mp.to_string_lossy(), "drives": list_drives_json() }))
+            Ok(json!({
+                "mount_point": mp.to_string_lossy(),
+                "drives": list_drives_json_from_state(state),
+            }))
+        }
+        "connect_server" => {
+            let uri = req_str(params, "uri")?;
+            let mp = mounts::mount_network_uri(&uri)?;
+            Ok(json!({
+                "mount_point": mp.to_string_lossy(),
+                "message": format!("Connected to {}", mp.display()),
+                "drives": list_drives_json_from_state(state),
+            }))
         }
         "unmount" => {
             let mp = PathBuf::from(req_str(params, "mount_point")?);
-            let dev = opt_str(params, "block_device");
-            let removable = params
-                .get("is_removable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let msg = mounts::safe_unmount(&mp, dev.as_deref(), removable)?;
-            Ok(json!({ "message": msg, "drives": list_drives_json() }))
+            let dev = opt_nonempty_str(params, "block_device");
+            cancel_background_scans(state);
+            let msg = mounts::unmount_volume(&mp, dev.as_deref())?;
+            Ok(json!({ "message": msg, "drives": list_drives_json_from_state(state) }))
+        }
+        "safely_remove" => {
+            let dev = req_str(params, "block_device")?;
+            let name = opt_nonempty_str(params, "name");
+            cancel_background_scans(state);
+            let msg = mounts::safely_remove_drive(&dev, name.as_deref())?;
+            Ok(json!({ "message": msg, "drives": list_drives_json_from_state(state) }))
+        }
+        "repair_drive" => {
+            let dev = req_str(params, "block_device")?;
+            let name = opt_nonempty_str(params, "name");
+            let expected_uuid = opt_nonempty_str(params, "expected_uuid");
+            let expected_fs_type = opt_nonempty_str(params, "expected_fs_type");
+            cancel_background_scans(state);
+            let msg = mounts::repair_filesystem(
+                &dev,
+                name.as_deref(),
+                expected_uuid.as_deref(),
+                expected_fs_type.as_deref(),
+            )?;
+            Ok(json!({
+                "repaired": true,
+                "message": msg,
+                "drives": list_drives_json_from_state(state),
+            }))
+        }
+        "check_drive" => {
+            let dev = req_str(params, "block_device")?;
+            let name = opt_nonempty_str(params, "name");
+            let expected_uuid = opt_nonempty_str(params, "expected_uuid");
+            let expected_fs_type = opt_nonempty_str(params, "expected_fs_type");
+            cancel_background_scans(state);
+            let res = mounts::check_filesystem(
+                &dev,
+                name.as_deref(),
+                expected_uuid.as_deref(),
+                expected_fs_type.as_deref(),
+            )?;
+            Ok(json!({
+                "consistent": res.consistent,
+                "message": res.message,
+                "drives": list_drives_json_from_state(state),
+            }))
         }
         "open" => {
             let p = PathBuf::from(req_str(params, "path")?);
@@ -326,20 +1183,46 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
             alis_actions::open_with_default_app(&p)?;
             Ok(json!({ "opened": p.to_string_lossy() }))
         }
+        "execute" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let entry = FileEntry::from_path(p.clone())
+                .map_err(|e| format!("Cannot inspect '{}': {e}", p.display()))?;
+            if entry.is_broken_symlink {
+                return Err(format!("Broken symbolic link: {}", entry.name));
+            }
+            let msg = alis_actions::execute_file(&p)?;
+            Ok(json!({ "executed": p.to_string_lossy(), "message": msg }))
+        }
+        "execute_in_terminal" => {
+            let p = PathBuf::from(req_str(params, "path")?);
+            let entry = FileEntry::from_path(p.clone())
+                .map_err(|e| format!("Cannot inspect '{}': {e}", p.display()))?;
+            if entry.is_broken_symlink {
+                return Err(format!("Broken symbolic link: {}", entry.name));
+            }
+            let msg = alis_actions::execute_in_terminal(&p)?;
+            Ok(json!({ "executed": p.to_string_lossy(), "message": msg }))
+        }
         "open_window" => {
             let path = opt_str(params, "path");
             let select_path = opt_str(params, "select_path");
             let exe = std::env::current_exe()
                 .map_err(|e| format!("Could not resolve alis-files binary: {e}"))?;
-            let mut command = Command::new(exe);
-            command.arg("--new");
+            let mut raw_args: Vec<std::ffi::OsString> = vec![std::ffi::OsString::from("--new")];
             if let Some(sel) = select_path {
-                command.args(["--select", &sel]);
+                raw_args.push(std::ffi::OsString::from("--select"));
+                raw_args.push(std::ffi::OsString::from(sel));
             } else if let Some(p) = path {
-                command.arg(p);
+                raw_args.push(std::ffi::OsString::from(p));
             }
-            command
-                .spawn()
+            let arg_refs: Vec<&std::ffi::OsStr> =
+                raw_args.iter().map(std::ffi::OsString::as_os_str).collect();
+            let command = alis_actions::scoped_detached_command(
+                exe.as_os_str(),
+                &arg_refs,
+                "Alis Files Window",
+            );
+            alis_actions::spawn_detached_reaped(command)
                 .map_err(|e| format!("Failed launching Alis Files window: {e}"))?;
             Ok(json!({ "launched": true }))
         }
@@ -347,25 +1230,39 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
             let dir = PathBuf::from(req_str(params, "dir")?);
             let name = req_str(params, "name")?;
             let created = create_folder(&dir, &name)?;
-            if let Ok(mut st) = state.lock() {
-                st.undo.push(UndoAction::Created {
+            push_undo(
+                state,
+                UndoAction::Created {
                     label: format!("Create folder '{name}'"),
                     paths: vec![created.clone()],
-                });
-            }
-            Ok(json!({ "created": created.to_string_lossy(), "message": format!("Created folder '{name}'") }))
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "created": created.to_string_lossy(),
+                "message": format!("Created folder '{name}'"),
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
         }
         "mkfile" => {
             let dir = PathBuf::from(req_str(params, "dir")?);
             let name = req_str(params, "name")?;
             let created = create_file(&dir, &name)?;
-            if let Ok(mut st) = state.lock() {
-                st.undo.push(UndoAction::Created {
+            push_undo(
+                state,
+                UndoAction::Created {
                     label: format!("Create file '{name}'"),
                     paths: vec![created.clone()],
-                });
-            }
-            Ok(json!({ "created": created.to_string_lossy(), "message": format!("Created '{name}'") }))
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "created": created.to_string_lossy(),
+                "message": format!("Created '{name}'"),
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
         }
         "create" => {
             let dir = PathBuf::from(req_str(params, "dir")?);
@@ -377,16 +1274,20 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
             } else {
                 format!("Created '{clean}'")
             };
-            if let Ok(mut st) = state.lock() {
-                st.undo.push(UndoAction::Created {
+            push_undo(
+                state,
+                UndoAction::Created {
                     label: msg.clone(),
                     paths: vec![created.clone()],
-                });
-            }
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
             Ok(json!({
                 "created": created.to_string_lossy(),
                 "is_dir": is_dir,
-                "message": msg
+                "message": msg,
+                "can_undo": can_undo,
+                "can_redo": can_redo,
             }))
         }
         "rename" => {
@@ -397,44 +1298,80 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let dest = rename_single(&path, &new_name)?;
-            if dest != path
-                && let Ok(mut st) = state.lock()
-            {
-                st.undo.push(UndoAction::Moved {
-                    label: format!("Rename '{old_name}'"),
-                    pairs: vec![(path.clone(), dest.clone())],
-                });
+            if dest != path {
+                push_undo(
+                    state,
+                    UndoAction::Moved {
+                        label: format!("Rename '{old_name}'"),
+                        pairs: vec![(path.clone(), dest.clone())],
+                    },
+                );
             }
-            Ok(json!({ "path": dest.to_string_lossy(), "message": format!("Renamed to '{new_name}'") }))
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "path": dest.to_string_lossy(),
+                "message": format!("Renamed to '{new_name}'"),
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
         }
         "copy" | "move" => cmd_transfer(cmd == "move", params, state),
         "trash" => cmd_trash(params, state),
         "restore" => {
             let paths = req_paths(params, "paths")?;
-            let mut restored = Vec::new();
+            let mut restored_paths: Vec<PathBuf> = Vec::new();
+            let mut errors: Vec<String> = Vec::new();
             for p in paths {
-                if let Ok(target) = restore_from_trash(&p) {
-                    restored.push(target.to_string_lossy().to_string());
+                match restore_from_trash(&p) {
+                    Ok(target) => restored_paths.push(target),
+                    Err(e) => errors.push(e),
                 }
             }
+            if restored_paths.is_empty() && !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            if !restored_paths.is_empty() {
+                push_undo(
+                    state,
+                    UndoAction::Created {
+                        label: format!("Restore {} item(s)", restored_paths.len()),
+                        paths: restored_paths.clone(),
+                    },
+                );
+            }
+            let restored: Vec<String> = restored_paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            let (can_undo, can_redo) = undo_flags(state);
+            let msg = if errors.is_empty() {
+                format!("Restored {} item(s)", restored.len())
+            } else {
+                format!(
+                    "Restored {} item(s) ({} failed: {})",
+                    restored.len(),
+                    errors.len(),
+                    errors[0]
+                )
+            };
             Ok(json!({
                 "restored": restored,
-                "message": format!("Restored {} item(s)", restored.len()),
+                "errors": errors,
+                "message": msg,
                 "trash_count": count_trash_items(),
+                "can_undo": can_undo,
+                "can_redo": can_redo,
             }))
         }
         "delete_permanent" => {
             let paths = req_paths(params, "paths")?;
             let n = paths.len();
-            let trash_dir = trash_files_dir();
             remove_permanent_batch(&paths)?;
             for p in &paths {
-                if p.starts_with(&trash_dir)
-                    && let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string())
+                if is_in_any_trash(p)
+                    && let Some(info_p) = crate::model::trash_info_path_for(p)
                 {
-                    let _ = fs::remove_file(
-                        crate::model::trash_info_dir().join(format!("{name}.trashinfo")),
-                    );
+                    let _ = fs::remove_file(info_p);
                 }
             }
             Ok(json!({
@@ -448,30 +1385,37 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
             Ok(json!({
                 "deleted": n,
                 "message": format!("Emptied {n} item(s) from Trash"),
-                "trash_count": 0,
-            }))
-        }
-        "undo" => {
-            let msg = {
-                let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
-                st.undo.undo()?
-            };
-            let (can_undo, can_redo) = undo_flags(state);
-            Ok(json!({
-                "message": msg.unwrap_or_else(|| "Nothing to undo".into()),
-                "can_undo": can_undo,
-                "can_redo": can_redo,
                 "trash_count": count_trash_items(),
             }))
         }
-        "redo" => {
-            let msg = {
-                let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
-                st.undo.redo()?
+        "undo" | "redo" => {
+            let is_undo = cmd == "undo";
+            let (undo_arc, busy_arc) = {
+                let st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
+                (st.undo.clone(), st.undo_busy.clone())
             };
-            let (can_undo, can_redo) = undo_flags(state);
+            if busy_arc
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err("An undo/redo operation is already in progress".into());
+            }
+            let _busy_guard = UndoBusyReset(busy_arc);
+            let msg = {
+                let mut u = undo_arc.lock().map_err(|_| "Undo lock poisoned".to_string())?;
+                if is_undo { u.undo()? } else { u.redo()? }
+            };
+            let (can_undo, can_redo) = {
+                let u = undo_arc.lock().map_err(|_| "Undo lock poisoned".to_string())?;
+                (u.can_undo(), u.can_redo())
+            };
+            let fallback = if is_undo {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            };
             Ok(json!({
-                "message": msg.unwrap_or_else(|| "Nothing to redo".into()),
+                "message": msg.unwrap_or_else(|| fallback.into()),
                 "can_undo": can_undo,
                 "can_redo": can_redo,
                 "trash_count": count_trash_items(),
@@ -488,14 +1432,28 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 Some("7z") => ArchiveFormat::SevenZ,
                 _ => ArchiveFormat::Zip,
             };
-            let out = archive::compress(&sources, &dest_dir, &name, fmt)?;
-            if let Ok(mut st) = state.lock() {
-                st.undo.push(UndoAction::Created {
+            let password = opt_nonempty_str(params, "password");
+            let out = archive::compress_with_password(
+                &sources,
+                &dest_dir,
+                &name,
+                fmt,
+                password.as_deref(),
+            )?;
+            push_undo(
+                state,
+                UndoAction::Created {
                     label: "Create archive".into(),
                     paths: vec![out.clone()],
-                });
-            }
-            Ok(json!({ "archive": out.to_string_lossy(), "message": "Archive created" }))
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "archive": out.to_string_lossy(),
+                "message": if password.is_some() { "Encrypted archive created" } else { "Archive created" },
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
         }
         "extract" => {
             let p = PathBuf::from(req_str(params, "path")?);
@@ -503,18 +1461,33 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 .get("into_subfolder")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let out = archive::extract(&p, into_sub)?;
-            if into_sub && let Ok(mut st) = state.lock() {
-                st.undo.push(UndoAction::Created {
-                    label: "Extract archive".into(),
-                    paths: vec![out.clone()],
-                });
+            let password = opt_nonempty_str(params, "password");
+            let out = archive::extract_with_password(&p, into_sub, password.as_deref())?;
+            if into_sub {
+                push_undo(
+                    state,
+                    UndoAction::Created {
+                        label: "Extract archive".into(),
+                        paths: vec![out.clone()],
+                    },
+                );
             }
-            Ok(json!({ "target": out.to_string_lossy(), "message": format!("Extracted to {}", out.display()) }))
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "target": out.to_string_lossy(),
+                "message": format!("Extracted to {}", out.display()),
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
         }
         "disk_usage" => {
             let p = PathBuf::from(req_str(params, "path")?);
             let cancel = Arc::new(AtomicBool::new(false));
+            if let Ok(mut st) = state.lock()
+                && let Some(prev) = st.active_disk_usage_cancel.replace(cancel.clone())
+            {
+                prev.store(true, Ordering::Relaxed);
+            }
             let report = disk_usage::analyze_directory(&p, &cancel);
             let children: Vec<Value> = report
                 .children
@@ -535,10 +1508,15 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 "total_bytes": report.total_bytes,
                 "total_label": format_size(report.total_bytes),
                 "total_items": report.total_items,
+                "cancelled": cancel.load(Ordering::Relaxed),
                 "children": children,
             }))
         }
-        "alis_action" => cmd_alis_action(params),
+        "bulk_rename_preview" => cmd_bulk_rename(false, params, state),
+        "bulk_rename_apply" => cmd_bulk_rename(true, params, state),
+        "batch_move" => cmd_batch_move(params, state),
+        "find_duplicates" => cmd_find_duplicates(params, state),
+        "alis_action" => cmd_alis_action(params, state),
         "sync_config" => cmd_sync_config(state),
         "save_session" => cmd_save_session(params, state),
         "bookmark_add" => {
@@ -620,29 +1598,78 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
     }
 }
 
-fn cmd_init(state: &SharedDaemon) -> Result<Value, String> {
+fn resolve_initial_list_path(params: &Value, cfg: &AppConfig, home: &Path) -> String {
+    if let Some(explicit) = opt_nonempty_str(params, "path") {
+        return explicit;
+    }
+    let sess = &cfg.session;
+    if !sess.tab_entries.is_empty() {
+        let idx = sess.active_tab.min(sess.tab_entries.len() - 1);
+        let p = sess.tab_entries[idx].path.trim();
+        if !p.is_empty() {
+            return p.to_string();
+        }
+    } else if !sess.tabs.is_empty() {
+        let idx = sess.active_tab.min(sess.tabs.len() - 1);
+        let p = sess.tabs[idx].trim();
+        if !p.is_empty() {
+            return p.to_string();
+        }
+    }
+    home.to_string_lossy().to_string()
+}
+
+fn cmd_init(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
+    let async_meta = params
+        .get("async_meta")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let include_initial_list = params
+        .get("include_initial_list")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || opt_nonempty_str(params, "path").is_some();
+
     let fresh_cfg = AppConfig::load_from(&config_path());
     let home = home_dir();
     let trash = trash_files_dir();
     let places = build_places_json(&home, &trash);
-    let drives = list_drives_json();
+    let initial_target = if include_initial_list {
+        Some(resolve_initial_list_path(params, &fresh_cfg, &home))
+    } else {
+        None
+    };
 
-    let (cfg_json, bookmarks_val, recent_val, can_undo, can_redo) = {
+    let (cfg_json, bookmarks_val, recent_val) = {
         let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         st.config = fresh_cfg;
+        if async_meta {
+            st.async_events_armed.store(true, Ordering::SeqCst);
+        }
         let cfg_val = serde_json::to_value(&st.config).unwrap_or_else(|_| json!({}));
         let bm = bookmarks_json(&st.config);
         let rec = json!(st.config.recent_folders);
-        (
-            cfg_val,
-            bm,
-            rec,
-            st.undo.can_undo(),
-            st.undo.can_redo(),
-        )
+        (cfg_val, bm, rec)
+    };
+    let (can_undo, can_redo) = undo_flags(state);
+
+    let initial_list = initial_target.and_then(|target| {
+        let lp = json!({
+            "path": target,
+            "pane": "primary",
+            "watch": true,
+            "skip_trash_count": async_meta,
+        });
+        cmd_list(&lp, state).ok()
+    });
+
+    let (drives, trash_count) = if async_meta {
+        (Vec::new(), Value::Null)
+    } else {
+        (list_drives_json_from_state(state), json!(count_trash_items()))
     };
 
-    Ok(json!({
+    let mut resp = json!({
         "home": home.to_string_lossy(),
         "trash": trash.to_string_lossy(),
         "places": places,
@@ -650,10 +1677,16 @@ fn cmd_init(state: &SharedDaemon) -> Result<Value, String> {
         "drives": drives,
         "config": cfg_json,
         "recent": recent_val,
-        "trash_count": count_trash_items(),
+        "trash_count": trash_count,
         "can_undo": can_undo,
         "can_redo": can_redo,
-    }))
+    });
+    if let Some(list_val) = initial_list
+        && let Some(obj) = resp.as_object_mut()
+    {
+        obj.insert("initial_list".to_string(), list_val);
+    }
+    Ok(resp)
 }
 
 fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
@@ -672,7 +1705,7 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
             .unwrap_or_else(home_dir);
     }
 
-    let (show_hidden, sort_field, sort_order, dirs_first) = {
+    let (show_hidden, sort_field, sort_order, dirs_first, dir_watcher) = {
         let st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         let show = params
             .get("show_hidden")
@@ -694,8 +1727,15 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
             .get("dirs_first")
             .and_then(|v| v.as_bool())
             .unwrap_or(st.config.directories_first);
-        (show, sf, so, df)
+        (show, sf, so, df, st.dir_watcher.clone())
     };
+
+    if params.get("watch").and_then(|v| v.as_bool()).unwrap_or(true)
+        && let Some(cb) = dir_watcher
+    {
+        let pane = opt_str(params, "pane").unwrap_or_else(|| "primary".into());
+        cb(&pane, Some(dir.clone()));
+    }
 
     let mut items = read_directory(&dir, show_hidden)
         .map_err(|e| format!("Cannot open {}: {e}", dir.display()))?;
@@ -709,13 +1749,20 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
 
     sort_entries(&mut items, sort_field, sort_order, dirs_first);
 
-    let (can_undo, can_redo) = {
+    {
         let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         if !is_trash_dir(&dir) {
             st.config.push_recent(&dir);
         }
-        (st.undo.can_undo(), st.undo.can_redo())
-    };
+        let pane = opt_str(params, "pane").unwrap_or_else(|| "primary".into());
+        let dir_str = dir.to_string_lossy().to_string();
+        if pane == "secondary" {
+            st.secondary_path = Some(dir_str);
+        } else {
+            st.active_path = Some(dir_str);
+        }
+    }
+    let (can_undo, can_redo) = undo_flags(state);
 
     let (total_bytes, used_bytes) = mounts::filesystem_space(&dir);
     let free_bytes = total_bytes.saturating_sub(used_bytes);
@@ -723,6 +1770,16 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     let dir_entry = FileEntry::from_path(dir.clone())
         .ok()
         .map(|e| entry_to_json(&e));
+
+    let skip_trash_count = params
+        .get("skip_trash_count")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let trash_count_val = if skip_trash_count {
+        Value::Null
+    } else {
+        json!(count_trash_items())
+    };
 
     Ok(json!({
         "path": dir.to_string_lossy(),
@@ -734,9 +1791,45 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
         "total_bytes": total_bytes,
         "free_bytes": free_bytes,
         "free_label": format_size(free_bytes),
-        "trash_count": count_trash_items(),
+        "trash_count": trash_count_val,
         "can_undo": can_undo,
         "can_redo": can_redo,
+    }))
+}
+
+fn cmd_check_conflicts(params: &Value) -> Result<Value, String> {
+    let sources = req_paths(params, "paths")?;
+    let dest_dir = expand_path(&req_str(params, "dest_dir")?);
+    let is_move = params
+        .get("is_move")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let conflicts = detect_transfer_conflicts(is_move, &sources, &dest_dir)?;
+    let arr: Vec<Value> = conflicts
+        .into_iter()
+        .map(|c| {
+            let name = c
+                .destination
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            json!({
+                "name": name,
+                "source": c.source.to_string_lossy(),
+                "destination": c.destination.to_string_lossy(),
+                "src_is_dir": c.src_is_dir,
+                "dst_is_dir": c.dst_is_dir,
+                "src_size": c.src_size,
+                "dst_size": c.dst_size,
+                "src_size_label": if c.src_is_dir { "Folder".into() } else { format_size(c.src_size) },
+                "dst_size_label": if c.dst_is_dir { "Folder".into() } else { format_size(c.dst_size) },
+            })
+        })
+        .collect();
+    Ok(json!({
+        "has_conflicts": !arr.is_empty(),
+        "count": arr.len(),
+        "conflicts": arr,
     }))
 }
 
@@ -850,51 +1943,159 @@ fn cmd_thumb(params: &Value) -> Result<Value, String> {
 
 fn cmd_transfer(is_move: bool, params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     let sources = req_paths(params, "paths")?;
-    let dest_dir = PathBuf::from(req_str(params, "dest_dir")?);
+    let dest_dir = expand_path(&req_str(params, "dest_dir")?);
     if !dest_dir.is_dir() {
         return Err("Destination folder does not exist".into());
     }
-    let mut pairs = Vec::with_capacity(sources.len());
-    for src in sources {
-        let Some(name) = src.file_name() else {
-            continue;
-        };
-        let desired = dest_dir.join(name);
-        if is_move && desired == src {
-            continue;
+    let default_policy = ConflictPolicy::from_str_opt(opt_str(params, "conflict_policy").as_deref());
+    let mut per_source: HashMap<PathBuf, ConflictPolicy> = HashMap::new();
+    if let Some(obj) = params.get("conflict_decisions").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                per_source.insert(PathBuf::from(k), ConflictPolicy::from_str_opt(Some(s)));
+            }
         }
-        let is_src_dir = fs::symlink_metadata(&src)
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
-        if is_src_dir && fs_ops::is_same_or_descendant(&src, &dest_dir) {
-            return Err("Cannot move or copy a folder inside itself".into());
-        }
-        let target = unique_destination_for(&desired, is_src_dir);
-        pairs.push((src, target));
     }
 
-    let (created, moved) = transfer_batch(is_move, &pairs)?;
-    let n = if is_move { moved.len() } else { created.len() };
+    let planned = plan_transfers(is_move, &sources, &dest_dir, default_policy, &per_source)?;
+    if planned.is_empty() {
+        let (can_undo, can_redo) = undo_flags(state);
+        return Ok(json!({
+            "count": 0,
+            "skipped": sources.len(),
+            "message": "Skipped conflicting item(s)",
+            "can_undo": can_undo,
+            "can_redo": can_redo,
+        }));
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (job_id, writer_opt) = {
+        let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let id = params.get("job_id").and_then(|v| v.as_u64()).unwrap_or_else(|| {
+            let cur = st.next_transfer_id;
+            st.next_transfer_id = st.next_transfer_id.wrapping_add(1).max(1);
+            cur
+        });
+        st.active_transfers.insert(id, cancel.clone());
+        (id, st.writer.clone())
+    };
+    let _job_guard = ActiveTransferGuard {
+        state: state.clone(),
+        job_id,
+    };
+
+    let planned_sources: Vec<PathBuf> = planned.iter().map(|p| p.source.clone()).collect();
+    let total_bytes = estimate_transfer_bytes(&planned_sources);
+    let items_total = planned.len() as u64;
+
+    let progress_cb: Option<crate::fs_ops::TransferProgressCallback> =
+        writer_opt.clone().map(|wr| {
+            let last_emit = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
+            Arc::new(move |tp: &TransferProgress| {
+                let now = std::time::Instant::now();
+                let should_emit = match last_emit.lock() {
+                    Ok(mut t) => {
+                        if now.duration_since(*t) >= Duration::from_millis(80)
+                            || tp.items_done.load(Ordering::Relaxed) >= tp.items_total.load(Ordering::Relaxed)
+                        {
+                            *t = now;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Err(_) => true,
+                };
+                if !should_emit {
+                    return;
+                }
+                let items_done = tp.items_done.load(Ordering::Relaxed);
+                let items_tot = tp.items_total.load(Ordering::Relaxed).max(1);
+                let bytes_done = tp.bytes_done.load(Ordering::Relaxed);
+                let bytes_tot = tp.bytes_total.load(Ordering::Relaxed);
+                let frac = if bytes_tot > 0 && bytes_done > 0 {
+                    (bytes_done as f64 / bytes_tot as f64).clamp(0.0, 1.0)
+                } else {
+                    (items_done as f64 / items_tot as f64).clamp(0.0, 1.0)
+                };
+                let cur = tp
+                    .current_item
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                send_json(
+                    &wr,
+                    &json!({
+                        "event": "transfer_progress",
+                        "data": {
+                            "job_id": job_id,
+                            "is_move": is_move,
+                            "items_done": items_done,
+                            "items_total": items_tot,
+                            "bytes_done": bytes_done,
+                            "bytes_total": bytes_tot,
+                            "fraction": frac,
+                            "current_item": cur,
+                            "done": false,
+                        }
+                    }),
+                );
+            }) as Arc<dyn Fn(&TransferProgress) + Send + Sync>
+        });
+
+    let progress = TransferProgress::new(items_total, total_bytes, cancel, progress_cb);
+    let res = execute_planned_transfers(is_move, &planned, Some(&progress));
+
+    if let Some(ref wr) = writer_opt {
+        send_json(
+            wr,
+            &json!({
+                "event": "transfer_progress",
+                "data": {
+                    "job_id": job_id,
+                    "is_move": is_move,
+                    "items_done": progress.items_done.load(Ordering::Relaxed),
+                    "items_total": items_total,
+                    "bytes_done": progress.bytes_done.load(Ordering::Relaxed),
+                    "bytes_total": total_bytes,
+                    "fraction": 1.0,
+                    "current_item": "",
+                    "done": true,
+                }
+            }),
+        );
+    }
+
+    let outcome = res?;
+    let n = outcome.count;
     let msg = if is_move {
-        if let Ok(mut st) = state.lock() {
-            st.undo.push(UndoAction::Moved {
-                label: format!("Move {n} item(s)"),
-                pairs: moved,
-            });
+        if !outcome.moved.is_empty() {
+            push_undo(
+                state,
+                UndoAction::Moved {
+                    label: format!("Move {n} item(s)"),
+                    pairs: outcome.moved,
+                },
+            );
         }
         format!("Moved {n} item(s)")
     } else {
-        if let Ok(mut st) = state.lock() {
-            st.undo.push(UndoAction::Created {
-                label: format!("Copy {n} item(s)"),
-                paths: created,
-            });
+        if !outcome.created.is_empty() {
+            push_undo(
+                state,
+                UndoAction::Created {
+                    label: format!("Copy {n} item(s)"),
+                    paths: outcome.created,
+                },
+            );
         }
         format!("Copied {n} item(s)")
     };
 
     let (can_undo, can_redo) = undo_flags(state);
     Ok(json!({
+        "job_id": job_id,
         "count": n,
         "message": msg,
         "can_undo": can_undo,
@@ -906,11 +2107,19 @@ fn cmd_trash(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     let paths = req_paths(params, "paths")?;
     let records = trash_batch(&paths)?;
     let n = records.len();
-    if let Ok(mut st) = state.lock() {
-        st.undo.push(UndoAction::Trashed {
-            label: format!("Trash {n} item(s)"),
-            items: records,
-        });
+    let undo_items: Vec<_> = records
+        .into_iter()
+        .filter(|r| !r.trash_file.as_os_str().is_empty())
+        .collect();
+    if !undo_items.is_empty() {
+        let un = undo_items.len();
+        push_undo(
+            state,
+            UndoAction::Trashed {
+                label: format!("Trash {un} item(s)"),
+                items: undo_items,
+            },
+        );
     }
     let (can_undo, can_redo) = undo_flags(state);
     Ok(json!({
@@ -922,21 +2131,69 @@ fn cmd_trash(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     }))
 }
 
-fn cmd_alis_action(params: &Value) -> Result<Value, String> {
+fn cmd_alis_action(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     let action = req_str(params, "action")?;
     let paths = req_paths(params, "paths")?;
     if paths.is_empty() {
         return Err("No path supplied".into());
     }
-    let msg = match action.as_str() {
-        "wallpaper" => alis_actions::set_as_alis_wallpaper(&paths[0])?,
-        "local_music" => alis_actions::play_in_alis_local_music(&paths)?,
-        "terminal" => alis_actions::open_terminal_here(&paths[0])?,
-        "nexus" => alis_actions::send_to_nexus(&paths[0])?,
-        "companion" => alis_actions::send_to_alis_companion(&paths)?,
-        other => return Err(format!("Unknown Alis action: {other}")),
-    };
-    Ok(json!({ "message": msg }))
+    match action.as_str() {
+        "wallpaper" => {
+            let msg = alis_actions::set_as_alis_wallpaper(&paths[0])?;
+            Ok(json!({ "message": msg }))
+        }
+        "local_music" => {
+            let msg = alis_actions::play_in_alis_local_music(&paths)?;
+            Ok(json!({ "message": msg }))
+        }
+        "terminal" => {
+            let msg = alis_actions::open_terminal_here(&paths[0])?;
+            Ok(json!({ "message": msg }))
+        }
+        "nexus" => {
+            let msg = alis_actions::send_to_nexus(&paths[0])?;
+            Ok(json!({ "message": msg }))
+        }
+        "companion" => {
+            let msg = alis_actions::send_to_alis_companion(&paths)?;
+            Ok(json!({ "message": msg }))
+        }
+        "ask_companion" => {
+            let prompt = opt_str(params, "prompt").unwrap_or_default();
+            let msg = alis_actions::ask_alis_companion(&paths, &prompt)?;
+            Ok(json!({ "message": msg }))
+        }
+        "pin_to_desktop" => {
+            let msg = alis_actions::pin_to_desktop(&paths)?;
+            Ok(json!({ "message": msg }))
+        }
+        "recolor_theme" => {
+            let (created, msg) = alis_actions::recolor_to_alis_theme(&paths[0])?;
+            push_undo(
+                state,
+                UndoAction::Created {
+                    label: msg.clone(),
+                    paths: vec![created.clone()],
+                },
+            );
+            let (can_undo, can_redo) = undo_flags(state);
+            Ok(json!({
+                "created": created.to_string_lossy(),
+                "message": msg,
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+            }))
+        }
+        "ocr" => {
+            let (text, msg) = alis_actions::ocr_image(&paths[0])?;
+            Ok(json!({ "text": text, "message": msg }))
+        }
+        "annotate" => {
+            let msg = alis_actions::quick_annotate_image(&paths[0])?;
+            Ok(json!({ "message": msg }))
+        }
+        other => Err(format!("Unknown Alis action: {other}")),
+    }
 }
 
 fn cmd_sync_config(state: &SharedDaemon) -> Result<Value, String> {
@@ -1147,12 +2404,20 @@ fn entry_to_json(e: &FileEntry) -> Value {
         FileKind::Executable => "Executable",
         FileKind::Other => "Other",
     };
+    let symlink_target = if e.is_symlink {
+        fs::read_link(&e.path)
+            .ok()
+            .map(|t| t.to_string_lossy().to_string())
+    } else {
+        None
+    };
     json!({
         "name": e.name,
         "path": e.path.to_string_lossy(),
         "is_dir": e.is_dir,
         "is_symlink": e.is_symlink,
         "is_broken_symlink": e.is_broken_symlink,
+        "symlink_target": symlink_target,
         "is_hidden": e.is_hidden,
         "size": e.size,
         "size_label": if e.is_dir { "—".into() } else { format_size(e.size) },
@@ -1162,9 +2427,12 @@ fn entry_to_json(e: &FileEntry) -> Value {
         "kind": kind_str,
         "kind_label": e.kind_label(),
         "supports_wallpaper": e.supports_wallpaper(),
-        "supports_local_music": e.supports_local_music(),
+        "supports_image_tools": e.supports_image_tools(),
+        // Folders are probed lazily via `folder_has_audio` on context menu open so `list` stays O(1) per entry.
+        "supports_local_music": !e.is_dir && e.kind == FileKind::Audio,
         "supports_nexus": e.supports_nexus(),
         "is_extractable": e.is_extractable_archive(),
+        "is_executable": e.is_executable(),
         "trash_original": e.trash_original_path,
     })
 }
@@ -1209,7 +2477,20 @@ fn bookmarks_json(cfg: &AppConfig) -> Value {
     Value::Array(arr)
 }
 
-fn list_drives_json() -> Vec<Value> {
+fn snapshot_gvfs_mounts(gvfs: &SharedGvfsMounts) -> Vec<mounts::DriveItem> {
+    gvfs.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn list_drives_json_from_state(state: &SharedDaemon) -> Vec<Value> {
+    let gvfs_arc = state.lock().ok().map(|s| s.non_block_gvfs.clone());
+    let snap = gvfs_arc
+        .as_ref()
+        .map(snapshot_gvfs_mounts)
+        .unwrap_or_default();
+    list_drives_json(&snap)
+}
+
+fn list_drives_json(non_block_gvfs: &[mounts::DriveItem]) -> Vec<Value> {
     let mut out = Vec::new();
     let (rtot, rused) = mounts::filesystem_space(Path::new("/"));
     out.push(json!({
@@ -1217,6 +2498,7 @@ fn list_drives_json() -> Vec<Value> {
         "mount_point": "/",
         "icon": "computer",
         "can_eject": false,
+        "can_power_off": false,
         "is_removable": false,
         "is_mounted": true,
         "total_bytes": rtot,
@@ -1224,13 +2506,20 @@ fn list_drives_json() -> Vec<Value> {
         "free_label": format_size(rtot.saturating_sub(rused)),
         "usage_fraction": if rtot > 0 { (rused as f64 / rtot as f64).clamp(0.0, 1.0) } else { 0.0 },
         "block_device": null,
+        "fs_type": null,
+        "uuid": null,
+        "read_only": false,
+        "can_check": false,
+        "can_repair": false,
+        "check_unavailable_reason": null,
+        "repair_unavailable_reason": null,
     }));
 
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     let mut seen_devs: HashSet<String> = HashSet::new();
     seen_paths.insert(PathBuf::from("/"));
 
-    for d in mounts::list_drives() {
+    for d in mounts::list_drives_with_non_block_mounts(non_block_gvfs.to_vec(), false) {
         if let Some(ref mp) = d.mount_point
             && !seen_paths.insert(mp.clone())
         {
@@ -1245,8 +2534,9 @@ fn list_drives_json() -> Vec<Value> {
         out.push(json!({
             "name": d.name,
             "mount_point": d.mount_point.as_ref().map(|p| p.to_string_lossy().to_string()),
-            "icon": if d.is_removable { "usb" } else { "hard_drive" },
+            "icon": if d.is_removable { "usb" } else if d.block_device.is_none() { "cloud" } else { "hard_drive" },
             "can_eject": d.can_eject,
+            "can_power_off": d.can_power_off,
             "is_removable": d.is_removable,
             "is_mounted": d.is_mounted,
             "total_bytes": d.total_bytes,
@@ -1254,53 +2544,40 @@ fn list_drives_json() -> Vec<Value> {
             "free_label": format_size(d.total_bytes.saturating_sub(d.used_bytes)),
             "usage_fraction": d.usage_fraction(),
             "block_device": d.block_device,
+            "fs_type": d.fs_type,
+            "uuid": d.uuid,
+            "read_only": d.read_only,
+            "can_check": d.can_check,
+            "can_repair": d.can_repair,
+            "check_unavailable_reason": d.check_unavailable_reason,
+            "repair_unavailable_reason": d.repair_unavailable_reason,
         }));
     }
     out
 }
 
+#[cfg(test)]
 fn count_trash_items_in(dir: &Path) -> usize {
-    static CACHE: OnceLock<Mutex<Option<(PathBuf, SystemTime, usize)>>> = OnceLock::new();
-    let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-    // Apply the racy-git rule: only trust a cached directory count when the
-    // directory's mtime is safely in the past (> 1s) so same-tick mutations
-    // can never return a stale count.
-    let mtime_settled = mtime
-        .and_then(|t| SystemTime::now().duration_since(t).ok())
-        .is_some_and(|age| age.as_secs() >= 1);
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if mtime_settled
-        && let Some(cur_mtime) = mtime
-        && let Ok(guard) = cache.lock()
-        && let Some((ref cached_dir, cached_mtime, count)) = *guard
-        && cached_dir == dir
-        && cached_mtime == cur_mtime
-    {
-        return count;
-    }
-    let count = fs::read_dir(dir)
-        .map(|it| it.filter_map(Result::ok).count())
-        .unwrap_or(0);
-    // Only populate the cache once mtime has settled (> 1s old) so a second
-    // write within the same coarse filesystem timestamp tick can never poison
-    // the cached count.
-    if mtime_settled
-        && let Some(cur_mtime) = mtime
-        && let Ok(mut guard) = cache.lock()
-    {
-        *guard = Some((dir.to_path_buf(), cur_mtime, count));
-    }
-    count
+    fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).count())
+        .unwrap_or(0)
 }
 
 fn count_trash_items() -> usize {
-    count_trash_items_in(&trash_files_dir())
+    count_all_trash_items()
 }
 
 fn undo_flags(state: &SharedDaemon) -> (bool, bool) {
-    state
-        .lock()
-        .map(|s| (s.undo.can_undo(), s.undo.can_redo()))
+    let (undo_arc, busy_arc) = match state.lock() {
+        Ok(s) => (s.undo.clone(), s.undo_busy.clone()),
+        Err(_) => return (false, false),
+    };
+    if busy_arc.load(Ordering::Acquire) {
+        return (false, false);
+    }
+    undo_arc
+        .try_lock()
+        .map(|u| (u.can_undo(), u.can_redo()))
         .unwrap_or((false, false))
 }
 
@@ -1323,10 +2600,494 @@ fn req_str(params: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("Missing string parameter '{key}'"))
 }
 
+fn cancel_background_scans(state: &SharedDaemon) {
+    if let Ok(mut st) = state.lock() {
+        if let Some(cancel) = st.active_search_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(cancel) = st.active_props_dir_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(cancel) = st.active_disk_usage_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(cancel) = st.active_duplicates_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+fn daemon_socket_path() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/tmp".to_string());
+    PathBuf::from(base).join(format!("alis-files-daemon-{}.sock", current_uid()))
+}
+
+fn peer_same_uid(stream: &UnixStream) -> bool {
+    #[repr(C)]
+    struct Ucred {
+        pid: i32,
+        uid: u32,
+        gid: u32,
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    unsafe extern "C" {
+        fn getsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *mut core::ffi::c_void,
+            optlen: *mut u32,
+        ) -> i32;
+    }
+    let mut ucred = Ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = std::mem::size_of::<Ucred>() as u32;
+    let rc = unsafe {
+        getsockopt(
+            stream.as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            (&mut ucred as *mut Ucred).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && len == std::mem::size_of::<Ucred>() as u32 && ucred.uid == current_uid()
+}
+
+fn is_mutating_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "mkdir"
+            | "mkfile"
+            | "create"
+            | "rename"
+            | "copy"
+            | "move"
+            | "trash"
+            | "restore"
+            | "delete_permanent"
+            | "empty_trash"
+            | "undo"
+            | "redo"
+            | "compress"
+            | "extract"
+            | "bulk_rename_apply"
+            | "batch_move"
+            | "bookmark_add"
+            | "bookmark_remove"
+            | "set_permissions"
+            | "paste_clipboard_file"
+            | "create_symlink"
+            | "alis_action"
+    )
+}
+
+fn extract_mutation_paths(params: &Value, data: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in ["path", "dir", "dest_dir", "created", "archive", "target"] {
+        if let Some(s) = params.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            out.push(s.to_string());
+        }
+        if let Some(s) = data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            out.push(s.to_string());
+        }
+    }
+    if let Some(arr) = params.get("paths").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
+                out.push(s.to_string());
+            }
+        }
+    }
+    if let Some(arr) = params.get("pairs").and_then(|v| v.as_array()) {
+        for item in arr {
+            for k in ["from", "to"] {
+                if let Some(s) = item.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn emit_state_changed(writer: &SharedWriter, cmd: &str, params: &Value, data: &Value) {
+    let paths = extract_mutation_paths(params, data);
+    send_json(
+        writer,
+        &json!({
+            "event": "state_changed",
+            "data": {
+                "cmd": cmd,
+                "paths": paths,
+            }
+        }),
+    );
+}
+
+fn remove_socket_if_owned(path: &Path, expected_ino: Option<u64>) {
+    let Some(want) = expected_ino else {
+        return;
+    };
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.ino() == want
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+struct UnixSocketGuard {
+    path: PathBuf,
+    bound_ino: Option<u64>,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for UnixSocketGuard {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.path);
+        if let Some(jh) = self.thread.take() {
+            let _ = jh.join();
+        }
+        remove_socket_if_owned(&self.path, self.bound_ino);
+    }
+}
+
+fn serve_socket_client(stream: UnixStream, state: SharedDaemon, writer: SharedWriter) {
+    if !peer_same_uid(&stream) {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let mut sock_writer = BufWriter::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: RpcRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_val = json!({ "id": 0, "ok": false, "error": format!("Invalid JSON request: {e}") });
+                let _ = serde_json::to_writer(&mut sock_writer, &err_val);
+                let _ = sock_writer.write_all(b"\n");
+                let _ = sock_writer.flush();
+                continue;
+            }
+        };
+        let res = handle_command(&req.cmd, &req.params, &state);
+        let payload = match &res {
+            Ok(data) => {
+                if is_mutating_command(&req.cmd) {
+                    emit_state_changed(&writer, &req.cmd, &req.params, data);
+                }
+                json!({ "id": req.id, "ok": true, "data": data })
+            }
+            Err(err) => json!({ "id": req.id, "ok": false, "error": err }),
+        };
+        if serde_json::to_writer(&mut sock_writer, &payload).is_err()
+            || sock_writer.write_all(b"\n").is_err()
+            || sock_writer.flush().is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn start_unix_socket_listener(
+    sock_path: PathBuf,
+    state: SharedDaemon,
+    writer: SharedWriter,
+) -> Option<UnixSocketGuard> {
+    if let Some(parent) = sock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    // Multi-instance safety: probe if a live daemon already owns this socket before unlinking.
+    if sock_path.symlink_metadata().is_ok() {
+        if UnixStream::connect(&sock_path).is_ok() {
+            return None;
+        }
+        let _ = fs::remove_file(&sock_path);
+    }
+    let listener = UnixListener::bind(&sock_path).ok()?;
+    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+    let bound_ino = fs::symlink_metadata(&sock_path).ok().map(|m| m.ino());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shut_clone = shutdown.clone();
+    let path_clone = sock_path.clone();
+    let jh = std::thread::Builder::new()
+        .name("alis-files-sock".into())
+        .spawn(move || {
+            for conn in listener.incoming() {
+                if shut_clone.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(stream) = conn {
+                    let st = state.clone();
+                    let wr = writer.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("alis-files-sock-client".into())
+                        .spawn(move || serve_socket_client(stream, st, wr));
+                }
+            }
+            remove_socket_if_owned(&path_clone, bound_ino);
+        })
+        .ok()?;
+    Some(UnixSocketGuard {
+        path: sock_path,
+        bound_ino,
+        shutdown,
+        thread: Some(jh),
+    })
+}
+
+fn parse_bulk_rename_rule(params: &Value) -> BulkRenameRule {
+    let mut rule = BulkRenameRule::default();
+    if let Some(s) = opt_str(params, "find") {
+        rule.find = s;
+    }
+    if let Some(s) = opt_str(params, "replace") {
+        rule.replace = s;
+    }
+    if let Some(v) = params.get("use_regex").and_then(|v| v.as_bool()) {
+        rule.use_regex = v;
+    }
+    if let Some(s) = opt_str(params, "prefix") {
+        rule.prefix = s;
+    }
+    if let Some(s) = opt_str(params, "suffix") {
+        rule.suffix = s;
+    }
+    if let Some(v) = params.get("add_numbering").and_then(|v| v.as_bool()) {
+        rule.add_numbering = v;
+    }
+    if let Some(v) = params.get("number_start").and_then(|v| v.as_u64()) {
+        rule.number_start = v as usize;
+    }
+    if let Some(v) = params.get("number_step").and_then(|v| v.as_u64()) {
+        rule.number_step = (v as usize).max(1);
+    }
+    if let Some(v) = params.get("number_pad").and_then(|v| v.as_u64()) {
+        rule.number_pad = (v as usize).clamp(1, 12);
+    }
+    if let Some(v) = params.get("number_at_start").and_then(|v| v.as_bool()) {
+        rule.number_at_start = v;
+    }
+    if let Some(v) = params.get("preserve_extension").and_then(|v| v.as_bool()) {
+        rule.preserve_extension = v;
+    }
+    rule.case_transform = match opt_str(params, "case_transform").as_deref() {
+        Some("lowercase") => CaseTransform::Lowercase,
+        Some("uppercase") => CaseTransform::Uppercase,
+        Some("title") | Some("titlecase") | Some("title_case") => CaseTransform::TitleCase,
+        _ => CaseTransform::None,
+    };
+    rule
+}
+
+fn cmd_bulk_rename(apply: bool, params: &Value, state: &SharedDaemon) -> Result<Value, String> {
+    let sources = req_paths(params, "paths")?;
+    let rule = parse_bulk_rename_rule(params);
+    let preview = preview_bulk_rename(&sources, &rule)?;
+    let items_json: Vec<Value> = preview
+        .iter()
+        .map(|it| {
+            json!({
+                "source": it.source.to_string_lossy(),
+                "old_name": it.old_name,
+                "new_name": it.new_name,
+                "destination": it.destination.to_string_lossy(),
+                "conflict": it.conflict,
+            })
+        })
+        .collect();
+    let conflict_count = preview.iter().filter(|it| it.conflict.is_some()).count();
+    if !apply {
+        return Ok(json!({
+            "items": items_json,
+            "conflict_count": conflict_count,
+            "count": preview.len(),
+        }));
+    }
+    let moved = execute_bulk_rename(&preview)?;
+    let n = moved.len();
+    if n > 0 {
+        push_undo(
+            state,
+            UndoAction::Moved {
+                label: format!("Bulk rename {n} item(s)"),
+                pairs: moved.clone(),
+            },
+        );
+    }
+    let (can_undo, can_redo) = undo_flags(state);
+    let pairs_json: Vec<Value> = moved
+        .iter()
+        .map(|(a, b)| json!({ "from": a.to_string_lossy(), "to": b.to_string_lossy() }))
+        .collect();
+    Ok(json!({
+        "count": n,
+        "pairs": pairs_json,
+        "items": items_json,
+        "message": format!("Renamed {n} item(s)"),
+        "can_undo": can_undo,
+        "can_redo": can_redo,
+    }))
+}
+
+fn cmd_batch_move(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
+    let arr = params
+        .get("pairs")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Missing array parameter 'pairs'".to_string())?;
+    let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(arr.len());
+    for item in arr {
+        let from_s = item
+            .get("from")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Each pair requires non-empty 'from'".to_string())?;
+        let to_s = item
+            .get("to")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Each pair requires non-empty 'to'".to_string())?;
+        let from_p = PathBuf::from(from_s);
+        let to_p = PathBuf::from(to_s);
+        if !from_p.exists() && from_p.symlink_metadata().is_err() {
+            return Err(format!("Source '{}' does not exist", from_p.display()));
+        }
+        if fs_ops::is_same_or_descendant(&from_p, &to_p) {
+            return Err(format!(
+                "Cannot move '{}' inside itself ('{}')",
+                from_p.display(),
+                to_p.display()
+            ));
+        }
+        if from_p != to_p {
+            pairs.push((from_p, to_p));
+        }
+    }
+    batch_move_pairs(&pairs)?;
+    let n = pairs.len();
+    if n > 0 {
+        push_undo(
+            state,
+            UndoAction::Moved {
+                label: format!("Batch move {n} item(s)"),
+                pairs: pairs.clone(),
+            },
+        );
+    }
+    let (can_undo, can_redo) = undo_flags(state);
+    Ok(json!({
+        "count": n,
+        "message": format!("Moved {n} item(s)"),
+        "can_undo": can_undo,
+        "can_redo": can_redo,
+    }))
+}
+
+fn cmd_find_duplicates(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
+    let dir = expand_path(&req_str(params, "path")?);
+    let recursive = params
+        .get("recursive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let min_bytes = params
+        .get("min_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1);
+    let max_groups = params
+        .get("max_groups")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut st) = state.lock()
+        && let Some(prev) = st.active_duplicates_cancel.replace(cancel.clone())
+    {
+        prev.store(true, Ordering::Relaxed);
+    }
+
+    let report = disk_usage::find_duplicates(&dir, recursive, min_bytes, max_groups, &cancel)?;
+    let groups_json: Vec<Value> = report
+        .groups
+        .into_iter()
+        .map(|g| {
+            let file_strs: Vec<String> = g
+                .files
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            json!({
+                "hash": g.hash,
+                "size_bytes": g.size_bytes,
+                "size_label": format_size(g.size_bytes),
+                "wasted_bytes": g.wasted_bytes,
+                "wasted_label": format_size(g.wasted_bytes),
+                "files": file_strs,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "path": dir.to_string_lossy(),
+        "group_count": groups_json.len(),
+        "total_wasted_bytes": report.total_wasted_bytes,
+        "total_wasted_label": format_size(report.total_wasted_bytes),
+        "scanned_files": report.scanned_files,
+        "cancelled": report.cancelled,
+        "groups": groups_json,
+    }))
+}
+
 fn opt_str(params: &Value, key: &str) -> Option<String> {
     params
         .get(key)
         .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+}
+
+fn opt_nonempty_str(params: &Value, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
 }
 
@@ -1358,12 +3119,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
 
-        let state = Arc::new(Mutex::new(DaemonState {
-            config: AppConfig::default(),
-            undo: UndoManager::default(),
-            active_search_cancel: None,
-            active_props_dir_cancel: None,
-        }));
+        let state = Arc::new(Mutex::new(DaemonState::default()));
 
         // init
         let init = handle_command("init", &json!({}), &state).unwrap();
@@ -1474,6 +3230,247 @@ mod tests {
         assert_eq!(count_trash_items_in(&trash_dir), 1);
         fs::remove_file(trash_dir.join("a.txt")).unwrap();
         assert_eq!(count_trash_items_in(&trash_dir), 0);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn overlay_daemon_wave1a_bulk_rename_batch_move_duplicates_and_socket() {
+        let base =
+            std::env::temp_dir().join(format!("alis-files-wave1a-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+
+        let f1 = base.join("report_old_1.txt");
+        let f2 = base.join("report_old_2.txt");
+        let dup1 = base.join("dupA.bin");
+        let dup2 = base.join("sub/dupB.bin");
+        let uniq = base.join("unique.bin");
+        fs::write(&f1, b"alpha").unwrap();
+        fs::write(&f2, b"beta").unwrap();
+        fs::write(&dup1, vec![42u8; 9000]).unwrap();
+        fs::write(&dup2, vec![42u8; 9000]).unwrap();
+        fs::write(&uniq, vec![7u8; 9000]).unwrap();
+
+        let state = Arc::new(Mutex::new(DaemonState::default()));
+
+        // bulk_rename_preview + bulk_rename_apply + undo
+        let prev = handle_command(
+            "bulk_rename_preview",
+            &json!({
+                "paths": [f1, f2],
+                "find": "old",
+                "replace": "new",
+                "case_transform": "uppercase",
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(prev["conflict_count"].as_u64(), Some(0));
+        let applied = handle_command(
+            "bulk_rename_apply",
+            &json!({
+                "paths": [base.join("report_old_1.txt"), base.join("report_old_2.txt")],
+                "find": "old",
+                "replace": "new",
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(applied["count"].as_u64(), Some(2));
+        assert!(base.join("report_new_1.txt").is_file());
+        assert!(base.join("report_new_2.txt").is_file());
+        handle_command("undo", &json!({}), &state).unwrap();
+        assert!(base.join("report_old_1.txt").is_file());
+        assert!(base.join("report_old_2.txt").is_file());
+
+        // batch_move + undo
+        let moved_res = handle_command(
+            "batch_move",
+            &json!({
+                "pairs": [
+                    { "from": base.join("report_old_1.txt"), "to": base.join("sub/report_old_1.txt") },
+                ]
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(moved_res["count"].as_u64(), Some(1));
+        assert!(base.join("sub/report_old_1.txt").is_file());
+        handle_command("undo", &json!({}), &state).unwrap();
+        assert!(base.join("report_old_1.txt").is_file());
+
+        // find_duplicates
+        let dup_res = handle_command(
+            "find_duplicates",
+            &json!({ "path": base, "recursive": true, "min_bytes": 1 }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(dup_res["group_count"].as_u64(), Some(1));
+        assert_eq!(dup_res["total_wasted_bytes"].as_u64(), Some(9000));
+
+        // Peer-authenticated Unix socket listener + live RPC + multi-instance safety
+        let sock_path = base.join("test-daemon.sock");
+        let writer: SharedWriter = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
+        let _guard = start_unix_socket_listener(sock_path.clone(), state.clone(), writer.clone()).unwrap();
+        // Second instance must NOT steal or unlink a live socket!
+        assert!(start_unix_socket_listener(sock_path.clone(), state.clone(), writer).is_none());
+        let meta = fs::metadata(&sock_path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+        stream
+            .write_all(
+                serde_json::to_string(&json!({
+                    "id": 9,
+                    "cmd": "mkdir",
+                    "params": { "dir": base, "name": "from_sock" }
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .unwrap();
+        stream.write_all(b"\n").unwrap();
+        stream.flush().unwrap();
+        let mut line = String::new();
+        let mut br = BufReader::new(stream);
+        br.read_line(&mut line).unwrap();
+        let resp: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(resp["id"], 9);
+        assert_eq!(resp["ok"], true);
+        assert!(base.join("from_sock").is_dir());
+
+        drop(_guard);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn overlay_daemon_conflicts_symlinks_and_restore_errors() {
+        let base =
+            std::env::temp_dir().join(format!("alis-files-daemon-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("dst")).unwrap();
+
+        let src_file = base.join("src/item.txt");
+        let dst_file = base.join("dst/item.txt");
+        fs::write(&src_file, "new-content").unwrap();
+        fs::write(&dst_file, "old-content").unwrap();
+
+        let state = Arc::new(Mutex::new(DaemonState::default()));
+
+        // check_conflicts detects collision
+        let chk = handle_command(
+            "check_conflicts",
+            &json!({ "paths": [src_file], "dest_dir": base.join("dst"), "is_move": false }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(chk["has_conflicts"], true);
+        assert_eq!(chk["count"], 1);
+
+        // copy with conflict_policy = skip preserves old content
+        let skip_res = handle_command(
+            "copy",
+            &json!({
+                "paths": [src_file],
+                "dest_dir": base.join("dst"),
+                "conflict_policy": "skip"
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(skip_res["count"], 0);
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "old-content");
+
+        // copy with conflict_policy = replace overwrites cleanly
+        let rep_res = handle_command(
+            "copy",
+            &json!({
+                "paths": [src_file],
+                "dest_dir": base.join("dst"),
+                "conflict_policy": "replace"
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(rep_res["count"], 1);
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "new-content");
+
+        // create_symlink + resolve_symlink + undo
+        let sym_res = handle_command(
+            "create_symlink",
+            &json!({ "target": src_file, "dest_dir": base.join("dst"), "name": "item_link" }),
+            &state,
+        )
+        .unwrap();
+        let sym_path = PathBuf::from(sym_res["created"].as_str().unwrap());
+        assert!(sym_path.symlink_metadata().unwrap().file_type().is_symlink());
+        let resolved = handle_command(
+            "resolve_symlink",
+            &json!({ "path": sym_path }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(
+            PathBuf::from(resolved["target"].as_str().unwrap()),
+            src_file.canonicalize().unwrap()
+        );
+        handle_command("undo", &json!({}), &state).unwrap();
+        assert!(sym_path.symlink_metadata().is_err());
+        // Redo restores the trashed symlink back into `base` so the test leaves zero Trash pollution.
+        handle_command("redo", &json!({}), &state).unwrap();
+        assert!(sym_path.symlink_metadata().unwrap().file_type().is_symlink());
+
+        // Lazy `folder_has_audio` detects audio folders without slowing down `list`
+        let album_dir = base.join("album");
+        fs::create_dir_all(&album_dir).unwrap();
+        fs::write(album_dir.join("song.flac"), b"flac").unwrap();
+        let has_aud = handle_command("folder_has_audio", &json!({ "path": album_dir }), &state).unwrap();
+        assert_eq!(has_aud["has_audio"], true);
+        let no_aud = handle_command("folder_has_audio", &json!({ "path": base.join("src") }), &state).unwrap();
+        assert_eq!(no_aud["has_audio"], false);
+
+        // restore of non-existent trash item now returns an error (never silently "Restored 0 item(s)")
+        let bad_restore = handle_command(
+            "restore",
+            &json!({ "paths": [base.join("does-not-exist")] }),
+            &state,
+        );
+        assert!(bad_restore.is_err());
+
+        // Pipelined async_meta init returns initial_list immediately without blocking on drives/trash
+        let init_res = handle_command(
+            "init",
+            &json!({
+                "async_meta": true,
+                "include_initial_list": true,
+                "path": base.join("album"),
+            }),
+            &state,
+        )
+        .unwrap();
+        assert!(init_res["home"].is_string());
+        assert_eq!(init_res["drives"].as_array().unwrap().len(), 0);
+        assert!(init_res["trash_count"].is_null());
+        assert!(state.lock().unwrap().async_events_armed.load(Ordering::Acquire));
+        let init_list = &init_res["initial_list"];
+        assert_eq!(init_list["path"], base.join("album").to_string_lossy().as_ref());
+        assert_eq!(init_list["entries"].as_array().unwrap().len(), 1);
+        assert!(init_list["trash_count"].is_null());
+
+        // `get_state` reports active/secondary pane paths tracked across list & watch calls
+        let _ = handle_command(
+            "watch",
+            &json!({ "pane": "secondary", "path": base.join("src") }),
+            &state,
+        )
+        .unwrap();
+        let st_res = handle_command("get_state", &json!({}), &state).unwrap();
+        assert_eq!(st_res["activePath"], base.join("album").to_string_lossy().as_ref());
+        assert_eq!(st_res["splitActive"], true);
+        assert_eq!(st_res["secondaryPath"], base.join("src").to_string_lossy().as_ref());
+        assert_eq!(st_res["via"], "socket");
 
         let _ = fs::remove_dir_all(&base);
     }

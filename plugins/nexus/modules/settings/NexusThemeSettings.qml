@@ -37,6 +37,29 @@ ColumnLayout {
         return false;
     }
     readonly property var _nexus: root.nexusOverride ?? AlisIntergration.session?.nexus ?? null
+    readonly property bool _hasLiveNexus: root._nexus !== null
+    readonly property string _shellRoot: Quickshell.shellPath("").replace(/\/+$/, "")
+    readonly property bool _canInvokeShellIpc: Boolean(Config?.isSettingsProcess)
+        && root.nexusOverride === null
+        && Boolean(AlisIntergration?.nexusEnabled)
+        && root._shellRoot.length > 0
+
+    function _triggerNexusAction(action: string): void {
+        if (root._canInvokeShellIpc) {
+            Quickshell.execDetached(["/usr/bin/qs", "-p", root._shellRoot, "ipc", "call", "nexus", action]);
+            return;
+        }
+        if (!root._nexus)
+            return;
+        if (action === "openOverlay")
+            root._nexus.openOverlay();
+        else if (action === "openWindow")
+            root._nexus.openWindow();
+        else if (action === "daily") {
+            root._nexus.open();
+            root._nexus.openDailyNote();
+        }
+    }
     readonly property real standardSubTabTargetHeight: {
         const stdH = Number(SettingsMaterialPreset.standardBentoHeight ?? 0);
         return stdH > 400 ? stdH : 815;
@@ -168,31 +191,23 @@ ColumnLayout {
 
                     DialogButton {
                         objectName: "openNexusOverlayButton"
+                        enabled: root._hasLiveNexus || root._canInvokeShellIpc
                         buttonText: Translation.tr("Open Nexus (Overlay)")
-                        onClicked: {
-                            if (AlisIntergration.session?.nexus)
-                                AlisIntergration.session.nexus.openOverlay();
-                        }
+                        onClicked: root._triggerNexusAction("openOverlay")
                     }
 
                     DialogButton {
                         objectName: "openNexusWindowButton"
+                        enabled: root._hasLiveNexus || root._canInvokeShellIpc
                         buttonText: Translation.tr("Open Nexus (Window)")
-                        onClicked: {
-                            if (AlisIntergration.session?.nexus)
-                                AlisIntergration.session.nexus.openWindow();
-                        }
+                        onClicked: root._triggerNexusAction("openWindow")
                     }
 
                     DialogButton {
                         objectName: "openNexusDailyButton"
+                        enabled: root._hasLiveNexus || root._canInvokeShellIpc
                         buttonText: Translation.tr("Open Daily Journal")
-                        onClicked: {
-                            if (AlisIntergration.session?.nexus) {
-                                AlisIntergration.session.nexus.open();
-                                AlisIntergration.session.nexus.openDailyNote();
-                            }
-                        }
+                        onClicked: root._triggerNexusAction("daily")
                     }
                 }
 
@@ -203,26 +218,39 @@ ColumnLayout {
                     SettingsSwitch {
                         objectName: "nexusOverlayModeSwitch"
                         Layout.fillWidth: false
+                        enabled: root._hasLiveNexus
                         text: Translation.tr("Overlay mode by default")
                         autoToggle: false
-                        checked: AlisIntergration.session?.nexus?.overlayMode ?? true
-                        onToggledByUser: checked => {
-                            if (AlisIntergration.session?.nexus)
-                                AlisIntergration.session.nexus.setOverlayMode(checked);
+                        checked: root._nexus?._defaultOverlayMode ?? root._nexus?.overlayMode ?? true
+                        onToggledByUser: nextChecked => {
+                            if (root._nexus)
+                                root._nexus.setOverlayMode(nextChecked);
                         }
                     }
 
                     SettingsSwitch {
                         objectName: "nexusVimModeSwitch"
                         Layout.fillWidth: false
+                        enabled: root._hasLiveNexus
                         text: Translation.tr("Vim keybindings")
                         autoToggle: false
-                        checked: AlisIntergration.session?.nexus?.vimEnabled ?? true
-                        onToggledByUser: checked => {
-                            if (AlisIntergration.session?.nexus)
-                                AlisIntergration.session.nexus.setVimEnabled(checked);
+                        checked: root._nexus?.vimEnabled ?? true
+                        onToggledByUser: nextChecked => {
+                            if (root._nexus)
+                                root._nexus.setVimEnabled(nextChecked);
                         }
                     }
+                }
+
+                StyledText {
+                    visible: !root._hasLiveNexus
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Appearance.font.pixelSize.smaller
+                    color: Appearance.colors.colSubtext
+                    text: root._canInvokeShellIpc
+                        ? Translation.tr("Nexus service is starting; mode switches will activate once ready.")
+                        : Translation.tr("Nexus session is inactive in standalone view; launch and live mode toggles require an active Alis shell session.")
                 }
             }
 

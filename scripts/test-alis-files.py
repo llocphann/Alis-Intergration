@@ -120,6 +120,29 @@ def test_installer_assets_and_uninstall() -> None:
         assert f'Exec="{fake_bin}" %U' in desktop, desktop
         assert f'Exec="{fake_bin}" --dbus-service' in dbus, dbus
 
+    # Verify third-party org.freedesktop.FileManager1.service without X-Alis-Managed=true is preserved on install & uninstall
+    with tempfile.TemporaryDirectory(prefix="alis-files-thirdparty-") as tmp:
+        base = Path(tmp)
+        bin_dir = base / "bin"
+        data_home = base / "share"
+        cache_home = base / "cache"
+        bin_dir.mkdir(parents=True)
+        fake_bin = bin_dir / "alis-files"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o755)
+        dbus_file = data_home / "dbus-1/services/org.freedesktop.FileManager1.service"
+        dbus_file.parent.mkdir(parents=True, exist_ok=True)
+        third_party_content = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/dolphin --daemon\n"
+        dbus_file.write_text(third_party_content, encoding="utf-8")
+        rep = installer.build_and_install(
+            bin_dir, data_home, cache_home, assets_only=True, set_mime=False
+        )
+        assert rep["dbusSkippedThirdParty"] is True
+        assert dbus_file.read_text(encoding="utf-8") == third_party_content
+        rem = installer.uninstall(bin_dir, data_home)
+        assert str(dbus_file) in rem["preserved"]
+        assert dbus_file.read_text(encoding="utf-8") == third_party_content
+
 
 def test_host_builtins_and_default_apps() -> None:
     if not HOST.is_dir():
@@ -229,14 +252,60 @@ def test_host_builtins_and_default_apps() -> None:
     assert "function openPath(absPath: string)" in interg_qml
 
     comp_qml = (HOST / "services/AlisCompanion.qml").read_text(encoding="utf-8")
-    assert "function sendFiles(pathsJson: string)" in comp_qml
+    assert "function sendFiles(pathsJson" in comp_qml
+    assert "function attachFiles(pathsJson" in comp_qml
 
     term_sh = (HOST / "scripts/launch-terminal.sh").read_text(encoding="utf-8")
     assert '--cwd' in term_sh
 
     if COMPANION.is_dir():
         comp_session = (COMPANION / "AlisSession.qml").read_text(encoding="utf-8")
-        assert "function sendFiles(pathsJson)" in comp_session
+        assert "function sendFiles(pathsJson" in comp_session
+        assert "function attachFiles(pathsJson" in comp_session
+        talk_cloud = (COMPANION / "modules/abyss/companion/AquaTalkCloud.qml").read_text(encoding="utf-8")
+        for marker in ("aquaChatBodyDropArea", "aquaChatDropArea", "aquaUnifiedChatTabDropArea", "aquaUnifiedPocketTabDropArea"):
+            assert marker in talk_cloud, f"missing Companion chat/tab drop target: {marker}"
+        pocket_pane = (COMPANION / "modules/abyss/companion/AquaPocketPane.qml").read_text(encoding="utf-8")
+        for marker in ("aquaPocketPaneDropArea", "aquaPocketDropOverlay", "dragFileUrls"):
+            assert marker in pocket_pane, f"missing Companion Pocket pane drop marker: {marker}"
+
+    ws_qml = (PLUGIN_DIR / "modules/files/AlisFilesOverlayWorkspace.qml").read_text(encoding="utf-8")
+    svc_qml = (PLUGIN_DIR / "services/AlisFilesService.qml").read_text(encoding="utf-8")
+    for marker in (
+        "alisFilesDragProxy",
+        "alisFilesDragGhost",
+        "alisFilesCompanionDropDock",
+        "alisFilesDropToChatZone",
+        "alisFilesDropToPocketZone",
+        "alisFilesCompanionTabDropArea",
+        "Drag.Internal",
+        "dragStarted(",
+        "alisFilesConflictModal",
+        "alisFilesCommandPalette",
+        "alisFilesBulkRenameModal",
+        "alisFilesDiskUsageModal",
+        "alisFilesDuplicateFinderModal",
+        "alisFilesOpenWithModal",
+        "autoTransform: true",
+    ):
+        assert marker in ws_qml, f"missing Alis-Files workspace marker: {marker}"
+    assert "ToolTip." not in ws_qml, "raw ToolTip. forbidden in AlisFilesOverlayWorkspace.qml"
+    for fn_name in (
+        "attachFilesToCompanionChat",
+        "sendFilesToCompanionPocket",
+        "transferPaths",
+        "resolveConflictStep",
+        "pasteClipboardAsFile",
+        "pinToDesktop",
+        "recolorToAlisTheme",
+        "ocrImage",
+        "quickAnnotateImage",
+        "createSymlink",
+        "followSymlink",
+        "findDuplicates",
+        "analyzeDiskUsage",
+    ):
+        assert f"function {fn_name}(" in svc_qml, f"missing AlisFilesService helper: {fn_name}"
 
     # Verify Nautilus removed from Arch/Debian/Fedora/meta dependency lists.
     for rel in (
@@ -281,10 +350,86 @@ def test_cli_and_overlay_daemon_if_built() -> None:
         assert by_id[1]["ok"] is True and "home" in by_id[1]["data"]
         assert by_id[2]["ok"] is True and by_id[2]["data"]["path"] == tmp
         assert by_id[3]["ok"] is True and isinstance(by_id[3]["data"]["drives"], list)
-        mps = [d["mount_point"] for d in by_id[3]["data"]["drives"] if d.get("mount_point")]
-        devs = [os.path.realpath(d["block_device"]) for d in by_id[3]["data"]["drives"] if d.get("block_device")]
+        drives = by_id[3]["data"]["drives"]
+        mps = [d["mount_point"] for d in drives if d.get("mount_point")]
+        devs = [os.path.realpath(d["block_device"]) for d in drives if d.get("block_device")]
         assert len(mps) == len(set(mps)), f"duplicate drive mount_points: {mps}"
         assert len(devs) == len(set(devs)), f"duplicate drive block_devices: {devs}"
+        for d in drives:
+            mp = d.get("mount_point")
+            assert mp not in ("/boot", "/boot/efi", "/home", "/var", "/usr"), f"protected system mount leaked: {d}"
+            assert isinstance(d.get("can_check"), bool) and isinstance(d.get("can_repair"), bool), d
+            assert isinstance(d.get("can_power_off"), bool), d
+            if str(d.get("fs_type") or "").lower() == "btrfs":
+                assert d["can_repair"] is False, f"btrfs repair must be blocked: {d}"
+
+    # Verify non-block GVfs unmount with empty block_device does not fail as missing block device,
+    # and repair_drive refuses omitted identity before touching mounts/polkit.
+    proc = subprocess.Popen(
+        [str(bin_path), "--overlay-daemon"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "id": 10,
+                    "cmd": "unmount",
+                    "params": {
+                        "mount_point": "/run/user/1000/gvfs/sftp:host=nonexistent-test",
+                        "block_device": "",
+                        "is_removable": False,
+                    },
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        r10 = json.loads(proc.stdout.readline())
+        assert r10["id"] == 10 and r10["ok"] is False, r10
+        assert "is no longer connected" not in r10.get("error", ""), (
+            f"empty block_device wrongly entered UDisks2 block path: {r10}"
+        )
+
+        # Find root block device from /proc/self/mountinfo to test non-destructive refusal.
+        root_dev = None
+        for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+            if " - " not in line:
+                continue
+            left, right = line.split(" - ", 1)
+            lp, rp = left.split(), right.split()
+            if len(lp) >= 5 and len(rp) >= 2 and lp[4] == "/" and rp[1].startswith("/dev/"):
+                root_dev = rp[1]
+                break
+        if root_dev:
+            proc.stdin.write(
+                json.dumps(
+                    {
+                        "id": 11,
+                        "cmd": "repair_drive",
+                        "params": {
+                            "block_device": root_dev,
+                            "name": "Root",
+                            "expected_uuid": "",
+                            "expected_fs_type": "",
+                        },
+                    }
+                )
+                + "\n"
+            )
+            proc.stdin.flush()
+            r11 = json.loads(proc.stdout.readline())
+            assert r11["id"] == 11 and r11["ok"] is False, r11
+            assert "identity" in r11.get("error", "").lower(), (
+                f"repair_drive must reject missing identity before preflight: {r11}"
+            )
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=5)
 
 
 def main() -> None:

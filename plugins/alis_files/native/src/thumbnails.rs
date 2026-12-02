@@ -3,16 +3,25 @@ use gtk4::gdk;
 use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::prelude::Cast;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::hash::Hash;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const TEXTURE_LRU_CAPACITY: usize = 512;
+const DISK_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const DISK_CACHE_MAX_FILES: usize = 4000;
+const MAX_IMAGE_DECODE_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_IMAGE_DIM_SIDE: u32 = 25_000;
+const MAX_IMAGE_PIXELS: u64 = 150_000_000;
+const PDF_CMD_TIMEOUT: Duration = Duration::from_secs(12);
+const VIDEO_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 
 const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -123,6 +132,9 @@ fn cache_key_path(path: &Path, size: i32) -> PathBuf {
 /// Generate (or load from disk cache) a scaled thumbnail file path for an image, PDF, or video.
 /// Safe to invoke from a background worker thread; returns the PNG path to load as a `gdk::Texture` on the UI thread.
 pub fn ensure_thumbnail_file(path: &Path, kind: FileKind, max_dim: i32) -> Option<PathBuf> {
+    if crate::model::is_remote_or_fuse_path(path) {
+        return None;
+    }
     match kind {
         FileKind::Image => ensure_image_thumb(path, max_dim),
         FileKind::Pdf => ensure_pdf_thumb(path, max_dim),
@@ -132,6 +144,189 @@ pub fn ensure_thumbnail_file(path: &Path, kind: FileKind, max_dim: i32) -> Optio
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static PRUNE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn touch_cache_mtime(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Evicts least-recently-used PNG files in `dir` until total size <= `max_bytes` and file count <= `max_files`.
+pub fn prune_disk_cache_in(dir: &Path, max_bytes: u64, max_files: usize) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let name = ent.file_name();
+        let name_str = name.to_string_lossy();
+        // Skip active temp files created by other workers
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let sz = meta.len();
+        let ts = meta
+            .modified()
+            .or_else(|_| meta.accessed())
+            .unwrap_or(UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(sz);
+        entries.push((p, sz, ts));
+    }
+    if total_bytes <= max_bytes && entries.len() <= max_files {
+        return 0;
+    }
+    // Oldest first
+    entries.sort_by_key(|(_, _, ts)| *ts);
+    let mut remaining_files = entries.len();
+    let mut removed = 0usize;
+    for (p, sz, _) in entries {
+        if total_bytes <= max_bytes && remaining_files <= max_files {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total_bytes = total_bytes.saturating_sub(sz);
+            remaining_files = remaining_files.saturating_sub(1);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn maybe_schedule_cache_prune(cache_dir: &Path) {
+    let count = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    if count != 0 && !count.is_multiple_of(64) {
+        return;
+    }
+    if PRUNE_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let dir = cache_dir.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("alis-thumb-prune".into())
+        .spawn(move || {
+            let _ = prune_disk_cache_in(&dir, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_FILES);
+            PRUNE_RUNNING.store(false, Ordering::Release);
+        });
+}
+
+fn safe_cli_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if path.as_os_str().as_bytes().starts_with(b"-") {
+        Path::new(".").join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn ffmpeg_file_arg(path: &Path) -> OsString {
+    let safe = safe_cli_path(path);
+    let mut out = OsString::from("file:");
+    out.push(safe.as_os_str());
+    out
+}
+
+fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let mut stderr_pipe = child.stderr.take()?;
+
+    let (tx_out, rx_out) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        let _ = tx_out.send(buf);
+    });
+    let (tx_err, rx_err) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        let _ = tx_err.send(buf);
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+
+    let stdout = rx_out
+        .recv_timeout(Duration::from_millis(300))
+        .unwrap_or_default();
+    let stderr = rx_err
+        .recv_timeout(Duration::from_millis(300))
+        .unwrap_or_default();
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Decompression-bomb guard: reject huge files or extreme pixel dimensions before decoding.
+pub fn is_safe_image_to_decode(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_DECODE_BYTES {
+        return false;
+    }
+    if let Some((w, h)) = crate::properties::probe_image_dimensions_wh(path) {
+        if w == 0
+            || h == 0
+            || w > MAX_IMAGE_DIM_SIDE
+            || h > MAX_IMAGE_DIM_SIDE
+            || (u64::from(w) * u64::from(h)) > MAX_IMAGE_PIXELS
+        {
+            return false;
+        }
+        return true;
+    }
+    if let Some((_, w, h)) = Pixbuf::file_info(path)
+        && w > 0
+        && h > 0
+    {
+        let (wu, hu) = (w as u32, h as u32);
+        if wu > MAX_IMAGE_DIM_SIDE
+            || hu > MAX_IMAGE_DIM_SIDE
+            || (u64::from(wu) * u64::from(hu)) > MAX_IMAGE_PIXELS
+        {
+            return false;
+        }
+    }
+    true
+}
 
 fn unique_tmp_path(cached: &Path, ext: &str) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -157,7 +352,7 @@ fn commit_tmp_file(tmp: &Path, dest: &Path) -> Option<PathBuf> {
         let _ = fs::remove_file(tmp);
         return None;
     }
-    if fs::rename(tmp, dest).is_ok() {
+    let committed = if fs::rename(tmp, dest).is_ok() {
         Some(dest.to_path_buf())
     } else {
         let _ = fs::remove_file(tmp);
@@ -166,13 +361,23 @@ fn commit_tmp_file(tmp: &Path, dest: &Path) -> Option<PathBuf> {
         } else {
             None
         }
+    };
+    if let Some(ref done) = committed
+        && let Some(parent) = done.parent()
+    {
+        maybe_schedule_cache_prune(parent);
     }
+    committed
 }
 
 fn ensure_image_thumb(path: &Path, max_dim: i32) -> Option<PathBuf> {
     let cached = cache_key_path(path, max_dim);
     if is_non_empty_file(&cached) {
+        touch_cache_mtime(&cached);
         return Some(cached);
+    }
+    if !is_safe_image_to_decode(path) {
+        return None;
     }
     let raw_pixbuf = Pixbuf::from_file_at_scale(path, max_dim, max_dim, true).ok()?;
     let pixbuf = raw_pixbuf.apply_embedded_orientation().unwrap_or(raw_pixbuf);
@@ -195,6 +400,9 @@ pub struct ScaledImageBuffer {
 }
 
 pub fn decode_scaled_image_buffer(path: &Path, max_dim: i32) -> Option<ScaledImageBuffer> {
+    if !is_safe_image_to_decode(path) {
+        return None;
+    }
     let raw_pixbuf = Pixbuf::from_file_at_scale(path, max_dim, max_dim, true).ok()?;
     let pixbuf = raw_pixbuf.apply_embedded_orientation().unwrap_or(raw_pixbuf);
     let width = pixbuf.width();
@@ -222,22 +430,59 @@ pub fn texture_from_scaled_buffer(buf: ScaledImageBuffer) -> gdk::Texture {
     gdk::MemoryTexture::new(buf.width, buf.height, format, &gbytes, buf.rowstride).upcast()
 }
 
+fn low_priority_command(program: &str) -> Command {
+    static IONICE_BIN: OnceLock<Option<&'static str>> = OnceLock::new();
+    static NICE_BIN: OnceLock<Option<&'static str>> = OnceLock::new();
+    let ionice = *IONICE_BIN.get_or_init(|| {
+        if Path::new("/usr/bin/ionice").is_file() {
+            Some("/usr/bin/ionice")
+        } else {
+            None
+        }
+    });
+    let nice = *NICE_BIN.get_or_init(|| {
+        if Path::new("/usr/bin/nice").is_file() {
+            Some("/usr/bin/nice")
+        } else {
+            None
+        }
+    });
+    if let Some(io_bin) = ionice {
+        let mut cmd = Command::new(io_bin);
+        // -t/--ignore ensures ffmpeg/pdftoppm still runs if ioprio_set is restricted.
+        cmd.args(["-t", "-c", "3"]);
+        if let Some(n_bin) = nice {
+            cmd.args([n_bin, "-n", "19", program]);
+        } else {
+            cmd.arg(program);
+        }
+        return cmd;
+    }
+    if let Some(n_bin) = nice {
+        let mut cmd = Command::new(n_bin);
+        cmd.args(["-n", "19", program]);
+        return cmd;
+    }
+    Command::new(program)
+}
+
 fn ensure_pdf_thumb_in(cache_dir: &Path, path: &Path, max_dim: i32) -> Option<PathBuf> {
     let cached = cache_key_path_in(cache_dir, path, max_dim);
     if is_non_empty_file(&cached) {
+        touch_cache_mtime(&cached);
         return Some(cached);
     }
     let tmp_png = unique_tmp_path(&cached, "png");
     let tmp_prefix = tmp_png.with_extension("");
-    let out = Command::new("pdftoppm")
-        .stdin(Stdio::null())
-        .args(["-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to"])
+    let safe_in = safe_cli_path(path);
+    let mut cmd = low_priority_command("pdftoppm");
+    cmd.args(["-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to"])
         .arg(max_dim.to_string())
-        .arg(path)
-        .arg(&tmp_prefix)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => commit_tmp_file(&tmp_png, &cached),
+        .arg("--")
+        .arg(&safe_in)
+        .arg(&tmp_prefix);
+    match run_command_with_timeout(&mut cmd, PDF_CMD_TIMEOUT) {
+        Some(o) if o.status.success() => commit_tmp_file(&tmp_png, &cached),
         _ => {
             let _ = fs::remove_file(&tmp_png);
             None
@@ -252,18 +497,27 @@ fn ensure_pdf_thumb(path: &Path, max_dim: i32) -> Option<PathBuf> {
 fn ensure_video_thumb(path: &Path, max_dim: i32) -> Option<PathBuf> {
     let cached = cache_key_path(path, max_dim);
     if is_non_empty_file(&cached) {
+        touch_cache_mtime(&cached);
         return Some(cached);
     }
     let tmp = unique_tmp_path(&cached, "png");
     let vf = format!("scale={max_dim}:{max_dim}:force_original_aspect_ratio=decrease");
-    let out = Command::new("ffmpeg")
-        .stdin(Stdio::null())
-        .args(["-y", "-loglevel", "error", "-ss", "00:00:01.000", "-i"])
-        .arg(path)
-        .args(["-vframes", "1", "-vf", &vf])
-        .arg(&tmp)
-        .output();
-    if let Ok(o) = out
+    let ff_in = ffmpeg_file_arg(path);
+    let mut cmd = low_priority_command("ffmpeg");
+    cmd.args([
+        "-y",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-ss",
+        "00:00:01.000",
+        "-i",
+    ])
+    .arg(&ff_in)
+    .args(["-threads", "1", "-vframes", "1", "-vf", &vf])
+    .arg(&tmp);
+    if let Some(o) = run_command_with_timeout(&mut cmd, VIDEO_CMD_TIMEOUT)
         && o.status.success()
         && let Some(done) = commit_tmp_file(&tmp, &cached)
     {
@@ -273,15 +527,13 @@ fn ensure_video_thumb(path: &Path, max_dim: i32) -> Option<PathBuf> {
 
     // Retry at frame 0 for very short clips
     let tmp0 = unique_tmp_path(&cached, "png");
-    let out0 = Command::new("ffmpeg")
-        .stdin(Stdio::null())
-        .args(["-y", "-loglevel", "error", "-i"])
-        .arg(path)
-        .args(["-vframes", "1", "-vf", &vf])
-        .arg(&tmp0)
-        .output();
-    match out0 {
-        Ok(o) if o.status.success() => commit_tmp_file(&tmp0, &cached),
+    let mut cmd0 = low_priority_command("ffmpeg");
+    cmd0.args(["-y", "-loglevel", "error", "-threads", "1", "-i"])
+        .arg(&ff_in)
+        .args(["-threads", "1", "-vframes", "1", "-vf", &vf])
+        .arg(&tmp0);
+    match run_command_with_timeout(&mut cmd0, VIDEO_CMD_TIMEOUT) {
+        Some(o) if o.status.success() => commit_tmp_file(&tmp0, &cached),
         _ => {
             let _ = fs::remove_file(&tmp0);
             None
@@ -301,27 +553,28 @@ fn render_pdf_page_in(cache_dir: &Path, path: &Path, page: u32, max_dim: i32) ->
     let hash = stable_thumb_hash(path.as_os_str().as_bytes(), max_dim, Some(page), len, mtime);
     let expected = cache_dir.join(format!("pdf-{hash:016x}-p{page}.png"));
     if is_non_empty_file(&expected) {
+        touch_cache_mtime(&expected);
         return Some(expected);
     }
     let tmp_png = unique_tmp_path(&expected, "png");
     let tmp_prefix = tmp_png.with_extension("");
-    let out = Command::new("pdftoppm")
-        .stdin(Stdio::null())
-        .args([
-            "-png",
-            "-f",
-            &page.to_string(),
-            "-l",
-            &page.to_string(),
-            "-singlefile",
-            "-scale-to",
-            &max_dim.to_string(),
-        ])
-        .arg(path)
-        .arg(&tmp_prefix)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => commit_tmp_file(&tmp_png, &expected),
+    let safe_in = safe_cli_path(path);
+    let mut cmd = low_priority_command("pdftoppm");
+    cmd.args([
+        "-png",
+        "-f",
+        &page.to_string(),
+        "-l",
+        &page.to_string(),
+        "-singlefile",
+        "-scale-to",
+        &max_dim.to_string(),
+        "--",
+    ])
+    .arg(&safe_in)
+    .arg(&tmp_prefix);
+    match run_command_with_timeout(&mut cmd, PDF_CMD_TIMEOUT) {
+        Some(o) if o.status.success() => commit_tmp_file(&tmp_png, &expected),
         _ => {
             let _ = fs::remove_file(&tmp_png);
             None
@@ -334,11 +587,10 @@ pub fn render_pdf_page(path: &Path, page: u32, max_dim: i32) -> Option<PathBuf> 
 }
 
 pub fn pdf_page_count(path: &Path) -> Option<u32> {
-    let out = Command::new("pdfinfo")
-        .stdin(Stdio::null())
-        .arg(path)
-        .output()
-        .ok()?;
+    let safe_in = safe_cli_path(path);
+    let mut cmd = Command::new("pdfinfo");
+    cmd.arg("--").arg(&safe_in);
+    let out = run_command_with_timeout(&mut cmd, PDF_CMD_TIMEOUT)?;
     if !out.status.success() {
         return None;
     }
@@ -725,6 +977,31 @@ mod tests {
             remaining.is_empty(),
             "cache dir should have no partial/temp files after failed PDF render, found: {remaining:?}"
         );
+
+        // Disk cache LRU eviction enforces byte & file caps while skipping dot temp files
+        let f1 = cache.join("a_old.png");
+        let f2 = cache.join("b_mid.png");
+        let f3 = cache.join("c_new.png");
+        fs::write(&f1, vec![1u8; 600]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        fs::write(&f2, vec![2u8; 600]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        fs::write(&f3, vec![3u8; 600]).unwrap();
+        let evicted = prune_disk_cache_in(&cache, 1000, 10);
+        assert_eq!(evicted, 2);
+        assert!(!f1.exists() && !f2.exists() && f3.exists());
+
+        // Decompression-bomb guard rejects 40000x40000 PNG header before invoking Pixbuf
+        let mut bomb_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bomb_png.extend_from_slice(&13u32.to_be_bytes());
+        bomb_png.extend_from_slice(b"IHDR");
+        bomb_png.extend_from_slice(&40_000u32.to_be_bytes());
+        bomb_png.extend_from_slice(&40_000u32.to_be_bytes());
+        bomb_png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let bomb_path = base.join("bomb.png");
+        fs::write(&bomb_path, &bomb_png).unwrap();
+        assert!(!is_safe_image_to_decode(&bomb_path));
+
         let _ = fs::remove_dir_all(&base);
     }
 

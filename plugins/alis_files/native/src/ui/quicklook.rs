@@ -1,4 +1,4 @@
-use crate::model::{FileEntry, FileKind, format_size, format_time};
+use crate::model::{FileEntry, FileKind, format_size, format_time, is_trash_dir};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -69,7 +69,12 @@ pub fn open_quicklook_items(
         let w = win.clone();
         open_btn.connect_clicked(move |_| {
             let entry = &items_c[idx_c.get()];
-            let _ = crate::alis_actions::open_with_default_app(&entry.path);
+            let in_trash = entry.path.parent().is_some_and(is_trash_dir);
+            if entry.is_executable() && !in_trash {
+                let _ = crate::alis_actions::execute_file(&entry.path);
+            } else {
+                let _ = crate::alis_actions::open_with_default_app(&entry.path);
+            }
             w.close();
         });
     }
@@ -134,6 +139,7 @@ pub fn open_quicklook_items(
         let next_c = next_item_btn.clone();
         let vid_slot = active_video.clone();
         let w_c = win.clone();
+        let open_c = open_btn.clone();
         let cb_opt = on_index_changed.clone();
         Rc::new(move || {
             if let Some(prev_vid) = vid_slot.borrow_mut().take() {
@@ -144,6 +150,13 @@ pub fn open_quicklook_items(
             }
             let cur_i = idx_c.get().min(items_c.len() - 1);
             let entry = &items_c[cur_i];
+            let exec_ready = entry.is_executable() && !entry.path.parent().is_some_and(is_trash_dir);
+            open_c.set_icon_name(if exec_ready {
+                "media-playback-start-symbolic"
+            } else {
+                "document-open-symbolic"
+            });
+            open_c.set_tooltip_text(Some(if exec_ready { "Execute" } else { "Open" }));
             if let Some(ref cb) = cb_opt {
                 cb(entry);
             }

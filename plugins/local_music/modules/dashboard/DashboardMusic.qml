@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Qt5Compat.GraphicalEffects
+import QtQuick.Window
 import qs
 import qs.services
 import qs.modules.common
@@ -11,11 +11,16 @@ import qs.modules.common.functions
 import qs.modules.mediaControls
 import qs.modules.abyss.looks
 import qs.modules.waffle.looks as Waffle
+import "components" as MusicComp
 import "DashboardMusicModel.js" as Library
 
-Item {
+FocusScope {
     id: root
     objectName: "dashboardMusic"
+
+    function focusPrimarySurface(): void {
+        root.forceActiveFocus();
+    }
 
     // Local MPD backend (real LocalMusic service or test mock implementing the same shape)
     required property var backend
@@ -106,6 +111,59 @@ Item {
     }
     property bool ambientOpen: false
     readonly property bool narrowLayout: width > 0 && width < 780
+    property real _preMuteVolume: 0.7
+
+    function cycleSleepTimer(): void {
+        if (!root.backend || typeof root.backend.startSleepTimer !== "function")
+            return;
+        const rem = Number(root.backend.sleepTimerRemainingSec ?? 0);
+        if (rem <= 0)
+            root.backend.startSleepTimer(15);
+        else if (rem <= 15 * 60 + 5)
+            root.backend.startSleepTimer(30);
+        else if (rem <= 30 * 60 + 5)
+            root.backend.startSleepTimer(45);
+        else if (rem <= 45 * 60 + 5)
+            root.backend.startSleepTimer(60);
+        else if (typeof root.backend.cancelSleepTimer === "function")
+            root.backend.cancelSleepTimer();
+    }
+
+    Keys.onPressed: event => {
+        if (!root.presentationActive || !root.visible || root.playlistDialogVisible)
+            return;
+        const fi = root.Window.activeFocusItem;
+        if (searchField.activeFocus || fi instanceof TextInput || fi instanceof TextEdit)
+            return;
+        if (event.modifiers !== Qt.NoModifier)
+            return;
+        if (event.key === Qt.Key_Space) {
+            root._safeTogglePlaying();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Slash) {
+            searchField.forceActiveFocus();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_N) {
+            root._safeNext();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_P) {
+            root._safePrevious();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_M) {
+            const curVol = Number(root.backend?.volume ?? 1);
+            if (curVol > 0.01) {
+                root._preMuteVolume = curVol;
+                root._safeSetVolume(0);
+            } else {
+                root._safeSetVolume(root._preMuteVolume > 0.05 ? root._preMuteVolume : 0.7);
+            }
+            event.accepted = true;
+        } else if (event.key === Qt.Key_L) {
+            root.rightDrawerOpen = true;
+            root.rightDrawerTab = root.lyricsEqTabActive ? "queue" : "lyrics";
+            event.accepted = true;
+        }
+    }
 
     property var _navHistory: []
     property int _navIndex: -1
@@ -123,9 +181,28 @@ Item {
     property real contextMenuY: 0
 
     readonly property var libraryTracks: root.backend?.libraryTracks ?? []
+    property var _cachedLibraryTracksRef: null
+    property int _cachedLibraryTracksLen: -1
+    property var _cachedLibraryIndex: Library.createIndex([])
+    readonly property var _emptyLibraryIndex: Library.createIndex([])
     readonly property var libraryIndex: (root.presentationActive || root.query.length > 0)
-        ? Library.createIndex(root.libraryTracks)
-        : Library.createIndex([])
+        ? root._cachedLibraryIndex
+        : root._emptyLibraryIndex
+
+    function _syncLibraryIndex(): void {
+        if (!(root.presentationActive || root.query.length > 0))
+            return;
+        const tracks = root.libraryTracks ?? [];
+        const len = Array.isArray(tracks) ? tracks.length : 0;
+        if (root._cachedLibraryTracksRef === tracks && root._cachedLibraryTracksLen === len)
+            return;
+        root._cachedLibraryTracksRef = tracks;
+        root._cachedLibraryTracksLen = len;
+        root._cachedLibraryIndex = Library.createIndex(tracks);
+    }
+
+    onLibraryTracksChanged: root._syncLibraryIndex()
+    onPresentationActiveChanged: root._syncLibraryIndex()
     readonly property var genres: Library.genres(root.libraryTracks, root.libraryIndex)
     readonly property var folders: Library.roots(root.libraryTracks, root.libraryIndex)
     readonly property var albums: Library.albums(root.libraryTracks, root.libraryIndex)
@@ -757,13 +834,19 @@ Item {
     function openCreatePlaylist(tracks): void {
         const list = (tracks && tracks.length > 0) ? tracks : root.allResultTracks;
         root._playlistTargetTracks = list.slice();
-        playlistNameInput.text = "";
         root.playlistDialogVisible = true;
-        Qt.callLater(() => playlistNameInput.forceActiveFocus());
+        const input = playlistDialogLoader.item?.playlistNameInput ?? null;
+        if (input) {
+            input.text = "";
+            Qt.callLater(() => {
+                if (playlistDialogLoader.item?.playlistNameInput)
+                    playlistDialogLoader.item.playlistNameInput.forceActiveFocus();
+            });
+        }
     }
 
     function commitPlaylist(): void {
-        const name = playlistNameInput.text.trim();
+        const name = String(playlistDialogLoader.item?.playlistNameInput?.text ?? "").trim();
         if (name.length === 0) return;
         if (root._hasFn("createPlaylist"))
             root.backend.createPlaylist(name, root._playlistTargetTracks);
@@ -845,6 +928,7 @@ Item {
     }
 
     onQueryChanged: {
+        root._syncLibraryIndex();
         if (root._restoringState) return;
         if (root.query.trim().length > 0 && root.sourceMode !== "queue") {
             root.sourceMode = "search";
@@ -883,146 +967,15 @@ Item {
                 root._restoringState = false;
             }
         }
+        root._syncLibraryIndex();
         root._pushHistory();
     }
 
-    // Shared ScrollBar honoring Config.options.dashboard.music.showScrollbars
-    component SonoraScrollBar: ScrollBar {
-        id: sb
-        policy: root.showMusicScrollbars ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-        visible: root.showMusicScrollbars && sb.size > 0 && sb.size < 0.999
-        implicitWidth: orientation === Qt.Vertical ? 7 : 0
-        implicitHeight: orientation === Qt.Horizontal ? 7 : 0
-        background: Item { visible: false }
-        contentItem: Rectangle {
-            implicitWidth: 5
-            implicitHeight: 5
-            radius: 2.5
-            color: root.accent
-            opacity: root.showMusicScrollbars && sb.size > 0 && sb.size < 0.999
-                ? (sb.pressed ? 0.95 : sb.hovered ? 0.85 : 0.65)
-                : 0
-        }
-    }
-
-    component CoverArtBox: Rectangle {
-        id: artBox
-        property string artSource: ""
-        property string fallbackIcon: "music_note"
-        property real iconScale: 0.44
-        property bool circular: false
-        radius: circular ? width / 2 : 6
-        color: root.colSurface
-        border.width: 1
-        border.color: ColorUtils.applyAlpha(root.colBorder, 0.5)
-        clip: true
-
-        Image {
-            id: coverImg
-            anchors.fill: parent
-            source: artBox.artSource
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            cache: false
-            smooth: true
-            sourceSize: Qt.size(Math.max(1, Math.round(artBox.width)), Math.max(1, Math.round(artBox.height)))
-            visible: artBox.artSource.length > 0 && status === Image.Ready
-            layer.enabled: artBox.circular
-            layer.effect: OpacityMask {
-                maskSource: Rectangle {
-                    width: coverImg.width
-                    height: coverImg.height
-                    radius: artBox.radius
-                }
-            }
-        }
-
-        MaterialSymbol {
-            anchors.centerIn: parent
-            visible: !coverImg.visible
-            text: artBox.fallbackIcon
-            iconSize: Math.max(14, Math.round(Math.min(artBox.width, artBox.height) * artBox.iconScale))
-            color: root.colSubtext
-        }
-    }
-
-    component SonoraPillButton: RippleButton {
-        id: pillBtn
-        property string iconName: ""
-        property string labelText: ""
-        property bool primaryFill: false
-        implicitHeight: 30
-        implicitWidth: pillRow.implicitWidth + (labelText.length > 0 ? 20 : 12)
-        buttonRadius: root.isWaffle ? Waffle.Looks.radius.medium : Appearance.rounding.full
-        colBackground: primaryFill ? root.accent : root.colSurface
-        colBackgroundHover: primaryFill ? ColorUtils.applyAlpha(root.accent, 0.85) : root.colSurfaceHover
-        contentItem: Item {
-            RowLayout {
-                id: pillRow
-                anchors.centerIn: parent
-                spacing: 5
-                MaterialSymbol {
-                    visible: pillBtn.iconName.length > 0
-                    Layout.alignment: Qt.AlignVCenter
-                    text: pillBtn.iconName
-                    iconSize: 16
-                    color: pillBtn.primaryFill ? root.colOnAccent : root.colText
-                }
-                StyledText {
-                    visible: pillBtn.labelText.length > 0
-                    Layout.alignment: Qt.AlignVCenter
-                    text: pillBtn.labelText
-                    font.family: root.uiFont
-                    font.pixelSize: Appearance.font.pixelSize.smaller
-                    font.weight: pillBtn.primaryFill ? Font.DemiBold : Font.Medium
-                    color: pillBtn.primaryFill ? root.colOnAccent : root.colText
-                }
-            }
-        }
-    }
-
-    component SidebarNavItem: RippleButton {
-        id: navItem
-        property string iconName: "home"
-        property string labelText: ""
-        property bool activeItem: false
-        property bool indented: false
-        property string trailingText: ""
-        Layout.fillWidth: true
-        implicitHeight: 28
-        buttonRadius: root.isWaffle ? Waffle.Looks.radius.small : Appearance.rounding.small
-        colBackground: activeItem ? ColorUtils.applyAlpha(root.accent, 0.16) : "transparent"
-        colBackgroundHover: activeItem ? ColorUtils.applyAlpha(root.accent, 0.22) : root.colSurfaceHover
-        contentItem: RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: navItem.indented ? 22 : 8
-            anchors.rightMargin: 8
-            spacing: 7
-            MaterialSymbol {
-                visible: navItem.iconName.length > 0
-                text: navItem.iconName
-                iconSize: 16
-                color: navItem.activeItem ? root.accent : root.colSubtext
-            }
-            StyledText {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: navItem.labelText
-                font.family: root.uiFont
-                font.pixelSize: Appearance.font.pixelSize.smaller
-                font.weight: navItem.activeItem ? Font.DemiBold : Font.Normal
-                color: navItem.activeItem ? root.colText : root.colSubtext
-                elide: Text.ElideRight
-            }
-            StyledText {
-                visible: navItem.trailingText.length > 0
-                text: navItem.trailingText
-                font.family: root.uiFont
-                font.pixelSize: Appearance.font.pixelSize.smallest
-                color: root.colSubtext
-            }
-        }
-    }
+    // Shared UI primitives (externalized under components/ so lazy views reuse the same types)
+    component SonoraScrollBar: MusicComp.MusicScrollBar { hostRoot: root }
+    component CoverArtBox: MusicComp.MusicCoverArtBox { hostRoot: root }
+    component SonoraPillButton: MusicComp.MusicPillButton { hostRoot: root }
+    component SidebarNavItem: MusicComp.MusicSidebarNavItem { hostRoot: root }
 
     // ══════════════════════════════════════════════════════════════════════════
     // MAIN SONORA SHELL: TOP HEADER + 3-COLUMN BODY + PERSISTENT PLAYER BAR
@@ -1159,11 +1112,19 @@ Item {
                             font.family: root.uiFont
                             font.pixelSize: Appearance.font.pixelSize.smaller
                             verticalAlignment: TextInput.AlignVCenter
-                            text: root.query
+                            Component.onCompleted: text = root.query
+                            Connections {
+                                target: root
+                                function onQueryChanged(): void {
+                                    if (searchField.text !== root.query)
+                                        searchField.text = root.query;
+                                }
+                            }
                             onTextEdited: {
                                 musicSearchDebounce.pendingQuery = text;
                                 if (text.trim().length === 0) {
                                     musicSearchDebounce.stop();
+                                    musicSearchDebounce.pendingQuery = "";
                                     root.query = "";
                                 } else {
                                     musicSearchDebounce.restart();
@@ -1183,15 +1144,19 @@ Item {
                         }
 
                         RippleButton {
-                            visible: root.query.length > 0
+                            visible: root.query.length > 0 || searchField.text.length > 0
                             implicitWidth: 20
                             implicitHeight: 20
                             buttonRadius: Appearance.rounding.full
                             colBackground: "transparent"
                             colBackgroundHover: root.colSurfaceHover
                             onClicked: {
+                                musicSearchDebounce.stop();
+                                musicSearchDebounce.pendingQuery = "";
                                 root.query = "";
-                                searchField.text = "";
+                                if (searchField.text.length > 0)
+                                    searchField.text = "";
+                                root.forceActiveFocus();
                             }
                             contentItem: MaterialSymbol {
                                 anchors.centerIn: parent
@@ -1238,6 +1203,41 @@ Item {
                         }
                     }
                     StyledToolTip { text: Translation.tr("Cycle sort order") }
+                }
+
+                RippleButton {
+                    objectName: "musicSleepTimerButton"
+                    readonly property int remSec: Number(root.backend?.sleepTimerRemainingSec ?? 0)
+                    readonly property bool timerActive: remSec > 0
+                    implicitHeight: 28
+                    implicitWidth: timerActive ? (sleepBtnRow.implicitWidth + 14) : 28
+                    buttonRadius: root.isWaffle ? Waffle.Looks.radius.small : Appearance.rounding.small
+                    colBackground: timerActive ? ColorUtils.applyAlpha(root.accent, 0.16) : "transparent"
+                    colBackgroundHover: root.colSurfaceHover
+                    onClicked: root.cycleSleepTimer()
+                    contentItem: RowLayout {
+                        id: sleepBtnRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        MaterialSymbol {
+                            text: "bedtime"
+                            iconSize: 16
+                            color: (root.backend?.sleepTimerActive ?? false) ? root.accent : root.colText
+                        }
+                        StyledText {
+                            visible: (root.backend?.sleepTimerRemainingSec ?? 0) > 0
+                            readonly property int secs: Math.max(0, Number(root.backend?.sleepTimerRemainingSec ?? 0))
+                            text: Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0")
+                            font.family: root.uiFont
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: root.accent
+                        }
+                    }
+                    StyledToolTip {
+                        text: (root.backend?.sleepTimerActive ?? false)
+                            ? Translation.tr("Sleep timer active — click to cycle duration or cancel")
+                            : Translation.tr("Sleep timer (15 / 30 / 45 / 60 min)")
+                    }
                 }
 
                 RippleButton {
@@ -1791,299 +1791,22 @@ Item {
                         }
 
                         // HOME / ALBUMS / ARTISTS CARD GRID (shown when no drilldown sourceMode is active)
-                        Flickable {
-                            id: homeGridFlickable
+                        Loader {
+                            id: homeGridLoader
                             visible: root.sourceMode.length === 0
+                            active: root.sourceMode.length === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            clip: true
-                            contentWidth: width
-                            contentHeight: homeGridContent.implicitHeight + 12
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: SonoraScrollBar { orientation: Qt.Vertical }
-
-                            ColumnLayout {
-                                id: homeGridContent
-                                width: homeGridFlickable.width - (root.showMusicScrollbars ? 8 : 0)
-                                spacing: 14
-
-                                // Welcome Hero strip in Home view
-                                Rectangle {
-                                    visible: root.viewMode === "home"
-                                    Layout.fillWidth: true
-                                    implicitHeight: homeHeroRow.implicitHeight + 20
-                                    radius: 8
-                                    gradient: Gradient {
-                                        orientation: Gradient.Horizontal
-                                        GradientStop { position: 0.0; color: ColorUtils.applyAlpha(root.accent, 0.24) }
-                                        GradientStop { position: 1.0; color: root.colSurface }
-                                    }
-                                    border.width: 1
-                                    border.color: ColorUtils.applyAlpha(root.colBorder, 0.35)
-
-                                    RowLayout {
-                                        id: homeHeroRow
-                                        anchors.fill: parent
-                                        anchors.margins: 10
-                                        spacing: 12
-
-                                        CoverArtBox {
-                                            implicitWidth: 58
-                                            implicitHeight: 58
-                                            artSource: root.currentTrackArt || (root.libraryTracks.length > 0 ? root.trackArt(root.libraryTracks[0]) : "")
-                                            fallbackIcon: "library_music"
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            spacing: 2
-                                            StyledText {
-                                                text: Translation.tr("LOCAL MUSIC LIBRARY")
-                                                font.family: root.uiFont
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.DemiBold
-                                                color: root.accent
-                                            }
-                                            StyledText {
-                                                Layout.fillWidth: true
-                                                text: Translation.tr("%1 Songs · %2 Albums · %3 Artists")
-                                                    .arg(root.libraryTracks.length)
-                                                    .arg(root.albums.length)
-                                                    .arg(root.artists.length)
-                                                font.family: root.uiFont
-                                                font.pixelSize: Appearance.font.pixelSize.normal
-                                                font.weight: Font.DemiBold
-                                                color: root.colText
-                                                elide: Text.ElideRight
-                                            }
-                                            RowLayout {
-                                                spacing: 6
-                                                SonoraPillButton {
-                                                    iconName: "play_arrow"
-                                                    labelText: Translation.tr("Play All")
-                                                    primaryFill: true
-                                                    enabled: root.libraryTracks.length > 0
-                                                    onClicked: root._safePlayQueue(root.libraryTracks, root.shuffleActive ? -1 : 0, Translation.tr("Library"))
-                                                }
-                                                SonoraPillButton {
-                                                    iconName: "queue_music"
-                                                    labelText: Translation.tr("Browse Songs")
-                                                    onClicked: root.openAllSongs()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Albums Section (Home or Albums tab)
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    visible: (root.viewMode === "home" || root.viewMode === "albums") && root.albums.length > 0
-                                    spacing: 8
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            text: root.viewMode === "albums" ? Translation.tr("Albums") : Translation.tr("Local Albums")
-                                            font.family: root.uiFont
-                                            font.pixelSize: Appearance.font.pixelSize.normal
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                        }
-                                        RippleButton {
-                                            visible: root.viewMode === "home" && root.albums.length > 6
-                                            implicitHeight: 24
-                                            implicitWidth: showAllAlbTxt.implicitWidth + 12
-                                            buttonRadius: Appearance.rounding.full
-                                            colBackground: "transparent"
-                                            colBackgroundHover: root.colSurfaceHover
-                                            onClicked: root.openAlbumsGrid()
-                                            contentItem: StyledText {
-                                                id: showAllAlbTxt
-                                                anchors.centerIn: parent
-                                                text: Translation.tr("Show all")
-                                                font.family: root.uiFont
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colSubtext
-                                            }
-                                        }
-                                    }
-
-                                    GridLayout {
-                                        Layout.fillWidth: true
-                                        readonly property int cols: Math.max(2, Math.floor((width + 10) / 146))
-                                        columns: cols
-                                        uniformCellWidths: true
-                                        columnSpacing: 10
-                                        rowSpacing: 10
-
-                                        Repeater {
-                                            model: root.viewMode === "albums" ? root.albums : root.albums.slice(0, 8)
-                                            delegate: Rectangle {
-                                                id: albumCard
-                                                required property var modelData
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: 1
-                                                implicitHeight: albumCardCol.implicitHeight + 16
-                                                radius: 8
-                                                color: albumCardMa.containsMouse ? root.colSurfaceHover : root.colSurface
-                                                border.width: root.isWaffle ? 1 : 0
-                                                border.color: root.colBorder
-
-                                                ColumnLayout {
-                                                    id: albumCardCol
-                                                    anchors.fill: parent
-                                                    anchors.margins: 8
-                                                    spacing: 6
-                                                    CoverArtBox {
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: Math.max(88, Math.min(130, width))
-                                                        artSource: root.resolveArt(albumCard.modelData.artUrl || albumCard.modelData.art || "")
-                                                        fallbackIcon: "album"
-                                                    }
-                                                    StyledText {
-                                                        Layout.fillWidth: true
-                                                        text: albumCard.modelData.name
-                                                        font.family: root.uiFont
-                                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                                        font.weight: Font.DemiBold
-                                                        color: root.colText
-                                                        elide: Text.ElideRight
-                                                    }
-                                                    StyledText {
-                                                        Layout.fillWidth: true
-                                                        text: `${albumCard.modelData.artist} · ${albumCard.modelData.trackCount}`
-                                                        font.family: root.uiFont
-                                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                                        color: root.colSubtext
-                                                        elide: Text.ElideRight
-                                                    }
-                                                }
-
-                                                MouseArea {
-                                                    id: albumCardMa
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.openAlbum(albumCard.modelData.key)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Artists Section (Home or Artists tab)
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    visible: (root.viewMode === "home" || root.viewMode === "artists") && root.artists.length > 0
-                                    spacing: 8
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        text: Translation.tr("Artists")
-                                        font.family: root.uiFont
-                                        font.pixelSize: Appearance.font.pixelSize.normal
-                                        font.weight: Font.DemiBold
-                                        color: root.colText
-                                    }
-
-                                    GridLayout {
-                                        Layout.fillWidth: true
-                                        readonly property int cols: Math.max(2, Math.floor((width + 10) / 138))
-                                        columns: cols
-                                        uniformCellWidths: true
-                                        columnSpacing: 10
-                                        rowSpacing: 10
-
-                                        Repeater {
-                                            model: root.viewMode === "artists" ? root.artists : root.artists.slice(0, 8)
-                                            delegate: Rectangle {
-                                                id: artistCard
-                                                required property var modelData
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: 1
-                                                implicitHeight: artistCardCol.implicitHeight + 16
-                                                radius: 8
-                                                color: artistCardMa.containsMouse ? root.colSurfaceHover : root.colSurface
-                                                border.width: root.isWaffle ? 1 : 0
-                                                border.color: root.colBorder
-
-                                                ColumnLayout {
-                                                    id: artistCardCol
-                                                    anchors.fill: parent
-                                                    anchors.margins: 8
-                                                    spacing: 6
-                                                    CoverArtBox {
-                                                        Layout.alignment: Qt.AlignHCenter
-                                                        implicitWidth: 82
-                                                        implicitHeight: 82
-                                                        circular: true
-                                                        artSource: root.resolveArt(artistCard.modelData.artUrl || artistCard.modelData.art || "")
-                                                        fallbackIcon: "person"
-                                                    }
-                                                    StyledText {
-                                                        Layout.fillWidth: true
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        text: artistCard.modelData.name
-                                                        font.family: root.uiFont
-                                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                                        font.weight: Font.DemiBold
-                                                        color: root.colText
-                                                        elide: Text.ElideRight
-                                                    }
-                                                    StyledText {
-                                                        Layout.fillWidth: true
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        text: Translation.tr("%1 songs").arg(artistCard.modelData.trackCount)
-                                                        font.family: root.uiFont
-                                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                                        color: root.colSubtext
-                                                        elide: Text.ElideRight
-                                                    }
-                                                }
-
-                                                MouseArea {
-                                                    id: artistCardMa
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.openArtist(artistCard.modelData.key)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Empty Library Hint
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: 28
-                                    visible: root.libraryTracks.length === 0
-                                    spacing: 6
-                                    MaterialSymbol {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: "music_off"
-                                        iconSize: 36
-                                        color: root.colSubtext
-                                    }
-                                    StyledText {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: Translation.tr("No local audio tracks indexed yet")
-                                        font.family: root.uiFont
-                                        font.pixelSize: Appearance.font.pixelSize.normal
-                                        font.weight: Font.Medium
-                                        color: root.colText
-                                    }
-                                    StyledText {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: Translation.tr("Configure your Music folder in Settings → Local Music or click Refresh.")
-                                        font.family: root.uiFont
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        color: root.colSubtext
-                                    }
-                                }
+                            asynchronous: false
+                            onActiveChanged: {
+                                if (active)
+                                    setSource(Qt.resolvedUrl("components/MusicHomeGridView.qml"), { hostRoot: root });
+                                else
+                                    setSource("");
+                            }
+                            Component.onCompleted: {
+                                if (active)
+                                    setSource(Qt.resolvedUrl("components/MusicHomeGridView.qml"), { hostRoot: root });
                             }
                         }
 
@@ -2763,6 +2486,14 @@ Item {
                                     compactLayout: true
                                     active: root.presentationActive && root.rightDrawerOpen && root.lyricsEqTabActive
                                 }
+
+                                Binding {
+                                    target: root.backend
+                                    property: "lyricsUiVisible"
+                                    value: root.presentationActive && (root.ambientOpen || (root.rightDrawerOpen && root.lyricsEqTabActive))
+                                    when: root.backend !== null
+                                    restoreMode: Binding.RestoreBindingOrValue
+                                }
                             }
                         }
                     }
@@ -3028,299 +2759,63 @@ Item {
         }
     }
 
-    // 4. Fullscreen Ambient Karaoke Overlay (Sonora shot1.png look)
-    Rectangle {
-        id: ambientOverlay
-        objectName: "musicAmbientView"
+    // 4. Fullscreen Ambient Karaoke Overlay (lazy-loaded on ambientOpen)
+    Loader {
+        id: ambientLoader
         anchors.fill: parent
         z: 30
-        visible: root.ambientOpen
-        radius: root.isWaffle ? Waffle.Looks.radius.medium : Appearance.rounding.normal
-        color: "#111319"
-        clip: true
-
-        Image {
-            id: ambientBgSource
-            anchors.fill: parent
-            source: root.ambientOpen ? root.currentTrackArt : ""
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            cache: false
-            sourceSize: Qt.size(128, 128)
-            visible: false
+        active: root.ambientOpen
+        visible: active
+        asynchronous: false
+        onActiveChanged: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicAmbientOverlay.qml"), { hostRoot: root });
+            else
+                setSource("");
         }
-
-        FastBlur {
-            anchors.fill: parent
-            source: ambientBgSource
-            radius: 72
-            visible: root.ambientOpen && root.currentTrackArt.length > 0 && Appearance.effectsEnabled
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: ColorUtils.applyAlpha(root.accent, 0.32) }
-                GradientStop { position: 0.6; color: Qt.rgba(0.06, 0.07, 0.10, 0.82) }
-                GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.05, 0.08, 0.92) }
-            }
-        }
-
-        RippleButton {
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: 12
-            z: 5
-            implicitWidth: 32
-            implicitHeight: 32
-            buttonRadius: Appearance.rounding.full
-            colBackground: Qt.rgba(1, 1, 1, 0.12)
-            colBackgroundHover: Qt.rgba(1, 1, 1, 0.22)
-            onClicked: root.ambientOpen = false
-            contentItem: MaterialSymbol {
-                anchors.centerIn: parent
-                text: "close"
-                iconSize: 18
-                color: "#ffffff"
-            }
-        }
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.margins: 28
-            spacing: 32
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.alignment: Qt.AlignVCenter
-                spacing: 12
-
-                CoverArtBox {
-                    Layout.alignment: Qt.AlignHCenter
-                    implicitWidth: Math.min(240, Math.max(140, root.height * 0.42))
-                    implicitHeight: implicitWidth
-                    artSource: root.currentTrackArt
-                    fallbackIcon: "album"
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.currentTrackTitle || Translation.tr("Nothing playing")
-                    font.family: root.uiFont
-                    font.pixelSize: Appearance.font.pixelSize.huge
-                    font.weight: Font.Bold
-                    color: "#ffffff"
-                    elide: Text.ElideRight
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.currentTrackArtist || Translation.tr("Local MPD")
-                    font.family: root.uiFont
-                    font.pixelSize: Appearance.font.pixelSize.normal
-                    color: Qt.rgba(1, 1, 1, 0.72)
-                    elide: Text.ElideRight
-                }
-
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    spacing: 14
-                    RippleButton {
-                        implicitWidth: 36
-                        implicitHeight: 36
-                        buttonRadius: Appearance.rounding.full
-                        colBackground: Qt.rgba(1, 1, 1, 0.12)
-                        colBackgroundHover: Qt.rgba(1, 1, 1, 0.22)
-                        onClicked: root._safePrevious()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "skip_previous"; iconSize: 22; color: "#ffffff" }
-                    }
-                    RippleButton {
-                        implicitWidth: 44
-                        implicitHeight: 44
-                        buttonRadius: Appearance.rounding.full
-                        colBackground: "#ffffff"
-                        colBackgroundHover: Qt.rgba(1, 1, 1, 0.85)
-                        onClicked: root._safeTogglePlaying()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.isPlaying ? "pause" : "play_arrow"; iconSize: 24; color: "#111319" }
-                    }
-                    RippleButton {
-                        implicitWidth: 36
-                        implicitHeight: 36
-                        buttonRadius: Appearance.rounding.full
-                        colBackground: Qt.rgba(1, 1, 1, 0.12)
-                        colBackgroundHover: Qt.rgba(1, 1, 1, 0.22)
-                        onClicked: root._safeNext()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "skip_next"; iconSize: 22; color: "#ffffff" }
-                    }
-                }
-            }
-
-            ListView {
-                id: ambientLyricsList
-                objectName: "musicAmbientLyricsList"
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1.25
-                Layout.fillHeight: true
-                clip: true
-                spacing: 12
-                model: root.lyricsLines
-                currentIndex: root.lyricsActiveIndex
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: SonoraScrollBar { orientation: Qt.Vertical }
-
-                onCurrentIndexChanged: {
-                    if (currentIndex >= 0 && currentIndex < count)
-                        positionViewAtIndex(currentIndex, ListView.Center);
-                }
-
-                delegate: Item {
-                    id: ambLyrDel
-                    required property var modelData
-                    required property int index
-                    readonly property bool isCurrent: index === root.lyricsActiveIndex
-                    width: ambientLyricsList.width
-                    height: ambLyrText.implicitHeight + 8
-
-                    StyledText {
-                        id: ambLyrText
-                        anchors.fill: parent
-                        text: String(ambLyrDel.modelData?.text ?? "")
-                        wrapMode: Text.WordWrap
-                        font.family: root.uiFont
-                        font.pixelSize: ambLyrDel.isCurrent ? Appearance.font.pixelSize.huge : Appearance.font.pixelSize.larger
-                        font.weight: ambLyrDel.isCurrent ? Font.Bold : Font.Medium
-                        color: ambLyrDel.isCurrent ? "#ffffff" : Qt.rgba(1, 1, 1, 0.42)
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (ambLyrDel.modelData?.time !== undefined)
-                                root._safeSeek(Number(ambLyrDel.modelData.time));
-                        }
-                    }
-                }
-
-                StyledText {
-                    anchors.centerIn: parent
-                    visible: root.lyricsLines.length === 0
-                    text: Translation.tr("No synced lyrics available")
-                    font.family: root.uiFont
-                    font.pixelSize: Appearance.font.pixelSize.larger
-                    color: Qt.rgba(1, 1, 1, 0.55)
-                }
-            }
+        Component.onCompleted: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicAmbientOverlay.qml"), { hostRoot: root });
         }
     }
 
-    // 5. Playlist Creation / Save Dialog
-    Rectangle {
+    // 5. Playlist Creation / Save Dialog (lazy-loaded on playlistDialogVisible)
+    Loader {
+        id: playlistDialogLoader
         anchors.fill: parent
         z: 40
-        visible: root.playlistDialogVisible
-        color: Qt.rgba(0, 0, 0, 0.52)
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: root.playlistDialogVisible = false
+        active: root.playlistDialogVisible
+        visible: active
+        asynchronous: false
+        onActiveChanged: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicPlaylistDialog.qml"), { hostRoot: root });
+            else
+                setSource("");
         }
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: Math.min(340, parent.width - 32)
-            implicitHeight: plDialogCol.implicitHeight + 28
-            radius: root.isWaffle ? Waffle.Looks.radius.medium : Appearance.rounding.normal
-            color: root.colBg
-            border.width: 1
-            border.color: root.colBorder
-
-            MouseArea { anchors.fill: parent }
-
-            ColumnLayout {
-                id: plDialogCol
-                anchors.fill: parent
-                anchors.margins: 14
-                spacing: 10
-
-                StyledText {
-                    text: Translation.tr("Save as Local Playlist")
-                    font.family: root.uiFont
-                    font.pixelSize: Appearance.font.pixelSize.normal
-                    font.weight: Font.DemiBold
-                    color: root.colText
-                }
-
-                MaterialTextField {
-                    id: playlistNameInput
-                    objectName: "musicPlaylistName"
-                    Layout.fillWidth: true
-                    placeholderText: Translation.tr("Playlist name…")
-                    Keys.onEscapePressed: root.playlistDialogVisible = false
-                    Keys.onReturnPressed: root.commitPlaylist()
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Item { Layout.fillWidth: true }
-                    SonoraPillButton {
-                        labelText: Translation.tr("Cancel")
-                        onClicked: root.playlistDialogVisible = false
-                    }
-                    SonoraPillButton {
-                        primaryFill: true
-                        labelText: Translation.tr("Save")
-                        onClicked: root.commitPlaylist()
-                    }
-                }
-            }
+        Component.onCompleted: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicPlaylistDialog.qml"), { hostRoot: root });
         }
     }
 
-    // 6. Lightweight Row Context Menu
-    Rectangle {
+    // 6. Lightweight Row Context Menu (lazy-loaded on contextMenuVisible)
+    Loader {
+        id: contextMenuLoader
         anchors.fill: parent
         z: 35
-        visible: root.contextMenuVisible
-        color: "transparent"
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: root.contextMenuVisible = false
+        active: root.contextMenuVisible
+        visible: active
+        asynchronous: false
+        onActiveChanged: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicContextMenu.qml"), { hostRoot: root });
+            else
+                setSource("");
         }
-
-        Rectangle {
-            x: root.contextMenuX
-            y: root.contextMenuY
-            width: 196
-            implicitHeight: ctxCol.implicitHeight + 10
-            radius: root.isWaffle ? Waffle.Looks.radius.medium : Appearance.rounding.small
-            color: root.colBg
-            border.width: 1
-            border.color: root.colBorder
-
-            ColumnLayout {
-                id: ctxCol
-                anchors.fill: parent
-                anchors.margins: 5
-                spacing: 2
-
-                Repeater {
-                    model: root.contextActions
-                    delegate: SidebarNavItem {
-                        required property var modelData
-                        iconName: modelData.icon ?? ""
-                        labelText: modelData.label ?? ""
-                        onClicked: {
-                            root.contextMenuVisible = false;
-                            if (typeof modelData.action === "function")
-                                modelData.action();
-                        }
-                    }
-                }
-            }
+        Component.onCompleted: {
+            if (active)
+                setSource(Qt.resolvedUrl("components/MusicContextMenu.qml"), { hostRoot: root });
         }
     }
 }

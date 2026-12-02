@@ -75,7 +75,7 @@ assert_contains 'property string settingsTaskSection: "power"' "$power" \
 for page in "$power"; do
     assert_contains 'property bool _tlpDemandRefreshed: false' "$page" \
         "$(basename "$page") must coalesce demand refreshes per visible session"
-    assert_contains 'onVisibleChanged:' "$page" \
+    assert_contains 'on_TlpUiActiveChanged:' "$page" \
         "$(basename "$page") must refresh TLP state when shown again"
     assert_contains 'TlpRuntimeCapabilities.refresh()' "$page" \
         "$(basename "$page") must refresh runtime capabilities on demand"
@@ -162,7 +162,7 @@ done
 for page in "$waffle_page"; do
     assert_contains 'property bool _tlpDemandRefreshed: false' "$page" \
         "$(basename "$page") must coalesce demand refreshes per visible session"
-    assert_contains 'onVisibleChanged:' "$page" \
+    assert_contains 'on_TlpUiActiveChanged:' "$page" \
         "$(basename "$page") must refresh TLP state when shown again"
     assert_contains 'TlpRuntimeCapabilities.refresh()' "$page" \
         "$(basename "$page") must refresh runtime capabilities on demand"

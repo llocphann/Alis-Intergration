@@ -9,24 +9,36 @@ Item {
     property bool _live: true
     Component.onDestruction: {
         root._live = false;
-        serveWatchdog.stop();
-        plannerRangeTimer.stop();
         root._servePending = ({});
         root._serveSendQueue = [];
         const procs = [serveProc, scanProc, docProc, calendarProc, searchProc, apiSearchProc,
-            secondaryDocProc, previewProc, queryProc, historyProc, assetProc, pdfProc, conflictCheckProc, preWriteProbeProc,
-            plannerRangeProc, plannerTaskToggleProc];
+            secondaryDocProc, previewProc, queryProc, historyProc, assetProc, pdfProc, pdfTextProc,
+            pdfPrefetchProc, pdfSearchProc, conflictCheckProc, preWriteProbeProc,
+            externalImportProc, journalAppendProc, plannerRangeProc, plannerTaskToggleProc];
         for (const p of procs) {
             if (p && p.running) {
-                try { p.signal(15); } catch (_e) { p.running = false; }
+                try { p.signal(15); } catch (_e) {}
+                p.running = false;
             }
+        }
+        serveWatchdog.stop();
+        plannerRangeTimer.stop();
+        const timers = [
+            openRefreshTimer, treeRebuildTimer, prewarmTimer,
+            preWriteProbeFlushTimer, conflictCheckFlushTimer,
+            secondaryDocFlushTimer, previewFlushTimer, queryFlushTimer,
+            historyFlushTimer, assetFlushTimer, pdfFlushTimer, pdfTextFlushTimer,
+            plannerRangeFlushTimer, journalAppendFlushTimer,
+            workspacePrefsReloadTimer
+        ];
+        for (const t of timers) {
+            try { if (t && t.running) t.stop(); } catch (_) {}
         }
     }
 
     readonly property string binaryPath: decodeURIComponent(String(Qt.resolvedUrl("../assets/bin/alis-nexus")).replace(/^(?:file:\/\/|qs:)/, ""))
     readonly property string pdfHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../scripts/notes/pdf_helper.py")).replace(/^(?:file:\/\/|qs:)/, ""))
     readonly property string assetHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../scripts/notes/asset_helper.py")).replace(/^(?:file:\/\/|qs:)/, ""))
-    readonly property string historyHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../scripts/notes/history_helper.py")).replace(/^(?:file:\/\/|qs:)/, ""))
     readonly property string _dailyTodoHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../scripts/todo/nexus_daily_todo.py")).replace(/^(?:file:\/\/|qs:)/, ""))
     readonly property string configuredVaultPath: {
         void Config.ready;
@@ -69,7 +81,8 @@ Item {
     // Workspace & presentation state
     property bool isOpen: false
     property bool overlayMode: true
-    property bool _restoreOverlayAfterWindowClose: false
+    property bool _defaultOverlayMode: true
+    property bool _usingTemporaryOverlayMode: false
     property string activeView: "homepage" // "homepage" | "document" | "graph" | "collection" | "canvas" | "database"
     property var openTabs: [] // [{ relPath, title, category, pinned }]
     property string secondaryPath: ""
@@ -101,11 +114,17 @@ Item {
     property bool historyLoading: false
     property var pdfInfo: null
     property int pdfCurrentPage: 1
+    property int _pendingPdfInitialPage: 0
     property int pdfDpi: 150
     property string pdfPageImageUrl: ""
     property string pdfExtractedText: ""
     property bool pdfBusy: false
     property string pdfLastTarget: ""
+    property var _pdfPageCache: ({})
+    property var _pdfPageCacheOrder: []
+    property var pdfSearchResults: []
+    property bool pdfSearchBusy: false
+    property string _pdfSearchTarget: ""
     property string activeCollection: "movies" // "movies" | "tvseries" | "games" | "websites" | "cornell" | "zettelkasten" | "places"
     property string collectionFilterQuery: ""
     property string editorMode: "hybrid" // "hybrid" | "raw" | "split"
@@ -145,10 +164,17 @@ Item {
     property var cardOrder: ["explorer", "localGraph", "calendar", "vaultGraph", "context"]
     property var userShortcuts: ({})
     property bool _workspacePrefsLoaded: false
+    property bool _pendingPrefsSave: false
+    property bool _dirtyOverlayMode: false
+    property bool _dirtyVimEnabled: false
+    property string _lastSavedWorkspacePrefsJson: ""
 
     function _saveWorkspacePrefs(): void {
-        if (!root._workspacePrefsLoaded)
+        if (!root._workspacePrefsLoaded) {
+            root._pendingPrefsSave = true;
             return;
+        }
+        root._pendingPrefsSave = false;
         try {
             const payload = JSON.stringify({
                 "version": 3,
@@ -163,6 +189,10 @@ Item {
                     "cardOrder": root.cardOrder
                 },
                 "shortcuts": root.userShortcuts ?? ({}),
+                "preferences": {
+                    "overlayMode": root._defaultOverlayMode,
+                    "vimEnabled": root.vimEnabled
+                },
                 "workspaceExtras": {
                     "openTabs": root.openTabs ?? [],
                     "localGraphDepth": root.localGraphDepth,
@@ -171,7 +201,13 @@ Item {
                     "savedDatabaseViews": root.savedDatabaseViews ?? []
                 }
             }, null, 2);
+            root._lastSavedWorkspacePrefsJson = payload;
             workspacePrefsFileView.setText(payload);
+            if (Boolean(Config?.isSettingsProcess)) {
+                const shellRoot = Quickshell.shellPath("").replace(/\/+$/, "");
+                if (shellRoot.length > 0)
+                    Quickshell.execDetached(["/usr/bin/qs", "-p", shellRoot, "ipc", "call", "nexusService", "reloadPrefs"]);
+            }
         } catch (e) {}
     }
 
@@ -262,7 +298,7 @@ Item {
         { "id": "toggleWindowMode", "obsidianId": "workspaces:save-and-load", "obsidianCommand": "workspaces:save-and-load", "title": "Toggle Overlay / Window Mode", "category": "Workspace", "defaultKey": "Alt+P", "description": "Switch between bottom Screen Edge overlay and floating window" },
         { "id": "resetWorkspaceLayout", "obsidianId": "workspaces:open-modal", "obsidianCommand": "workspaces:open-modal", "title": "Reset Workspace Layout", "category": "Workspace", "defaultKey": "Alt+Shift+P", "description": "Reset sidebar widths and card positions to defaults" },
         { "id": "closeNexus", "obsidianId": "workspace:close", "obsidianCommand": "workspace:close", "title": "Close Note / Close Nexus", "category": "Workspace", "defaultKey": "Alt+W", "description": "Return to Homepage from note, or close Nexus" },
-        { "id": "openSettings", "obsidianId": "app:open-settings", "obsidianCommand": "app:open-settings", "title": "Open Nexus Settings", "category": "Workspace", "defaultKey": "Alt+,", "description": "Open Alis Settings on the Nexus & Shortcuts page" },
+        { "id": "openSettings", "obsidianId": "app:open-settings", "obsidianCommand": "app:open-settings", "title": "Open Nexus Settings", "category": "Workspace", "defaultKey": "Alt+,", "description": "Open Alis Settings on the Integrations → Nexus page" },
         { "id": "newNote", "obsidianId": "workspace:new-tab", "obsidianCommand": "workspace:new-tab", "title": "Create New Note", "category": "Notes", "defaultKey": "Ctrl+T", "description": "Create a new Markdown note (also Alt+Shift+N)" },
         { "id": "newZettelkasten", "obsidianId": "zk-prefixer", "obsidianCommand": "zk-prefixer", "title": "New Zettelkasten Note", "category": "Notes", "defaultKey": "Ctrl+N", "description": "Create a timestamped Zettelkasten note" },
         { "id": "quickAddTask", "obsidianId": "quickadd:choice:e26ead52-86bc-4f2e-a0e4-d144cb7f3c4b", "obsidianCommand": "quickadd:choice:e26ead52-86bc-4f2e-a0e4-d144cb7f3c4b", "title": "Quick Add Task", "category": "Notes", "defaultKey": "Alt+T", "description": "Quickly capture a task to Todo / Daily Note" },
@@ -405,6 +441,7 @@ Item {
 
     // Persistent alis-nexus --serve JSON-RPC transport (lazy-started on first hot op)
     property bool _serveDisabled: false
+    property double _serveDisabledUntilMs: 0
     property int _serveFailures: 0
     property int _serveNextId: 1
     property var _servePending: ({})
@@ -413,6 +450,7 @@ Item {
     property int _activeDocServeId: 0
     property bool _calendarServeInFlight: false
     property bool _searchServeInFlight: false
+    property bool _scanServeInFlight: false
     property int _conflictCheckServeId: 0
 
     // External file modification conflict tracking
@@ -426,10 +464,21 @@ Item {
     property double _loadedDocMtime: 0
 
     // Vault scan state
-    readonly property alias scanBusy: scanProc.running
+    property bool _cacheHydrating: false
+    readonly property bool _scanActive: scanProc.running || root._scanServeInFlight
+    readonly property bool scanBusy: root._scanActive || root._cacheHydrating
     readonly property bool docBusy: docProc.running || preWriteProbeProc.running || root._activeDocServeId > 0
-    readonly property bool busy: scanProc.running || root.docBusy || calendarProc.running || root._calendarServeInFlight || searchProc.running || root._searchServeInFlight
+    readonly property bool busy: root.scanBusy || root.docBusy || calendarProc.running || root._calendarServeInFlight || searchProc.running || root._searchServeInFlight
     property bool vaultLoaded: false
+    property bool fullIndexLoaded: false
+    property bool _wantFullIndex: false
+    property string _cacheLoadMode: ""
+    property string _cacheExpectedUrl: ""
+    property bool _cacheLoadIsLiveRefresh: false
+    property int _cacheReadGen: 0
+    property bool _rescanSummaryOnly: false
+    property string _pendingWikilinkTarget: ""
+    property bool _pendingOpenCanvas: false
     property string errorMessage: ""
     property string vaultName: "Vault"
     property var tree: ({
@@ -720,6 +769,8 @@ Item {
     Component.onCompleted: {
         root._ensureFallbackCalendar(root.calendarYear, root.calendarMonth);
         if (root.vaultConfigured) {
+            if (root._canUseScanCache())
+                root._startCacheRead("summary", false);
             prewarmTimer.restart();
         }
     }
@@ -745,12 +796,18 @@ Item {
     Connections {
         target: Config
         function onReadyChanged() {
-            if (Config.ready && root.vaultConfigured && (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath))
+            if (Config.ready && root.vaultConfigured && (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath)) {
+                if (root._canUseScanCache() && root._cacheLoadMode === "")
+                    root._startCacheRead("summary", false);
                 prewarmTimer.restart();
+            }
         }
         function onConfigChanged() {
-            if (root.vaultConfigured && (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath))
+            if (root.vaultConfigured && (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath)) {
+                if (root._canUseScanCache() && root._cacheLoadMode === "")
+                    root._startCacheRead("summary", false);
                 prewarmTimer.restart();
+            }
         }
     }
 
@@ -759,9 +816,11 @@ Item {
         function onReadyChanged() {
             if (!Persistent.ready)
                 return;
-            if (root._lastScanDoneMs > 0 && root._loadedVaultPath === root.configuredVaultPath)
+            const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+            if (root.vaultLoaded && root._loadedVaultPath === root.configuredVaultPath
+                    && String(root.todayJournalInfo?.date ?? "") === todayIso)
                 root._syncScannedJournalCheckIn(root.todayJournalInfo);
-            else if (root.vaultConfigured && !scanProc.running)
+            else if (root.vaultConfigured && !root._scanActive)
                 prewarmTimer.restart();
         }
     }
@@ -804,11 +863,6 @@ Item {
     function _onCompanionCheckInChanged(changedField = "", sourceObj = null): void {
         if (root._syncingCheckInGuard || !Persistent.ready || !root.vaultConfigured)
             return;
-        if (root._lastScanDoneMs === 0 || root._loadedVaultPath !== root.configuredVaultPath) {
-            if (!scanProc.running)
-                root.refreshVault();
-            return;
-        }
         const ci = root._activeCompanionCheckInObj(sourceObj);
         if (!ci)
             return;
@@ -816,6 +870,15 @@ Item {
         const ciDate = String(ci.date ?? "").trim();
         if (ciDate !== todayIso)
             return;
+        if (root._lastScanDoneMs === 0 || root._loadedVaultPath !== root.configuredVaultPath) {
+            if (!root._scanActive) {
+                if (!root.isOpen && !root._wantFullIndex)
+                    root.refreshVaultSummary();
+                else
+                    root.refreshVault();
+            }
+            return;
+        }
         const mood = String(ci.mood ?? "").trim();
         const energy = String(ci.energy ?? "").trim();
         const weight = ("weight" in ci) ? String(ci.weight ?? "").trim() : "";
@@ -973,12 +1036,15 @@ Item {
 
     function open(): void {
         root.isOpen = true;
+        root._wantFullIndex = true;
         if (treeRebuildTimer.running) {
             treeRebuildTimer.stop();
             root._rebuildVisibleTreeRowsImmediate();
         }
         root._ensureFallbackCalendar(root.calendarYear, root.calendarMonth);
         if (root.vaultConfigured) {
+            root._ensureServePrewarmed();
+            root.ensureFullIndex();
             const now = Date.now();
             if (scanProc.running && (now - root._scanStartedAtMs > 9000)) {
                 scanProc.running = false;
@@ -986,7 +1052,7 @@ Item {
             if (calendarProc.running && (now - root._calendarStartedAtMs > 9000)) {
                 calendarProc.running = false;
             }
-            const needsInitialLoad = !root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath;
+            const needsInitialLoad = !root.fullIndexLoaded || root._loadedVaultPath !== root.configuredVaultPath;
             if (needsInitialLoad)
                 root._lastAppliedScanDigest = "";
             if (root._needsPostSleepRefresh || needsInitialLoad || (now - root._lastScanDoneMs > 180000)) {
@@ -997,7 +1063,7 @@ Item {
 
     Timer {
         id: openRefreshTimer
-        interval: Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") === "1" ? 1 : 720
+        interval: Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") === "1" ? 1 : 280
         repeat: false
         onTriggered: {
             if (!root.isOpen || !root.vaultConfigured)
@@ -1009,29 +1075,28 @@ Item {
     }
 
     function openOverlay(): void {
-        root.setOverlayMode(true);
+        root._usingTemporaryOverlayMode = !root._defaultOverlayMode;
+        root.overlayMode = true;
         root.open();
     }
 
     function openWindow(): void {
-        const wasOverlay = root.overlayMode;
-        root.setOverlayMode(false);
-        if (wasOverlay)
-            root._restoreOverlayAfterWindowClose = true;
+        root._usingTemporaryOverlayMode = root._defaultOverlayMode;
+        root.overlayMode = false;
         root.open();
     }
 
     function close(): void {
         root.isOpen = false;
         root.commandPaletteOpen = false;
-        root.vimMode = "NORMAL";
+        root.vimMode = root.vimEnabled ? "NORMAL" : "INSERT";
         root.vimCommandBuffer = "";
         root.vimKeyBuffer = "";
         root.vimCountBuffer = "";
         root.vimVisualAnchor = -1;
-        if (root._restoreOverlayAfterWindowClose) {
-            root._restoreOverlayAfterWindowClose = false;
-            root.overlayMode = true;
+        if (root._usingTemporaryOverlayMode) {
+            root._usingTemporaryOverlayMode = false;
+            root.overlayMode = root._defaultOverlayMode;
         }
     }
 
@@ -1043,8 +1108,12 @@ Item {
     }
 
     function setOverlayMode(enabled: bool): void {
-        root._restoreOverlayAfterWindowClose = false;
-        root.overlayMode = Boolean(enabled);
+        root._usingTemporaryOverlayMode = false;
+        root._defaultOverlayMode = Boolean(enabled);
+        root.overlayMode = root._defaultOverlayMode;
+        if (!root._workspacePrefsLoaded)
+            root._dirtyOverlayMode = true;
+        root._saveWorkspacePrefs();
     }
 
     function toggleOverlayMode(): void {
@@ -1067,6 +1136,9 @@ Item {
         root.vimCountBuffer = "";
         root.vimKeyBuffer = "";
         root.vimVisualAnchor = -1;
+        if (!root._workspacePrefsLoaded)
+            root._dirtyVimEnabled = true;
+        root._saveWorkspacePrefs();
     }
 
     function openHomepage(): void {
@@ -1159,6 +1231,11 @@ Item {
         }
         if (root.currentDoc && String(root.currentDoc.category ?? "") === "canvas") {
             root.activeView = "canvas";
+            return;
+        }
+        if (root.vaultConfigured && !root.fullIndexLoaded) {
+            root._pendingOpenCanvas = true;
+            root.ensureFullIndex();
             return;
         }
         const files = Array.isArray(root.flatFiles) ? root.flatFiles : [];
@@ -1366,11 +1443,34 @@ Item {
             return;
         root.secondaryPath = cleaned;
         root.splitPaneOpen = true;
-        if (secondaryDocProc.running)
-            secondaryDocProc.running = false;
-        secondaryDocProc.command = [root.binaryPath, "read", "--vault", root.configuredVaultPath, "--path", cleaned];
-        secondaryDocProc.running = true;
-        secondaryDocTimeout.restart();
+        const args = [root.binaryPath, "read", "--vault", root.configuredVaultPath, "--path", cleaned];
+        const runProcessFallback = () => {
+            if (!root._live)
+                return;
+            if (secondaryDocProc.running)
+                secondaryDocProc.running = false;
+            secondaryDocProc.command = args;
+            secondaryDocProc.running = true;
+            secondaryDocTimeout.restart();
+        };
+        if (root._canUseServe()) {
+            const serveArgs = args.slice(1);
+            const rid = root._sendServeRequest(serveArgs, null, {
+                "onResult": (payload, ok) => {
+                    if (!root._live)
+                        return;
+                    if (ok && payload && payload.ok) {
+                        root.secondaryDoc = payload;
+                    } else {
+                        root.errorMessage = String(payload?.error ?? "Could not open secondary note");
+                    }
+                },
+                "onFallback": () => runProcessFallback()
+            });
+            if (rid > 0)
+                return;
+        }
+        runProcessFallback();
     }
 
     function toggleSplitPane(): void {
@@ -1415,6 +1515,22 @@ Item {
         root.openFile(secRel, true);
     }
 
+    function _execDetachedScoped(args, description = ""): void {
+        const argv = Array.from(args ?? []).map(a => String(a ?? "")).filter(a => a.length > 0);
+        if (argv.length === 0)
+            return;
+        const script =
+            "for _v in MALLOC_CONF MALLOC_ARENA_MAX MALLOC_MMAP_THRESHOLD_ DRIRC_CONFIGDIR "
+            + "QT_SCALE_FACTOR QT_SCALE_FACTOR_ROUNDING_POLICY QSG_ATLAS_WIDTH QSG_ATLAS_HEIGHT "
+            + "QML_USE_GLYPHCACHE_WORKAROUND QT_ENABLE_GLYPH_CACHE_WORKAROUND; do unset \"$_v\"; done; "
+            + "if [ \"${_ALIS_ORIG_MALLOC_CONF_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_MALLOC_CONF:-}\" ]; then export MALLOC_CONF=\"${_ALIS_ORIG_MALLOC_CONF}\"; fi; "
+            + "if [ \"${_ALIS_ORIG_DRIRC_CONFIGDIR_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_DRIRC_CONFIGDIR:-}\" ]; then export DRIRC_CONFIGDIR=\"${_ALIS_ORIG_DRIRC_CONFIGDIR}\"; fi; "
+            + "if [ -x /usr/bin/systemd-run ] && [ -S \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private\" ]; then "
+            + "exec /usr/bin/systemd-run --user --quiet --collect --same-dir --scope --description=\"$1\" -- \"${@:2}\"; fi; "
+            + "exec \"${@:2}\"";
+        Quickshell.execDetached(["/usr/bin/bash", "-c", script, "alis-nexus-scope", String(description || "Alis Nexus"), ...argv]);
+    }
+
     function openExternalUrl(url: string): bool {
         const raw = String(url ?? "").trim();
         if (!/^https?:\/\/[^\s"'<>]+$/i.test(raw))
@@ -1422,7 +1538,7 @@ Item {
         root.vimStatusMessage = "Opening URL: " + raw;
         if (Quickshell.env("ALIS_NEXUS_DISABLE_XDG_OPEN") === "1")
             return true;
-        Quickshell.execDetached(["xdg-open", raw]);
+        root._execDetachedScoped(["xdg-open", raw], "Open URL");
         return true;
     }
 
@@ -1545,38 +1661,179 @@ Item {
         root.visibleTreeRows = rows;
     }
 
-    function refreshVault(): void {
+    function _canUseScanCache(): bool {
+        return root.vaultCacheFsPath.length > 0
+            && Quickshell.env("ALIS_NEXUS_DISABLE_SCAN_CACHE") !== "1"
+            && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1";
+    }
+
+    function _scheduleCachePathClear(expectedGen: int): void {
+        Qt.callLater(() => {
+            if (root._live && root._cacheReadGen === expectedGen && root._cacheLoadMode === "")
+                vaultCacheFileView.path = "";
+        });
+    }
+
+    function _startCacheRead(mode: string, isLiveRefresh = false): void {
+        if (!root._live || !root.vaultConfigured || !root._canUseScanCache()) {
+            root._cacheHydrating = false;
+            if ((mode === "full" || mode === "legacy") && !root.fullIndexLoaded && !root._scanActive)
+                root.refreshVault();
+            return;
+        }
+        root._cacheReadGen += 1;
+        const myGen = root._cacheReadGen;
+        root._cacheLoadMode = mode;
+        root._cacheLoadIsLiveRefresh = isLiveRefresh;
+        const targetPath = mode === "summary"
+            ? `${root.vaultCachePath}.summary.json`
+            : (mode === "legacy" ? root.vaultCachePath : `${root.vaultCachePath}.ui.json`);
+        const targetUrl = Qt.resolvedUrl(targetPath);
+        root._cacheExpectedUrl = String(targetUrl);
+        root._cacheHydrating = (mode === "full" || mode === "legacy");
+        Qt.callLater(() => {
+            if (!root._live || root._cacheReadGen !== myGen)
+                return;
+            if (vaultCacheFileView.path === targetUrl)
+                vaultCacheFileView.reload();
+            else
+                vaultCacheFileView.path = targetUrl;
+        });
+    }
+
+    function ensureFullIndex(): void {
+        if (!root._live || !root.vaultConfigured)
+            return;
+        root._wantFullIndex = true;
+        if (root.fullIndexLoaded && root._loadedVaultPath === root.configuredVaultPath)
+            return;
+        if (root._canUseScanCache()) {
+            if (root._cacheLoadMode !== "full" && root._cacheLoadMode !== "legacy")
+                root._startCacheRead("full", false);
+        } else if (!root._scanActive) {
+            root.refreshVault();
+        }
+    }
+
+    function _handleScanPayloadResult(payload): void {
+        if (payload && payload.ok) {
+            if (payload.unchanged === true) {
+                root._lastScanDoneMs = Date.now();
+                root.errorMessage = "";
+                root._syncScannedJournalCheckIn(root.todayJournalInfo);
+                if ((root.isOpen || root._wantFullIndex) && !root.fullIndexLoaded)
+                    root._startCacheRead("full", false);
+            } else if (payload.writtenToCache === true) {
+                if (payload.todayJournal && typeof payload.todayJournal === "object")
+                    root.todayJournalInfo = payload.todayJournal;
+                if (root.isOpen || root._wantFullIndex)
+                    root._startCacheRead("full", true);
+                else
+                    root._startCacheRead("summary", true);
+            } else if (payload.summaryOnly === true) {
+                root._applySummaryPayload(payload, false);
+            } else {
+                root._applyScanPayload(payload, false);
+            }
+        } else {
+            root.errorMessage = String(payload?.error ?? "Could not scan vault");
+        }
+    }
+
+    function _flushQueuedRescan(): void {
+        if (root._rescanQueued && root._live) {
+            const summaryOnly = root._rescanSummaryOnly;
+            root._rescanQueued = false;
+            root._rescanSummaryOnly = false;
+            Qt.callLater(() => {
+                if (!root._live)
+                    return;
+                if (summaryOnly && !root.isOpen && !root._wantFullIndex)
+                    root.refreshVaultSummary();
+                else
+                    root.refreshVault();
+            });
+        }
+    }
+
+    function _spawnScanProc(cliArgs): void {
+        root._scanStartedAtMs = Date.now();
+        scanProc.response = "";
+        scanProc.command = [root.binaryPath].concat(cliArgs);
+        scanProc.running = true;
+        scanTimeout.restart();
+    }
+
+    function refreshVaultSummary(): void {
         if (!root.vaultConfigured)
             return;
-        if (scanProc.running) {
-            root._rescanQueued = true;
+        if (root._scanActive) {
+            if (!root._rescanQueued) {
+                root._rescanQueued = true;
+                root._rescanSummaryOnly = true;
+            }
             return;
         }
         root._rescanQueued = false;
+        root._rescanSummaryOnly = false;
+        root.errorMessage = "";
+        const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+        const cliArgs = ["scan", "--vault", root.configuredVaultPath, "--date", todayIso, "--summary-only"];
+        if (root._canUseScanCache()) {
+            cliArgs.push("--cache-file");
+            cliArgs.push(root.vaultCacheFsPath);
+        }
+        root._spawnScanProc(cliArgs);
+    }
+
+    function refreshVault(): void {
+        if (!root.vaultConfigured)
+            return;
+        if (root._scanActive) {
+            root._rescanQueued = true;
+            root._rescanSummaryOnly = false;
+            return;
+        }
+        root._rescanQueued = false;
+        root._rescanSummaryOnly = false;
         const forceFresh = root._forceFreshScan;
         root._forceFreshScan = false;
         if (forceFresh)
             root._lastAppliedScanDigest = "";
         root.errorMessage = "";
-        root._scanStartedAtMs = Date.now();
-        scanProc.response = "";
         const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
-        const cmd = [root.binaryPath, "scan", "--vault", root.configuredVaultPath, "--date", todayIso];
-        if (root.vaultCacheFsPath.length > 0
-                && Quickshell.env("ALIS_NEXUS_DISABLE_SCAN_CACHE") !== "1"
-                && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1") {
-            cmd.push("--cache-file");
-            cmd.push(root.vaultCacheFsPath);
+        const cliArgs = ["scan", "--vault", root.configuredVaultPath, "--date", todayIso];
+        if (root._canUseScanCache()) {
+            cliArgs.push("--cache-file");
+            cliArgs.push(root.vaultCacheFsPath);
+            cliArgs.push("--write-cache-only");
             if (!forceFresh
-                    && root.vaultLoaded
+                    && root.fullIndexLoaded
                     && root._loadedVaultPath === root.configuredVaultPath
                     && String(root.todayJournalInfo?.date ?? "") === todayIso) {
-                cmd.push("--skip-if-unchanged");
+                cliArgs.push("--skip-if-unchanged");
             }
         }
-        scanProc.command = cmd;
-        scanProc.running = true;
-        scanTimeout.restart();
+        if (root._canUseServe()) {
+            root._scanServeInFlight = true;
+            root._scanStartedAtMs = Date.now();
+            const reqId = root._sendServeRequest(cliArgs, null, {
+                "onResult": payload => {
+                    root._scanServeInFlight = false;
+                    root._handleScanPayloadResult(payload);
+                    root._flushQueuedRescan();
+                },
+                "onFallback": () => {
+                    root._scanServeInFlight = false;
+                    if (root._live)
+                        root._spawnScanProc(cliArgs);
+                }
+            });
+            if (reqId > 0)
+                return;
+            root._scanServeInFlight = false;
+        }
+        root._spawnScanProc(cliArgs);
     }
 
     function duplicateNote(relPath: string): bool {
@@ -1601,14 +1858,14 @@ Item {
         Quickshell.clipboardText = s;
         if (Quickshell.env("ALIS_NEXUS_DISABLE_WL_COPY") !== "1") {
             const nd = String(Quickshell.shellPath("scripts/native-dispatch") ?? "").replace(/^(?:file:\/\/|qs:)/, "");
-            Quickshell.execDetached([
+            root._execDetachedScoped([
                 "/usr/bin/bash",
                 "-c",
                 "if [ -x \"$1\" ]; then exec \"$1\" clipboard copy -- \"$2\"; elif command -v wl-copy >/dev/null 2>&1; then exec wl-copy -- \"$2\"; fi",
                 "alis-nexus-copy",
                 nd,
                 s
-            ]);
+            ], "Nexus Clipboard");
         }
         root.vimStatusMessage = label + ": " + s;
     }
@@ -1628,7 +1885,7 @@ Item {
             root.vimStatusMessage = statusLabel;
         if (Quickshell.env("ALIS_NEXUS_DISABLE_XDG_OPEN") === "1")
             return;
-        Quickshell.execDetached(["xdg-open", target]);
+        root._execDetachedScoped(["xdg-open", target], "Open External File");
     }
 
     function revealInFileManager(relPath: string, isFolder = false): void {
@@ -1643,7 +1900,14 @@ Item {
             if (slashIdx !== -1)
                 folderRel = cleaned.slice(0, slashIdx);
         }
+        const absTarget = cleaned.length > 0 ? (root.configuredVaultPath + "/" + cleaned) : root.configuredVaultPath;
         const absDir = folderRel.length > 0 ? (root.configuredVaultPath + "/" + folderRel) : root.configuredVaultPath;
+        const filesSvc = HostServices.AlisIntergration?.alisFiles ?? HostServices.AlisIntergration?.session?.alisFiles ?? null;
+        if (HostServices.AlisIntergration?.alisFilesEnabled && filesSvc && typeof filesSvc.revealPath === "function") {
+            filesSvc.revealPath(absTarget);
+            root.statusMessage = "Revealed in Alis Files: " + (cleaned.length > 0 ? cleaned : root.vaultName);
+            return;
+        }
         root.openExternally(absDir, "Revealed in File Manager: " + (folderRel.length > 0 ? folderRel : root.vaultName));
     }
 
@@ -1784,7 +2048,7 @@ Item {
         root.createNote(candRel, candTitle, "standard");
     }
 
-    function createNoteWithContent(folderRelPath: string, baseTitle: string, markdownBody: string): string {
+    function createNoteWithContent(folderRelPath: string, baseTitle: string, markdownBody: string, sourceTag = "alis-nexus"): string {
         if (!root.vaultConfigured)
             return "";
         const folderClean = String(folderRelPath ?? "").trim().replace(/^\/+|\/+$/g, "");
@@ -1793,7 +2057,7 @@ Item {
         for (let i = 0; i < files.length; ++i) {
             existingSet[String(files[i]?.relPath ?? "")] = true;
         }
-        const cleanBase = String(baseTitle ?? "Companion Note").trim().replace(/[\/\\:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64) || "Companion Note";
+        const cleanBase = String(baseTitle ?? "Untitled").trim().replace(/[\/\\:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64) || "Untitled";
         let idx = 0;
         let candRel = "";
         let candTitle = cleanBase;
@@ -1812,9 +2076,10 @@ Item {
         }
         const bodyText = String(markdownBody ?? "");
         const hasFrontmatter = bodyText.replace(/^\s+/, "").startsWith("---\n");
+        const cleanSource = String(sourceTag || "alis-nexus").replace(/[^a-zA-Z0-9._-]/g, "") || "alis-nexus";
         const finalDoc = hasFrontmatter
             ? bodyText
-            : (`---\ntitle: "${candTitle.replace(/"/g, '\\"')}"\nsource: alis-companion\n---\n\n# ${candTitle}\n\n${bodyText.trim()}\n`);
+            : (`---\ntitle: "${candTitle.replace(/"/g, '\\"')}"\nsource: ${cleanSource}\n---\n\n# ${candTitle}\n\n${bodyText.trim()}\n`);
         root._rescanAfterDoc = true;
         const preserveDirtyBuffer = Boolean(root.isDirty && root.currentPath.length > 0);
         root._enqueueDocOp({
@@ -1973,7 +2238,18 @@ Item {
     }
 
     function _canUseServe(): bool {
-        return root._live && !root._serveDisabled && root.binaryPath.length > 0;
+        if (!root._live || root.binaryPath.length === 0)
+            return false;
+        if (root._serveDisabled) {
+            if (root._serveDisabledUntilMs > 0 && Date.now() >= root._serveDisabledUntilMs) {
+                root._serveDisabled = false;
+                root._serveDisabledUntilMs = 0;
+                root._serveFailures = 0;
+                return true;
+            }
+            return false;
+        }
+        return true;
     }
 
     function _isServeHotDocOp(req): bool {
@@ -1985,18 +2261,59 @@ Item {
         return sub === "read" || sub === "write" || sub === "toggle-todo" || sub === "set-frontmatter" || sub === "history-snapshot";
     }
 
+    function _isMutatingServeSubcmd(sub: string): bool {
+        return sub === "write" || sub === "create" || sub === "delete"
+            || sub === "rename" || sub === "save-canvas" || sub === "toggle-todo"
+            || sub === "set-frontmatter" || sub === "history-snapshot"
+            || sub === "history-restore" || sub === "tag-rename"
+            || sub === "tag-remove" || sub === "tag-page"
+            || sub === "sync-api" || sub === "anki-sync";
+    }
+
+    function _isSlowServeSubcmd(sub: string): bool {
+        return sub === "scan" || sub === "sync-api" || sub === "search-api" || sub === "media-search";
+    }
+
+    function _ensureServePrewarmed(): void {
+        if (!root._canUseServe() || serveProc.running)
+            return;
+        root._serveStarted = false;
+        serveProc.command = [root.binaryPath, "--serve"];
+        serveProc.stdinEnabled = true;
+        serveProc.running = true;
+    }
+
+    function _updateServeWatchdogInterval(): void {
+        let slow = false;
+        const keys = Object.keys(root._servePending);
+        for (let i = 0; i < keys.length; ++i) {
+            if (root._servePending[keys[i]]?.slow) {
+                slow = true;
+                break;
+            }
+        }
+        serveWatchdog.interval = slow ? 25000 : 10000;
+    }
+
     function _sendServeRequest(cliArgs, stdinPayload, handlers): int {
         if (!root._canUseServe())
             return 0;
         const reqId = root._serveNextId++;
+        const sub = (Array.isArray(cliArgs) && cliArgs.length > 0) ? String(cliArgs[0] ?? "") : "";
+        const mutating = root._isMutatingServeSubcmd(sub);
+        const slow = root._isSlowServeSubcmd(sub);
         const frame = { "id": reqId, "args": cliArgs };
         if (stdinPayload !== null && stdinPayload !== undefined)
             frame.stdin = String(stdinPayload);
         const line = JSON.stringify(frame) + "\n";
+        const dispatchedNow = serveProc.running && root._serveStarted;
         const pending = Object.assign({}, root._servePending);
         pending[String(reqId)] = {
             "id": reqId,
             "sentAtMs": Date.now(),
+            "mutating": mutating,
+            "slow": slow,
+            "dispatched": dispatchedNow,
             "onResult": handlers.onResult,
             "onFallback": handlers.onFallback
         };
@@ -2005,13 +2322,14 @@ Item {
             root._serveStarted = false;
             serveProc.command = [root.binaryPath, "--serve"];
             serveProc.stdinEnabled = true;
-            root._serveSendQueue.push(line);
+            root._serveSendQueue.push({ "id": reqId, "line": line });
             serveProc.running = true;
         } else if (!root._serveStarted) {
-            root._serveSendQueue.push(line);
+            root._serveSendQueue.push({ "id": reqId, "line": line });
         } else {
             serveProc.write(line);
         }
+        root._updateServeWatchdogInterval();
         serveWatchdog.restart();
         return reqId;
     }
@@ -2033,6 +2351,7 @@ Item {
         const pending = Object.assign({}, root._servePending);
         delete pending[key];
         root._servePending = pending;
+        root._updateServeWatchdogInterval();
         if (Object.keys(pending).length === 0)
             serveWatchdog.stop();
         root._serveFailures = 0;
@@ -2042,8 +2361,9 @@ Item {
             entry.onResult(payload, ok);
     }
 
-    function _failAllServePending(disableNow: bool): void {
+    function _failAllServePending(disableNow: bool, fromTimeout = false): void {
         serveWatchdog.stop();
+        serveWatchdog.interval = 10000;
         const pendingMap = root._servePending;
         root._servePending = ({});
         root._serveSendQueue = [];
@@ -2051,13 +2371,22 @@ Item {
         const keys = Object.keys(pendingMap);
         if (keys.length > 0 || disableNow) {
             root._serveFailures += 1;
-            if (disableNow || root._serveFailures >= 3)
+            if (disableNow || root._serveFailures >= 3) {
                 root._serveDisabled = true;
+                root._serveDisabledUntilMs = Date.now() + 30000;
+            }
         }
         for (let i = 0; i < keys.length; ++i) {
             const entry = pendingMap[keys[i]];
-            if (entry && typeof entry.onFallback === "function")
+            if (!entry)
+                continue;
+            // Never auto-replay a mutating request after timeout or dispatch (prevents double writes).
+            if (entry.mutating && (fromTimeout || entry.dispatched)) {
+                if (typeof entry.onResult === "function")
+                    entry.onResult({ "ok": false, "error": "Operation timed out before confirmation; please check note state before retrying" }, false);
+            } else if (typeof entry.onFallback === "function") {
                 entry.onFallback();
+            }
         }
     }
 
@@ -2215,6 +2544,23 @@ Item {
         return true;
     }
 
+    function openSourceTarget(relPath: string, page = 0): bool {
+        if (!root.vaultConfigured)
+            return false;
+        const rel = root._toVaultRelativePath(relPath);
+        if (rel.length === 0)
+            return false;
+        const p = Math.max(0, Math.round(Number(page) || 0));
+        if (rel === root.currentPath && root.activeView === "pdf" && p > 0) {
+            root._pendingPdfInitialPage = 0;
+            root.open();
+            root.pdfLoadPage(p, root.pdfDpi);
+            return true;
+        }
+        root._pendingPdfInitialPage = p;
+        return root.openNote(rel);
+    }
+
     function openExternalPath(absPath: string): bool {
         let raw = String(absPath ?? "").trim();
         if (raw.length === 0)
@@ -2232,31 +2578,47 @@ Item {
         if (expandedVault.length > 0 && expandedRaw.startsWith(expandedVault + "/")) {
             return root.openNote(expandedRaw);
         }
-        // Outside vault: safely copy into 00_Capture/Inbox without overwriting existing files, then open in Nexus.
+        // Outside vault: safely copy into configurable inbox folder without overwriting existing files, then open in Nexus.
         root.open();
-        if (!externalImportProc.running) {
-            externalImportProc.command = [
-                "/usr/bin/python3",
-                "-c",
-                "import os, pathlib, shutil, sys\n"
-                + "src = pathlib.Path(sys.argv[1]).expanduser().resolve()\n"
-                + "vault = pathlib.Path(sys.argv[2]).expanduser().resolve()\n"
-                + "if not src.is_file() or not vault.is_dir(): sys.exit(1)\n"
-                + "inbox = vault / '00_Capture' / 'Inbox'\n"
-                + "inbox.mkdir(parents=True, exist_ok=True)\n"
-                + "dst = inbox / src.name\n"
-                + "i = 1\n"
-                + "while dst.exists():\n"
-                + "    dst = inbox / f'{src.stem} ({i}){src.suffix}'\n"
-                + "    i += 1\n"
-                + "shutil.copy2(src, dst)\n"
-                + "print(dst.relative_to(vault).as_posix())\n",
-                expandedRaw,
-                expandedVault
-            ];
-            externalImportProc.running = true;
+        const rawInbox = String(Config.options?.integrations?.nexus?.inboxFolder ?? "").trim().replace(/^\/+|\/+$/g, "");
+        const inboxFolder = rawInbox.length > 0 ? rawInbox : "00_Capture/Inbox";
+        const req = { src: expandedRaw, vault: expandedVault, inbox: inboxFolder };
+        if (externalImportProc.running) {
+            root._externalImportQueue = root._externalImportQueue.concat([req]);
+            return true;
         }
+        root._startExternalImport(req);
         return true;
+    }
+
+    property var _externalImportQueue: []
+
+    function _startExternalImport(req): void {
+        if (!root._live || !req)
+            return;
+        externalImportProc.command = [
+            "/usr/bin/python3",
+            "-c",
+            "import os, pathlib, shutil, sys\n"
+            + "src = pathlib.Path(sys.argv[1]).expanduser().resolve()\n"
+            + "vault = pathlib.Path(sys.argv[2]).expanduser().resolve()\n"
+            + "rel_inbox = pathlib.PurePosixPath(sys.argv[3].strip('/') or '00_Capture/Inbox')\n"
+            + "if not src.is_file() or not vault.is_dir(): sys.exit(1)\n"
+            + "inbox = (vault / rel_inbox).resolve()\n"
+            + "if not str(inbox).startswith(str(vault) + os.sep) and inbox != vault: sys.exit(1)\n"
+            + "inbox.mkdir(parents=True, exist_ok=True)\n"
+            + "dst = inbox / src.name\n"
+            + "i = 1\n"
+            + "while dst.exists():\n"
+            + "    dst = inbox / f'{src.stem} ({i}){src.suffix}'\n"
+            + "    i += 1\n"
+            + "shutil.copy2(src, dst)\n"
+            + "print(dst.relative_to(vault).as_posix())\n",
+            req.src,
+            req.vault,
+            req.inbox
+        ];
+        externalImportProc.running = true;
     }
 
     Process {
@@ -2264,11 +2626,22 @@ Item {
         running: false
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!root._live)
+                    return;
                 const rel = String(text ?? "").trim();
                 if (rel.length > 0) {
                     root.refreshVault();
                     root.openFile(rel, true);
                 }
+            }
+        }
+        onExited: {
+            if (!root._live)
+                return;
+            if (root._externalImportQueue.length > 0) {
+                const nextReq = root._externalImportQueue[0];
+                root._externalImportQueue = root._externalImportQueue.slice(1);
+                root._startExternalImport(nextReq);
             }
         }
     }
@@ -2318,6 +2691,11 @@ Item {
         const raw = String(target ?? "").trim();
         if (raw.length === 0)
             return;
+        if (root.vaultConfigured && !root.fullIndexLoaded) {
+            root._pendingWikilinkTarget = raw;
+            root.ensureFullIndex();
+            return;
+        }
         const pipeIdx = raw.indexOf("|");
         const hashIdx = raw.indexOf("#");
         let endIdx = raw.length;
@@ -2650,10 +3028,52 @@ Item {
             root.hoverPreviewLoading = false;
             return;
         }
-        previewProc.targetKey = target;
-        previewProc.command = [root.binaryPath, "preview", "--vault", root.configuredVaultPath, "--target", target];
-        previewProc.running = true;
-        previewTimeout.restart();
+        const storePreview = payload => {
+            if (payload && payload.ok && target) {
+                const nextCache = Object.assign({}, root.hoverPreviewCache ?? ({}));
+                const order = (Array.isArray(root._hoverPreviewOrder) ? root._hoverPreviewOrder : []).filter(k => k !== target);
+                order.push(target);
+                nextCache[target] = payload;
+                while (order.length > 32) {
+                    const oldest = order.shift();
+                    delete nextCache[oldest];
+                }
+                root._hoverPreviewOrder = order;
+                root.hoverPreviewCache = nextCache;
+                root.hoverPreviewData = payload;
+            }
+            root.hoverPreviewLoading = false;
+            if (root._pendingPreviewTarget.length > 0 && root._live)
+                Qt.callLater(root._startPendingPreview);
+        };
+        const args = [root.binaryPath, "preview", "--vault", root.configuredVaultPath, "--target", target];
+        const runProcessFallback = () => {
+            if (!root._live)
+                return;
+            previewProc.targetKey = target;
+            previewProc.command = args;
+            previewProc.running = true;
+            previewTimeout.restart();
+        };
+        if (root._canUseServe()) {
+            const rid = root._sendServeRequest(args.slice(1), null, {
+                "onResult": (payload, ok) => {
+                    if (!root._live)
+                        return;
+                    if (ok && payload && payload.ok) {
+                        storePreview(payload);
+                    } else {
+                        root.hoverPreviewLoading = false;
+                        if (root._pendingPreviewTarget.length > 0)
+                            Qt.callLater(root._startPendingPreview);
+                    }
+                },
+                "onFallback": () => runProcessFallback()
+            });
+            if (rid > 0)
+                return;
+        }
+        runProcessFallback();
     }
 
     function clearHoverPreview(): void {
@@ -2697,11 +3117,32 @@ Item {
             args.push(String(Math.round(Number(spec.limit))));
         }
         root.queryLoading = true;
-        if (queryProc.running)
-            queryProc.running = false;
-        queryProc.command = args;
-        queryProc.running = true;
-        queryTimeout.restart();
+        const runProcessFallback = () => {
+            if (!root._live)
+                return;
+            if (queryProc.running)
+                queryProc.running = false;
+            queryProc.command = args;
+            queryProc.running = true;
+            queryTimeout.restart();
+        };
+        if (root._canUseServe()) {
+            const rid = root._sendServeRequest(args.slice(1), null, {
+                "onResult": (payload, ok) => {
+                    if (!root._live)
+                        return;
+                    root.queryLoading = false;
+                    if (ok && payload && payload.ok)
+                        root.queryResults = payload;
+                    else
+                        root.errorMessage = String(payload?.error ?? "Database query failed");
+                },
+                "onFallback": () => runProcessFallback()
+            });
+            if (rid > 0)
+                return;
+        }
+        runProcessFallback();
     }
 
     function saveDatabaseView(viewObj): void {
@@ -2717,9 +3158,38 @@ Item {
         root.vimStatusMessage = "Saved view: " + name;
     }
 
-    function deleteDatabaseView(name: string): void {
-        const clean = String(name ?? "").trim();
-        root.savedDatabaseViews = (Array.isArray(root.savedDatabaseViews) ? root.savedDatabaseViews : []).filter(v => String(v?.name ?? "") !== clean);
+    function renameDatabaseView(idxOrOldName, newName: string): void {
+        const clean = String(newName ?? "").trim();
+        if (!clean)
+            return;
+        const arr = (Array.isArray(root.savedDatabaseViews) ? root.savedDatabaseViews : []).slice();
+        let targetIdx = -1;
+        if (typeof idxOrOldName === "number")
+            targetIdx = Math.round(idxOrOldName);
+        else
+            targetIdx = arr.findIndex(v => String(v?.name ?? "") === String(idxOrOldName ?? "").trim());
+        if (targetIdx < 0 || targetIdx >= arr.length)
+            return;
+        arr[targetIdx] = Object.assign({}, arr[targetIdx], { "name": clean });
+        root.savedDatabaseViews = arr;
+        root._saveWorkspacePrefs();
+        root.vimStatusMessage = "Renamed view: " + clean;
+    }
+
+    function deleteDatabaseView(nameOrIdx): void {
+        const arr = Array.isArray(root.savedDatabaseViews) ? root.savedDatabaseViews : [];
+        if (typeof nameOrIdx === "number") {
+            const idx = Math.round(nameOrIdx);
+            if (idx >= 0 && idx < arr.length) {
+                const copy = arr.slice();
+                copy.splice(idx, 1);
+                root.savedDatabaseViews = copy;
+                root._saveWorkspacePrefs();
+            }
+            return;
+        }
+        const clean = String(nameOrIdx ?? "").trim();
+        root.savedDatabaseViews = arr.filter(v => String(v?.name ?? "") !== clean);
         root._saveWorkspacePrefs();
     }
 
@@ -2814,18 +3284,64 @@ Item {
         root.loadNoteHistory(root.currentPath);
     }
 
+    function _handleHistoryPayload(opKind: string, targetPath: string, payload): void {
+        if (!payload || !payload.ok) {
+            root.vimStatusMessage = String(payload?.error ?? "History operation failed");
+            return;
+        }
+        if (opKind === "snapshot") {
+            root.vimStatusMessage = "Snapshot saved for " + targetPath;
+            root.loadNoteHistory(targetPath);
+        } else if (opKind === "list") {
+            const revs = Array.isArray(payload.revisions) ? payload.revisions : [];
+            root.historyRevisions = revs;
+            if (revs.length > 0 && revs[0]?.revId)
+                Qt.callLater(() => root.diffNoteRevision(String(revs[0].revId), targetPath));
+        } else if (opKind === "diff") {
+            root.historyDiffText = String(payload.diff ?? "");
+        } else if (opKind === "restore") {
+            const target = String(payload.relPath ?? targetPath);
+            root.vimStatusMessage = "Restored revision for " + target;
+            root.noteHistoryRestored(target);
+            root.openFile(target, false);
+            root.loadNoteHistory(target);
+        }
+    }
+
+    function _runHistoryOp(opKind: string, target: string, args): void {
+        const runProcessFallback = () => {
+            if (!root._live)
+                return;
+            if (historyProc.running)
+                historyProc.running = false;
+            historyProc.opKind = opKind;
+            historyProc.targetPath = target;
+            historyProc.command = args;
+            historyProc.running = true;
+            historyTimeout.restart();
+        };
+        if (root._canUseServe()) {
+            const rid = root._sendServeRequest(args.slice(1), null, {
+                "onResult": (payload, ok) => {
+                    if (!root._live)
+                        return;
+                    root.historyLoading = false;
+                    root._handleHistoryPayload(opKind, target, ok ? payload : { "ok": false, "error": payload?.error });
+                },
+                "onFallback": () => runProcessFallback()
+            });
+            if (rid > 0)
+                return;
+        }
+        runProcessFallback();
+    }
+
     function snapshotCurrentNote(label = "Manual snapshot"): void {
         const target = String(root.currentPath ?? "").trim();
         if (!root.vaultConfigured || !target)
             return;
         root.historyLoading = true;
-        if (historyProc.running)
-            historyProc.running = false;
-        historyProc.opKind = "snapshot";
-        historyProc.targetPath = target;
-        historyProc.command = [root.binaryPath, "history-snapshot", "--vault", root.configuredVaultPath, "--path", target, "--label", String(label || "Manual snapshot")];
-        historyProc.running = true;
-        historyTimeout.restart();
+        root._runHistoryOp("snapshot", target, [root.binaryPath, "history-snapshot", "--vault", root.configuredVaultPath, "--path", target, "--label", String(label || "Manual snapshot")]);
     }
 
     function loadNoteHistory(relPath = ""): void {
@@ -2836,13 +3352,7 @@ Item {
         root.historyRevisions = [];
         root.historySelectedRevId = "";
         root.historyDiffText = "";
-        if (historyProc.running)
-            historyProc.running = false;
-        historyProc.opKind = "list";
-        historyProc.targetPath = target;
-        historyProc.command = [root.binaryPath, "history-list", "--vault", root.configuredVaultPath, "--path", target];
-        historyProc.running = true;
-        historyTimeout.restart();
+        root._runHistoryOp("list", target, [root.binaryPath, "history-list", "--vault", root.configuredVaultPath, "--path", target]);
     }
 
     function diffNoteRevision(revId: string, relPath = ""): void {
@@ -2852,13 +3362,7 @@ Item {
             return;
         root.historySelectedRevId = rev;
         root.historyLoading = true;
-        if (historyProc.running)
-            historyProc.running = false;
-        historyProc.opKind = "diff";
-        historyProc.targetPath = target;
-        historyProc.command = [root.binaryPath, "history-diff", "--vault", root.configuredVaultPath, "--path", target, "--rev", rev];
-        historyProc.running = true;
-        historyTimeout.restart();
+        root._runHistoryOp("diff", target, [root.binaryPath, "history-diff", "--vault", root.configuredVaultPath, "--path", target, "--rev", rev]);
     }
 
     function restoreNoteRevision(revId: string, relPath = ""): void {
@@ -2867,23 +3371,23 @@ Item {
         if (!root.vaultConfigured || !target || !rev)
             return;
         root.historyLoading = true;
-        if (historyProc.running)
-            historyProc.running = false;
-        historyProc.opKind = "restore";
-        historyProc.targetPath = target;
-        historyProc.command = [root.binaryPath, "history-restore", "--vault", root.configuredVaultPath, "--path", target, "--rev", rev];
-        historyProc.running = true;
-        historyTimeout.restart();
+        root._runHistoryOp("restore", target, [root.binaryPath, "history-restore", "--vault", root.configuredVaultPath, "--path", target, "--rev", rev]);
     }
 
     function pdfLoadInfo(absPath: string): void {
         const clean = String(absPath ?? "").trim();
         if (!clean)
             return;
+        if (root.pdfLastTarget !== clean) {
+            root._pdfPageCache = ({});
+            root._pdfPageCacheOrder = [];
+        }
         root.pdfLastTarget = clean;
         root.pdfInfo = null;
         root.pdfPageImageUrl = "";
         root.pdfExtractedText = "";
+        root.pdfSearchResults = [];
+        root.pdfSearchBusy = false;
         root.pdfCurrentPage = 1;
         root.pdfBusy = true;
         if (pdfProc.running)
@@ -2892,6 +3396,37 @@ Item {
         pdfProc.command = ["python3", root.pdfHelperPath, "info", "--pdf", clean];
         pdfProc.running = true;
         pdfTimeout.restart();
+    }
+
+    function _storePdfCache(target: string, page: int, dpi: int, url: string): void {
+        if (!target || !url)
+            return;
+        const key = target + "|" + String(page) + "|" + String(dpi);
+        const next = Object.assign({}, root._pdfPageCache ?? ({}));
+        const order = (Array.isArray(root._pdfPageCacheOrder) ? root._pdfPageCacheOrder : []).filter(k => k !== key);
+        order.push(key);
+        next[key] = url;
+        while (order.length > 24) {
+            const oldest = order.shift();
+            delete next[oldest];
+        }
+        root._pdfPageCacheOrder = order;
+        root._pdfPageCache = next;
+    }
+
+    function _prefetchNextPdfPage(target: string, page: int, dpi: int): void {
+        const maxPages = Math.max(1, Number(root.pdfInfo?.pages ?? 1));
+        if (!target || page >= maxPages || pdfPrefetchProc.running)
+            return;
+        const nextP = page + 1;
+        const key = target + "|" + String(nextP) + "|" + String(dpi);
+        if (root._pdfPageCache && root._pdfPageCache[key])
+            return;
+        pdfPrefetchProc._target = target;
+        pdfPrefetchProc._page = nextP;
+        pdfPrefetchProc._dpi = dpi;
+        pdfPrefetchProc.command = ["python3", root.pdfHelperPath, "render", "--pdf", target, "--page", String(nextP), "--dpi", String(dpi)];
+        pdfPrefetchProc.running = true;
     }
 
     function pdfLoadPage(page = 1, dpi = -1): void {
@@ -2903,13 +3438,40 @@ Item {
         const d = dpi > 0 ? Math.max(72, Math.min(288, Math.round(Number(dpi)))) : root.pdfDpi;
         root.pdfCurrentPage = p;
         root.pdfDpi = d;
+        const cacheKey = target + "|" + String(p) + "|" + String(d);
+        if (root._pdfPageCache && root._pdfPageCache[cacheKey]) {
+            root.pdfPageImageUrl = root._pdfPageCache[cacheKey];
+            root.pdfBusy = false;
+            root._prefetchNextPdfPage(target, p, d);
+            return;
+        }
         root.pdfBusy = true;
         if (pdfProc.running)
             pdfProc.running = false;
         pdfProc.opKind = "render";
+        pdfProc._target = target;
+        pdfProc._page = p;
+        pdfProc._dpi = d;
         pdfProc.command = ["python3", root.pdfHelperPath, "render", "--pdf", target, "--page", String(p), "--dpi", String(d)];
         pdfProc.running = true;
         pdfTimeout.restart();
+    }
+
+    function pdfSearchDocument(query: string): void {
+        const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
+        const q = String(query ?? "").trim();
+        if (!target || q.length < 2) {
+            root.pdfSearchResults = [];
+            root.pdfSearchBusy = false;
+            return;
+        }
+        root.pdfSearchBusy = true;
+        root._pdfSearchTarget = target;
+        if (pdfSearchProc.running)
+            pdfSearchProc.running = false;
+        pdfSearchProc._target = target;
+        pdfSearchProc.command = ["python3", root.pdfHelperPath, "search", "--pdf", target, "--query", q];
+        pdfSearchProc.running = true;
     }
 
     function pdfExtractPageText(page = -1): void {
@@ -3697,6 +4259,8 @@ Item {
     function searchVault(query: string): void {
         root.searchQuery = String(query ?? "");
         const trimmed = root.searchQuery.trim();
+        if (trimmed.length > 0 && !root.fullIndexLoaded)
+            root.ensureFullIndex();
         root._searchGeneration += 1;
         root._pendingSearch = root.vaultConfigured && trimmed.length > 0
             ? { "generation": root._searchGeneration, "vault": root.configuredVaultPath, "query": trimmed }
@@ -3949,10 +4513,23 @@ Item {
         return true;
     }
 
-    function syncDocumentFlashcardsToSpacedRepetition(): int {
-        if (!root.currentDoc)
-            return 0;
-        const sr = HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
+    property var _pendingSrFlashcardSync: null
+
+    Connections {
+        target: HostServices.AlisIntergration
+        function onSpacedRepetitionChanged(): void {
+            root._tryFlushPendingSrFlashcardSync();
+        }
+    }
+
+    Connections {
+        target: HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null
+        function onReadyChanged(): void {
+            root._tryFlushPendingSrFlashcardSync();
+        }
+    }
+
+    function _srCardsDedupeSets(sr): var {
         const existingBasic = Object.create(null);
         const existingCloze = Object.create(null);
         const curCards = Array.isArray(sr?.cards) ? sr.cards : [];
@@ -3960,13 +4537,112 @@ Item {
             const c = curCards[i];
             if (!c)
                 continue;
-            const fk = String(c.front ?? "").trim() + "||" + String(c.back ?? "").trim();
-            if (fk !== "||")
-                existingBasic[fk] = true;
-            const ck = String(c.clozeText ?? "").trim();
+            const frontKey = String(c.front ?? c.term ?? "").trim().toLowerCase() + "||" + String(c.back ?? "").trim().toLowerCase();
+            if (frontKey !== "||")
+                existingBasic[frontKey] = true;
+            const ck = String(c.clozeText ?? "").trim().toLowerCase();
             if (ck.length > 0)
                 existingCloze[ck] = true;
         }
+        return { "basic": existingBasic, "cloze": existingCloze };
+    }
+
+    function _tryFlushPendingSrFlashcardSync(): void {
+        if (!root._live || !root._pendingSrFlashcardSync)
+            return;
+        const sr = HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
+        if (!sr || (sr.ready !== undefined && sr.ready !== true) || typeof sr.importQuickText !== "function")
+            return;
+        const job = root._pendingSrFlashcardSync;
+        root._pendingSrFlashcardSync = null;
+        const seen = root._srCardsDedupeSets(sr);
+        const dedupedBasic = [];
+        for (let i = 0; i < (job.basicLines?.length ?? 0); ++i) {
+            const ln = String(job.basicLines[i] ?? "").trim();
+            const sep = ln.indexOf(" :: ");
+            const fk = sep >= 0
+                ? (ln.slice(0, sep).trim().toLowerCase() + "||" + ln.slice(sep + 4).trim().toLowerCase())
+                : ln.toLowerCase();
+            if (ln && !seen.basic[fk]) {
+                seen.basic[fk] = true;
+                dedupedBasic.push(ln);
+            }
+        }
+        const dedupedCloze = [];
+        for (let i = 0; i < (job.clozeLines?.length ?? 0); ++i) {
+            const ln = String(job.clozeLines[i] ?? "").trim();
+            const ck = ln.toLowerCase();
+            if (ln && !seen.cloze[ck]) {
+                seen.cloze[ck] = true;
+                dedupedCloze.push(ln);
+            }
+        }
+        if (dedupedBasic.length === 0 && dedupedCloze.length === 0) {
+            root.vimStatusMessage = "Flashcards already synced to Spaced Repetition";
+            return;
+        }
+        const lang = String(sr.options?.defaultLanguage ?? "en").trim() || "en";
+        const srcMeta = job.sourceRelPath
+            ? ({ sourceRelPath: String(job.sourceRelPath), sourcePage: Math.max(0, Number(job.sourcePage ?? 0) || 0) })
+            : null;
+        let count = 0;
+        if (dedupedBasic.length > 0)
+            count += Number(sr.importQuickText(dedupedBasic.join("\n"), job.deckName, lang, "knowledge", srcMeta) || 0);
+        if (dedupedCloze.length > 0)
+            count += Number(sr.importQuickText(dedupedCloze.join("\n"), job.deckName, lang, "cloze", srcMeta) || 0);
+        root.vimStatusMessage = "Synced " + count + " new flashcards to Spaced Repetition";
+    }
+
+    function sendTextToSpacedRepetition(frontText: string, backText = "", isCloze = false): bool {
+        const cleanFront = String(frontText ?? "").trim();
+        const cleanBack = String(backText ?? "").trim();
+        if (!cleanFront.length)
+            return false;
+        const sr = HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
+        const deckName = String(root.currentDoc?.title ?? "Nexus").trim() || "Nexus";
+        const sourceRel = String(root.currentPath || root.currentDoc?.relPath || "").trim();
+        const sourcePg = (root.activeView === "pdf" || sourceRel.toLowerCase().endsWith(".pdf"))
+            ? Math.max(1, Number(root.pdfCurrentPage || 1))
+            : 0;
+        const srcMeta = sourceRel.length > 0 ? ({ sourceRelPath: sourceRel, sourcePage: sourcePg }) : null;
+        const useCloze = Boolean(isCloze) || cleanFront.indexOf("{{c") !== -1 || cleanBack.length === 0;
+        const line = useCloze
+            ? (cleanFront.indexOf("{{c") !== -1 ? cleanFront : ("{{c1::" + cleanFront + "}}"))
+            : (cleanFront + " :: " + cleanBack);
+        if (sr && (sr.ready === undefined || sr.ready === true) && typeof sr.importQuickText === "function") {
+            const lang = String(sr.options?.defaultLanguage ?? "en").trim() || "en";
+            const count = Number(sr.importQuickText(line, deckName, lang, useCloze ? "cloze" : "knowledge", srcMeta) || 0);
+            root.vimStatusMessage = count > 0
+                ? ("Sent " + count + " card to Spaced Repetition")
+                : "Card already exists in Spaced Repetition";
+            return count > 0;
+        }
+        if (HostServices.AlisIntergration?.spacedRepetitionEnabled) {
+            root._pendingSrFlashcardSync = {
+                deckName: deckName,
+                sourceRelPath: sourceRel,
+                sourcePage: sourcePg,
+                basicLines: useCloze ? [] : [line],
+                clozeLines: useCloze ? [line] : []
+            };
+            if (sr && sr.ready === false && typeof sr.ensureLoaded === "function")
+                sr.ensureLoaded();
+            else if (typeof HostServices.AlisIntergration?.demandSpacedRepetition === "function")
+                HostServices.AlisIntergration.demandSpacedRepetition();
+            root.vimStatusMessage = "Loading Spaced Repetition to add flashcard…";
+            return true;
+        }
+        root.vimStatusMessage = "Enable Spaced Repetition integration first";
+        return false;
+    }
+
+    function syncDocumentFlashcardsToSpacedRepetition(): int {
+        if (!root.currentDoc)
+            return 0;
+        const sr = HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
+        const seen = root._srCardsDedupeSets(sr);
+        const existingBasic = seen.basic;
+        const existingCloze = seen.cloze;
         const basicLines = [];
         const clozeLines = [];
         const docCards = Array.isArray(root.currentDoc.flashcards) ? root.currentDoc.flashcards : [];
@@ -3978,12 +4654,13 @@ Item {
             const rawBack = String(card.back ?? "").trim();
             const rawCloze = String(card.clozeText ?? (rawFront.indexOf("{{c") !== -1 ? rawFront : "")).trim();
             if (rawCloze.indexOf("{{c") !== -1) {
-                if (!existingCloze[rawCloze]) {
-                    existingCloze[rawCloze] = true;
+                const ck = rawCloze.toLowerCase();
+                if (!existingCloze[ck]) {
+                    existingCloze[ck] = true;
                     clozeLines.push(rawCloze);
                 }
             } else if (rawFront.length > 0 && rawBack.length > 0) {
-                const key = rawFront + "||" + rawBack;
+                const key = rawFront.toLowerCase() + "||" + rawBack.toLowerCase();
                 if (!existingBasic[key]) {
                     existingBasic[key] = true;
                     basicLines.push(rawFront + " :: " + rawBack);
@@ -3993,8 +4670,9 @@ Item {
         const contentLines = String(root.currentDoc.content ?? "").split(/\r?\n/);
         for (let i = 0; i < contentLines.length; ++i) {
             const trimmed = contentLines[i].trim().replace(/^[-*+]\s+/, "");
-            if (/\{\{c\d+::[^}]+\}\}/.test(trimmed) && !existingCloze[trimmed]) {
-                existingCloze[trimmed] = true;
+            const ck = trimmed.toLowerCase();
+            if (/\{\{c\d+::[^}]+\}\}/.test(trimmed) && !existingCloze[ck]) {
+                existingCloze[ck] = true;
                 clozeLines.push(trimmed);
             }
         }
@@ -4002,16 +4680,33 @@ Item {
             root.vimStatusMessage = docCards.length > 0 ? "Flashcards already synced to Spaced Repetition" : "No flashcards found in current note";
             return 0;
         }
-        if (sr && typeof sr.importQuickText === "function") {
-            const deckName = String(root.currentDoc.title ?? "Nexus").trim() || "Nexus";
+        const deckName = String(root.currentDoc.title ?? "Nexus").trim() || "Nexus";
+        const sourceRel = String(root.currentPath || root.currentDoc?.relPath || "").trim();
+        const srcMeta = sourceRel.length > 0 ? ({ sourceRelPath: sourceRel, sourcePage: 0 }) : null;
+        if (sr && (sr.ready === undefined || sr.ready === true) && typeof sr.importQuickText === "function") {
             const lang = String(sr.options?.defaultLanguage ?? "en").trim() || "en";
             let count = 0;
             if (basicLines.length > 0)
-                count += Number(sr.importQuickText(basicLines.join("\n"), deckName, lang, "knowledge") || 0);
+                count += Number(sr.importQuickText(basicLines.join("\n"), deckName, lang, "knowledge", srcMeta) || 0);
             if (clozeLines.length > 0)
-                count += Number(sr.importQuickText(clozeLines.join("\n"), deckName, lang, "cloze") || 0);
+                count += Number(sr.importQuickText(clozeLines.join("\n"), deckName, lang, "cloze", srcMeta) || 0);
             root.vimStatusMessage = "Synced " + count + " new flashcards to Spaced Repetition";
             return count;
+        }
+        if (HostServices.AlisIntergration?.spacedRepetitionEnabled) {
+            root._pendingSrFlashcardSync = {
+                deckName: deckName,
+                sourceRelPath: sourceRel,
+                sourcePage: 0,
+                basicLines: basicLines,
+                clozeLines: clozeLines
+            };
+            if (sr && sr.ready === false && typeof sr.ensureLoaded === "function")
+                sr.ensureLoaded();
+            else if (typeof HostServices.AlisIntergration?.demandSpacedRepetition === "function")
+                HostServices.AlisIntergration.demandSpacedRepetition();
+            root.vimStatusMessage = "Loading Spaced Repetition to sync flashcards…";
+            return 0;
         }
         root.vimStatusMessage = "Enable Spaced Repetition integration to sync flashcards";
         return 0;
@@ -4668,13 +5363,17 @@ Item {
         repeat: false
         onTriggered: {
             if (root._live && root.vaultConfigured) {
-                // When closed and vaultCacheFileView already hydrated the index,
-                // defer live CLI scanning until the user opens Nexus so startup stays 100% silent & stutter-free.
-                if (!root.vaultLoaded || root._loadedVaultPath !== root.configuredVaultPath) {
-                    root.refreshVault();
-                }
-                if (root.isOpen && (!root._calendarLoadedFromCli || root._loadedVaultPath !== root.configuredVaultPath)) {
-                    root.refreshCalendar(root.calendarYear, root.calendarMonth);
+                const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+                const summaryFresh = root.vaultLoaded
+                    && root._loadedVaultPath === root.configuredVaultPath
+                    && String(root.todayJournalInfo?.date ?? "") === todayIso;
+                if (root.isOpen) {
+                    if (!root.fullIndexLoaded || root._loadedVaultPath !== root.configuredVaultPath)
+                        root.refreshVault();
+                    if (!root._calendarLoadedFromCli || root._loadedVaultPath !== root.configuredVaultPath)
+                        root.refreshCalendar(root.calendarYear, root.calendarMonth);
+                } else if (!summaryFresh) {
+                    root.refreshVaultSummary();
                 }
             }
         }
@@ -4683,13 +5382,20 @@ Item {
     onConfiguredVaultPathChanged: {
         if (root.configuredVaultPath !== root._loadedVaultPath) {
             root.vaultLoaded = false;
+            root.fullIndexLoaded = false;
+            root._wantFullIndex = false;
+            root._pendingWikilinkTarget = "";
+            root._pendingOpenCanvas = false;
             root._calendarLoadedFromCli = false;
         }
         if (root.vaultConfigured) {
             if (root.isOpen) {
+                root.ensureFullIndex();
                 root.refreshVault();
                 root.refreshCalendar(root.calendarYear, root.calendarMonth);
             } else {
+                if (root._canUseScanCache())
+                    root._startCacheRead("summary", false);
                 prewarmTimer.restart();
             }
         }
@@ -4743,11 +5449,42 @@ Item {
         ].join("|");
     }
 
+    function _applySummaryPayload(payload, fromCache = false): void {
+        if (!payload || !payload.ok)
+            return;
+        root.vaultName = String(payload.vaultName ?? "Vault");
+        root.dailySchedule = payload.dailySchedule ?? root.dailySchedule;
+        root.allWeekdaysSchedule = payload.allWeekdaysSchedule ?? ({});
+        if (payload.todayJournal && typeof payload.todayJournal === "object") {
+            root.todayJournalInfo = payload.todayJournal;
+        }
+        root.financeSummary = payload.financeSummary ?? root.financeSummary;
+        root.vaultHotkeys = payload.vaultHotkeys ?? root.vaultHotkeys;
+        root.homepageCoverUrl = String(payload.homepageCoverUrl ?? "");
+        root.homepagePhotoUrl = String(payload.homepagePhotoUrl ?? payload.homepageCoverUrl ?? "");
+        root.weatherLocation = String(payload.weatherLocation ?? "Can Tho, VN");
+        root.globeSettings = payload.globeSettings ?? root.globeSettings;
+        root.stats = payload.stats ?? root.stats;
+        root._loadedVaultPath = root.configuredVaultPath;
+        root.vaultLoaded = true;
+        root.errorMessage = "";
+        if (!fromCache) {
+            root._lastScanDoneMs = Date.now();
+            root._syncScannedJournalCheckIn(root.todayJournalInfo);
+            if (root._plannerRangeStart.length > 0 && root._plannerRangeEnd.length > 0)
+                root.refreshPlannerRange(root._plannerRangeStart, root._plannerRangeEnd);
+        } else if (Persistent.ready) {
+            const todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd");
+            if (String(root.todayJournalInfo?.date ?? "") === todayIso)
+                root._syncScannedJournalCheckIn(root.todayJournalInfo);
+        }
+    }
+
     function _applyScanPayload(payload, fromCache = false): void {
         if (!payload || !payload.ok)
             return;
         const nextDigest = root._computeScanDigest(payload);
-        if (!fromCache && root.vaultLoaded && root._loadedVaultPath === root.configuredVaultPath
+        if (!fromCache && root.fullIndexLoaded && root._loadedVaultPath === root.configuredVaultPath
                 && nextDigest.length > 0 && nextDigest === root._lastAppliedScanDigest) {
             root._lastScanDoneMs = Date.now();
             root.errorMessage = "";
@@ -4789,9 +5526,25 @@ Item {
         root.collections = payload.collections ?? root.collections;
         root.stats = payload.stats ?? root.stats;
         root._loadedVaultPath = root.configuredVaultPath;
+        root.fullIndexLoaded = true;
         root.vaultLoaded = true;
         root.errorMessage = "";
         root._rebuildVisibleTreeRows();
+        if (root._pendingWikilinkTarget.length > 0) {
+            const pendingTarget = root._pendingWikilinkTarget;
+            root._pendingWikilinkTarget = "";
+            Qt.callLater(() => {
+                if (root._live && root.fullIndexLoaded)
+                    root.followWikilink(pendingTarget);
+            });
+        }
+        if (root._pendingOpenCanvas) {
+            root._pendingOpenCanvas = false;
+            Qt.callLater(() => {
+                if (root._live && root.fullIndexLoaded)
+                    root.openCanvasView("");
+            });
+        }
         if (!fromCache) {
             root._lastScanDoneMs = Date.now();
             root._syncScannedJournalCheckIn(root.todayJournalInfo);
@@ -4802,14 +5555,13 @@ Item {
 
     Timer {
         id: sleepResumeWatchdog
-        interval: (scanProc.running || docProc.running || calendarProc.running) ? 5000 : 60000
+        interval: 5000
         repeat: true
-        running: root._live && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1"
+        running: root._live
+            && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1"
+            && (scanProc.running || docProc.running || calendarProc.running)
         onTriggered: {
             const now = Date.now();
-            const prevHeartbeatMs = root._lastHeartbeatMs;
-            const delta = now - prevHeartbeatMs;
-            root._lastHeartbeatMs = now;
             if (scanProc.running && (now - root._scanStartedAtMs > 11000)) {
                 scanProc.running = false;
             }
@@ -4819,48 +5571,122 @@ Item {
             if (calendarProc.running && (now - root._calendarStartedAtMs > 11000)) {
                 calendarProc.running = false;
             }
-            // If wall clock jumped >35s past the active timer interval (suspend/sleep), refresh cleanly
-            // immediately if Nexus is open, or defer until next open() while hidden.
-            const expectedIntervalMs = Math.max(5000, sleepResumeWatchdog.interval);
-            const suspendJumpThresholdMs = expectedIntervalMs + 35000;
-            if (prevHeartbeatMs > 0 && delta > suspendJumpThresholdMs && root.vaultConfigured) {
-                if (root.isOpen) {
-                    root._needsPostSleepRefresh = false;
-                    root.refreshVault();
-                    root.refreshCalendar(root.calendarYear, root.calendarMonth);
-                } else {
-                    root._needsPostSleepRefresh = true;
-                }
+        }
+    }
+
+    Connections {
+        target: HostServices.Idle ?? null
+        ignoreUnknownSignals: true
+        function onResumed(): void {
+            if (!root._live || !root.vaultConfigured)
+                return;
+            if (root.isOpen) {
+                root._needsPostSleepRefresh = false;
+                root.refreshVault();
+                root.refreshCalendar(root.calendarYear, root.calendarMonth);
+            } else {
+                root._needsPostSleepRefresh = true;
             }
+        }
+    }
+
+    Connections {
+        target: HostServices.DateTime ?? null
+        ignoreUnknownSignals: true
+        function onTodayDateChanged(): void {
+            if (!root._live || !root.vaultConfigured)
+                return;
+            if (root.isOpen) {
+                root.refreshCalendar(root.calendarYear, root.calendarMonth);
+            } else {
+                root._needsPostSleepRefresh = true;
+            }
+        }
+    }
+
+    Connections {
+        target: HostServices.MemoryPressureService ?? null
+        ignoreUnknownSignals: true
+        function onPressureExceeded(): void {
+            if (!root._live || root.isOpen)
+                return;
+            root.hoverPreviewCache = ({});
+            root._hoverPreviewOrder = [];
+            root._pdfPageCache = ({});
+            root._pdfPageCacheOrder = [];
+            root.searchApiResults = [];
+            root.historyRevisions = [];
+            root.historyDiffText = "";
+            root.pdfSearchResults = [];
         }
     }
 
     FileView {
         id: vaultCacheFileView
-        path: Qt.resolvedUrl(root._useLegacyVaultCacheFallback ? root.vaultCachePath : `${root.vaultCachePath}.ui.json`)
+        path: ""
         watchChanges: false
         printErrors: false
         onLoadFailed: {
-            if (!root._useLegacyVaultCacheFallback)
-                root._useLegacyVaultCacheFallback = true;
+            if (root._cacheExpectedUrl.length > 0 && String(vaultCacheFileView.path) !== root._cacheExpectedUrl)
+                return;
+            const mode = root._cacheLoadMode;
+            const isLive = root._cacheLoadIsLiveRefresh;
+            const gen = root._cacheReadGen;
+            root._cacheLoadMode = "";
+            root._cacheExpectedUrl = "";
+            root._cacheLoadIsLiveRefresh = false;
+            if (mode === "full" && !isLive) {
+                root._startCacheRead("legacy", false);
+                return;
+            }
+            root._scheduleCachePathClear(gen);
+            root._cacheHydrating = false;
+            if ((mode === "full" || mode === "legacy") && !root.fullIndexLoaded && !root._scanActive) {
+                root.refreshVault();
+            }
         }
         onLoaded: {
-            if (root.vaultLoaded || !root.vaultConfigured)
+            if (root._cacheExpectedUrl.length > 0 && String(vaultCacheFileView.path) !== root._cacheExpectedUrl)
                 return;
+            const mode = root._cacheLoadMode;
+            const isLive = root._cacheLoadIsLiveRefresh;
+            const gen = root._cacheReadGen;
+            const raw = vaultCacheFileView.text();
+            root._cacheLoadMode = "";
+            root._cacheExpectedUrl = "";
+            root._cacheLoadIsLiveRefresh = false;
+            if (!root._live || !root.vaultConfigured) {
+                root._scheduleCachePathClear(gen);
+                root._cacheHydrating = false;
+                return;
+            }
             try {
-                const raw = vaultCacheFileView.text();
-                if (!raw || raw.trim().length === 0) {
-                    if (!root._useLegacyVaultCacheFallback)
-                        root._useLegacyVaultCacheFallback = true;
-                    return;
-                }
+                if (!raw || raw.trim().length === 0)
+                    throw new Error("empty");
                 const parsed = JSON.parse(raw);
                 if (parsed && parsed.ok && String(parsed.vaultPath ?? "") === root.configuredVaultPath) {
-                    root._applyScanPayload(parsed, true);
+                    if (mode === "summary") {
+                        if (!root.fullIndexLoaded || isLive)
+                            root._applySummaryPayload(parsed, !isLive);
+                    } else if (parsed.summaryOnly !== true) {
+                        root._applyScanPayload(parsed, !isLive);
+                    } else {
+                        throw new Error("unexpected-summary-in-full-mode");
+                    }
+                    // Clear path asynchronously right after parse so Qt drops the large file buffer cleanly.
+                    root._scheduleCachePathClear(gen);
+                    root._cacheHydrating = false;
+                    return;
                 }
-            } catch (e) {
-                if (!root._useLegacyVaultCacheFallback)
-                    root._useLegacyVaultCacheFallback = true;
+            } catch (e) {}
+            if (mode === "full" && !isLive) {
+                root._startCacheRead("legacy", false);
+                return;
+            }
+            root._scheduleCachePathClear(gen);
+            root._cacheHydrating = false;
+            if ((mode === "full" || mode === "legacy") && !root.fullIndexLoaded && !root._scanActive) {
+                root.refreshVault();
             }
         }
     }
@@ -4873,29 +5699,15 @@ Item {
         }
         onExited: (code, status) => {
             scanTimeout.stop();
+            if (!root._live)
+                return;
             try {
                 const payload = JSON.parse(scanStdoutCollector.text);
-                if (payload && payload.ok) {
-                    if (payload.unchanged === true) {
-                        root._lastScanDoneMs = Date.now();
-                        root.errorMessage = "";
-                        root._syncScannedJournalCheckIn(root.todayJournalInfo);
-                    } else {
-                        root._applyScanPayload(payload, false);
-                    }
-                } else {
-                    root.errorMessage = String(payload?.error ?? "Could not scan vault");
-                }
+                root._handleScanPayloadResult(payload);
             } catch (e) {
                 root.errorMessage = "Could not parse vault index";
             }
-            if (root._rescanQueued && root._live) {
-                root._rescanQueued = false;
-                Qt.callLater(() => {
-                    if (root._live)
-                        root.refreshVault();
-                });
-            }
+            root._flushQueuedRescan();
         }
     }
 
@@ -4909,7 +5721,7 @@ Item {
                     try { serveProc.signal(15); } catch (_e) {}
                     serveProc.running = false;
                 }
-                root._failAllServePending(false);
+                root._failAllServePending(false, true);
             }
         }
     }
@@ -4925,21 +5737,27 @@ Item {
             root._serveStarted = true;
             const queued = root._serveSendQueue.slice();
             root._serveSendQueue = [];
-            for (let i = 0; i < queued.length; ++i)
-                serveProc.write(queued[i]);
+            const pending = root._servePending;
+            for (let i = 0; i < queued.length; ++i) {
+                const item = queued[i];
+                const key = String(item?.id ?? "");
+                if (pending && pending[key])
+                    pending[key].dispatched = true;
+                serveProc.write(String(item?.line ?? item ?? ""));
+            }
         }
         onRunningChanged: {
             if (!running && !root._serveStarted && Object.keys(root._servePending).length > 0) {
                 Qt.callLater(() => {
-                    if (!serveProc.running && !root._serveStarted && Object.keys(root._servePending).length > 0)
-                        root._failAllServePending(true);
+                    if (root._live && !serveProc.running && !root._serveStarted && Object.keys(root._servePending).length > 0)
+                        root._failAllServePending(true, false);
                 });
             }
         }
         onExited: (code, status) => {
             root._serveStarted = false;
             if (root._live && Object.keys(root._servePending).length > 0)
-                root._failAllServePending(false);
+                root._failAllServePending(false, false);
         }
     }
 
@@ -5445,6 +6263,8 @@ Item {
             docTimeout.stop();
             const req = root._activeDocReq;
             root._activeDocReq = null;
+            if (!root._live)
+                return;
             let payload = null;
             let parseFailed = false;
             if (!(req && req.kind === "history-snapshot")) {
@@ -5476,6 +6296,8 @@ Item {
         }
         onExited: (code, status) => {
             calendarTimeout.stop();
+            if (!root._live)
+                return;
             try {
                 root._applyCalendarPayload(JSON.parse(calendarStdoutCollector.text));
             } catch (e) {}
@@ -5504,12 +6326,12 @@ Item {
             // this exact unstarted request before releasing the queue.
             const request = searchProc.request;
             Qt.callLater(() => {
-                if (!searchProc.running && searchProc.inFlight && !searchProc.started
+                if (root._live && !searchProc.running && searchProc.inFlight && !searchProc.started
                     && searchProc.request === request) {
                     searchTimeout.stop();
                     searchProc.inFlight = false;
                     searchProc.request = null;
-                    Qt.callLater(root._startPendingSearch);
+                    Qt.callLater(() => { if (root._live) root._startPendingSearch(); });
                 }
             });
         }
@@ -5521,10 +6343,12 @@ Item {
             const request = searchProc.request;
             searchProc.inFlight = false;
             searchProc.request = null;
+            if (!root._live)
+                return;
             try {
                 root._applySearchPayload(request, code === 0, JSON.parse(searchStdoutCollector.text));
             } catch (e) {}
-            Qt.callLater(root._startPendingSearch);
+            Qt.callLater(() => { if (root._live) root._startPendingSearch(); });
         }
     }
 
@@ -5550,13 +6374,13 @@ Item {
         onRunningChanged: if (!running && inFlight && !started) {
             const request = apiSearchProc.request;
             Qt.callLater(() => {
-                if (!apiSearchProc.running && apiSearchProc.inFlight && !apiSearchProc.started
+                if (root._live && !apiSearchProc.running && apiSearchProc.inFlight && !apiSearchProc.started
                     && apiSearchProc.request === request) {
                     apiSearchTimeout.stop();
                     apiSearchProc.inFlight = false;
                     apiSearchProc.request = null;
                     root.searchApiLoading = false;
-                    Qt.callLater(root._startPendingApiSearch);
+                    Qt.callLater(() => { if (root._live) root._startPendingApiSearch(); });
                 }
             });
         }
@@ -5568,6 +6392,8 @@ Item {
             const request = apiSearchProc.request;
             apiSearchProc.inFlight = false;
             apiSearchProc.request = null;
+            if (!root._live)
+                return;
             if (!root._pendingApiSearch) {
                 try {
                     const payload = JSON.parse(apiSearchStdoutCollector.text);
@@ -5583,7 +6409,7 @@ Item {
                 if (request && request.generation === root._searchApiGeneration)
                     root.searchApiLoading = false;
             }
-            Qt.callLater(root._startPendingApiSearch);
+            Qt.callLater(() => { if (root._live) root._startPendingApiSearch(); });
         }
     }
 
@@ -5871,30 +6697,10 @@ Item {
             historyFlushTimer.stop();
             historyTimeout.stop();
             root.historyLoading = false;
-            try {
-                const payload = JSON.parse(historyStdout.text);
-                if (!payload || !payload.ok) {
-                    root.vimStatusMessage = String(payload?.error ?? "History operation failed");
-                    return;
-                }
-                if (historyProc.opKind === "snapshot") {
-                    root.vimStatusMessage = "Snapshot saved for " + historyProc.targetPath;
-                    root.loadNoteHistory(historyProc.targetPath);
-                } else if (historyProc.opKind === "list") {
-                    const revs = Array.isArray(payload.revisions) ? payload.revisions : [];
-                    root.historyRevisions = revs;
-                    if (revs.length > 0 && revs[0]?.revId)
-                        Qt.callLater(() => root.diffNoteRevision(String(revs[0].revId), historyProc.targetPath));
-                } else if (historyProc.opKind === "diff") {
-                    root.historyDiffText = String(payload.diff ?? "");
-                } else if (historyProc.opKind === "restore") {
-                    const target = String(payload.relPath ?? historyProc.targetPath);
-                    root.vimStatusMessage = "Restored revision for " + target;
-                    root.noteHistoryRestored(target);
-                    root.openFile(target, false);
-                    root.loadNoteHistory(target);
-                }
-            } catch (e) {}
+                try {
+                    const payload = JSON.parse(historyStdout.text);
+                    root._handleHistoryPayload(historyProc.opKind, historyProc.targetPath, payload);
+                } catch (e) {}
         }
     }
 
@@ -5998,6 +6804,9 @@ Item {
     Process {
         id: pdfProc
         property string opKind: ""
+        property string _target: ""
+        property int _page: 1
+        property int _dpi: 150
         property bool _exited: false
         property int _exitCode: 0
         property bool _stdoutDone: false
@@ -6040,12 +6849,20 @@ Item {
                 }
                 if (pdfProc.opKind === "info") {
                     root.pdfInfo = payload;
+                    const maxP = Math.max(1, Number(payload.pages ?? 1));
+                    const initP = root._pendingPdfInitialPage > 0
+                        ? Math.max(1, Math.min(maxP, root._pendingPdfInitialPage))
+                        : 1;
+                    root._pendingPdfInitialPage = 0;
                     Qt.callLater(() => {
                         if (root._live)
-                            root.pdfLoadPage(1, root.pdfDpi);
+                            root.pdfLoadPage(initP, root.pdfDpi);
                     });
                 } else if (pdfProc.opKind === "render") {
-                    root.pdfPageImageUrl = String(payload.fileUrl ?? ("file://" + String(payload.imagePath ?? "")));
+                    const url = String(payload.fileUrl ?? ("file://" + String(payload.imagePath ?? "")));
+                    root.pdfPageImageUrl = url;
+                    root._storePdfCache(pdfProc._target, pdfProc._page, pdfProc._dpi, url);
+                    root._prefetchNextPdfPage(pdfProc._target, pdfProc._page, pdfProc._dpi);
                 } else if (pdfProc.opKind === "extract-text") {
                     root.pdfExtractedText = String(payload.text ?? "");
                 } else if (pdfProc.opKind === "capture-highlight") {
@@ -6129,15 +6946,127 @@ Item {
         }
     }
 
+    Process {
+        id: pdfPrefetchProc
+        property string _target: ""
+        property int _page: 1
+        property int _dpi: 150
+        property bool _stdoutDone: false
+        property bool _exited: false
+        property int _exitCode: -1
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: pdfPrefetchOut
+            onStreamFinished: {
+                pdfPrefetchProc._stdoutDone = true;
+                pdfPrefetchProc._maybeFinalize();
+            }
+        }
+        onStarted: {
+            pdfPrefetchProc._stdoutDone = false;
+            pdfPrefetchProc._exited = false;
+            pdfPrefetchProc._exitCode = -1;
+            pdfPrefetchProc._finalized = false;
+        }
+        onExited: (code, _status) => {
+            pdfPrefetchProc._exited = true;
+            pdfPrefetchProc._exitCode = code;
+            pdfPrefetchProc._maybeFinalize();
+        }
+        function _maybeFinalize(): void {
+            if (!pdfPrefetchProc._exited || !pdfPrefetchProc._stdoutDone || pdfPrefetchProc._finalized)
+                return;
+            pdfPrefetchProc._finalized = true;
+            if (!root._live || pdfPrefetchProc._exitCode !== 0)
+                return;
+            try {
+                const payload = JSON.parse(pdfPrefetchOut.text);
+                if (payload && payload.ok) {
+                    const url = String(payload.fileUrl ?? ("file://" + String(payload.imagePath ?? "")));
+                    root._storePdfCache(pdfPrefetchProc._target, pdfPrefetchProc._page, pdfPrefetchProc._dpi, url);
+                }
+            } catch (_e) {}
+        }
+    }
+
+    Process {
+        id: pdfSearchProc
+        property string _target: ""
+        property bool _stdoutDone: false
+        property bool _exited: false
+        property int _exitCode: -1
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: pdfSearchOut
+            onStreamFinished: {
+                pdfSearchProc._stdoutDone = true;
+                pdfSearchProc._maybeFinalize();
+            }
+        }
+        onStarted: {
+            pdfSearchProc._stdoutDone = false;
+            pdfSearchProc._exited = false;
+            pdfSearchProc._exitCode = -1;
+            pdfSearchProc._finalized = false;
+        }
+        onExited: (code, _status) => {
+            pdfSearchProc._exited = true;
+            pdfSearchProc._exitCode = code;
+            pdfSearchProc._maybeFinalize();
+        }
+        function _maybeFinalize(): void {
+            if (!pdfSearchProc._exited || !pdfSearchProc._stdoutDone || pdfSearchProc._finalized)
+                return;
+            pdfSearchProc._finalized = true;
+            if (!root._live)
+                return;
+            root.pdfSearchBusy = false;
+            if (pdfSearchProc._target !== root._pdfSearchTarget)
+                return;
+            try {
+                const payload = JSON.parse(pdfSearchOut.text);
+                if (pdfSearchProc._exitCode === 0 && payload && payload.ok && Array.isArray(payload.matches))
+                    root.pdfSearchResults = payload.matches;
+                else
+                    root.pdfSearchResults = [];
+            } catch (_e) {
+                root.pdfSearchResults = [];
+            }
+        }
+    }
+
+    Timer {
+        id: workspacePrefsReloadTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (root._live)
+                workspacePrefsFileView.reload();
+        }
+    }
+
     FileView {
         id: workspacePrefsFileView
         path: Qt.resolvedUrl(root.workspaceStatePath)
-        watchChanges: false
+        preload: true
+        watchChanges: Boolean(root._live)
         printErrors: false
+        onFileChanged: {
+            if (root._live)
+                workspacePrefsReloadTimer.restart();
+        }
         onLoaded: {
             try {
                 const raw = workspacePrefsFileView.text();
-                if (!raw || raw.trim().length === 0)
+                if (!raw || raw.trim().length === 0) {
+                    root._dirtyOverlayMode = false;
+                    root._dirtyVimEnabled = false;
+                    root._workspacePrefsLoaded = true;
+                    if (root._pendingPrefsSave)
+                        root._saveWorkspacePrefs();
+                    return;
+                }
+                if (root._workspacePrefsLoaded && raw.trim() === root._lastSavedWorkspacePrefsJson.trim())
                     return;
                 const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === "object") {
@@ -6192,15 +7121,44 @@ Item {
                         if (Array.isArray(ex.savedDatabaseViews))
                             root.savedDatabaseViews = ex.savedDatabaseViews.slice(0, 24);
                     }
+                    const prefs = (parsed.preferences && typeof parsed.preferences === "object")
+                        ? parsed.preferences
+                        : parsed;
+                    if (!root._dirtyOverlayMode && typeof prefs.overlayMode === "boolean") {
+                        root._defaultOverlayMode = prefs.overlayMode;
+                        if (!root._usingTemporaryOverlayMode)
+                            root.overlayMode = prefs.overlayMode;
+                    }
+                    if (!root._dirtyVimEnabled && typeof prefs.vimEnabled === "boolean") {
+                        const nextVim = prefs.vimEnabled;
+                        if (root.vimEnabled !== nextVim) {
+                            root.vimEnabled = nextVim;
+                            root.vimMode = nextVim ? "NORMAL" : "INSERT";
+                            root.vimCountBuffer = "";
+                            root.vimKeyBuffer = "";
+                            root.vimVisualAnchor = -1;
+                        }
+                    }
+                    root._dirtyOverlayMode = false;
+                    root._dirtyVimEnabled = false;
                     root._workspacePrefsLoaded = true;
-                    if (schemaVer < 3)
+                    if (root._pendingPrefsSave || schemaVer < 3)
                         root._saveWorkspacePrefs();
+                    return;
                 }
             } catch (e) {}
+            root._dirtyOverlayMode = false;
+            root._dirtyVimEnabled = false;
             root._workspacePrefsLoaded = true;
+            if (root._pendingPrefsSave)
+                root._saveWorkspacePrefs();
         }
         onLoadFailed: _err => {
+            root._dirtyOverlayMode = false;
+            root._dirtyVimEnabled = false;
             root._workspacePrefsLoaded = true;
+            if (root._pendingPrefsSave)
+                root._saveWorkspacePrefs();
         }
     }
 
@@ -6217,7 +7175,10 @@ Item {
 
     IpcHandler {
         target: "nexusService"
-        enabled: root._live
+        enabled: root._live && !Boolean(Config?.isSettingsProcess)
+        function reloadPrefs(): void {
+            workspacePrefsFileView.reload();
+        }
         function status(): string {
             return JSON.stringify({
                 isOpen: root.isOpen,
@@ -6271,11 +7232,55 @@ Item {
         onTriggered: root._runPlannerRangeScan()
     }
 
+    Timer {
+        id: plannerRangeFlushTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (!root._live)
+                return;
+            if (plannerRangeProc._exited && !plannerRangeProc._finalized) {
+                plannerRangeProc._stdoutDone = true;
+                plannerRangeProc._maybeFinalize();
+            }
+        }
+    }
+
     Process {
         id: plannerRangeProc
         running: false
-        stdout: StdioCollector { id: plannerRangeOut }
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: plannerRangeOut
+            onStreamFinished: {
+                plannerRangeProc._stdoutDone = true;
+                plannerRangeProc._maybeFinalize();
+            }
+        }
+        onStarted: {
+            plannerRangeProc._exited = false;
+            plannerRangeProc._exitCode = 0;
+            plannerRangeProc._stdoutDone = false;
+            plannerRangeProc._finalized = false;
+            plannerRangeFlushTimer.stop();
+        }
         onExited: exitCode => {
+            plannerRangeProc._exited = true;
+            plannerRangeProc._exitCode = exitCode;
+            if (plannerRangeProc._stdoutDone)
+                plannerRangeProc._maybeFinalize();
+            else
+                plannerRangeFlushTimer.restart();
+        }
+        function _maybeFinalize(): void {
+            if (!root._live || !plannerRangeProc._exited || plannerRangeProc._finalized || !plannerRangeProc._stdoutDone)
+                return;
+            plannerRangeProc._finalized = true;
+            plannerRangeFlushTimer.stop();
+            const exitCode = plannerRangeProc._exitCode;
             try {
                 const payload = JSON.parse(String(plannerRangeOut.text ?? "").trim());
                 if (exitCode === 0 && payload && payload.ok === true && Array.isArray(payload.events)) {
@@ -6292,6 +7297,8 @@ Item {
         id: plannerTaskToggleProc
         running: false
         onExited: exitCode => {
+            if (!root._live)
+                return;
             if (exitCode === 0) {
                 if (root._plannerRangeStart.length > 0 && root._plannerRangeEnd.length > 0)
                     root.refreshPlannerRange(root._plannerRangeStart, root._plannerRangeEnd);
@@ -6356,8 +7363,14 @@ Item {
         const docSha = String(taskEvent.documentSha ?? "").trim();
         if (!taskId.length || !srcDate.length || !docSha.length)
             return false;
-        const heading = String(Config.options?.todo?.nexus?.dailyNote?.plannerHeading ?? "Tasks").trim() || "Tasks";
-        const headingLevel = Math.max(1, Math.min(6, Number(Config.options?.todo?.nexus?.dailyNote?.plannerHeadingLevel ?? 2)));
+        const fallbackHeading = String(Config.options?.todo?.nexus?.dailyNote?.plannerHeading ?? "Tasks").trim() || "Tasks";
+        const fallbackLevel = Math.max(1, Math.min(6, Number(Config.options?.todo?.nexus?.dailyNote?.plannerHeadingLevel ?? 2)));
+        const srcHeading = String(taskEvent.sourceHeading ?? "").trim();
+        const heading = srcHeading.length > 0 ? srcHeading : fallbackHeading;
+        const srcLevelNum = Number(taskEvent.sourceHeadingLevel ?? 0);
+        const headingLevel = (Number.isFinite(srcLevelNum) && srcLevelNum >= 1 && srcLevelNum <= 6)
+            ? Math.round(srcLevelNum)
+            : fallbackLevel;
         const defaultDur = Math.max(5, Math.min(240, Number(Config.options?.todo?.nexus?.dailyNote?.defaultDurationMinutes ?? 30)));
         plannerTaskToggleProc.command = [
             "/usr/bin/python3",
@@ -6375,6 +7388,153 @@ Item {
         ];
         plannerTaskToggleProc.running = true;
         return true;
+    }
+
+    function _mergeMarkedJournalSection(existingText: string, markerTag: string, bodyMarkdown: string): string {
+        const cleanBody = String(bodyMarkdown ?? "").replace(/\r\n/g, "\n").trim();
+        const startMark = "<!-- " + markerTag + " -->";
+        const endMark = "<!-- /" + markerTag + " -->";
+        const block = startMark + "\n" + cleanBody + "\n" + endMark;
+        const norm = String(existingText ?? "").replace(/\r\n/g, "\n");
+        const sIdx = norm.indexOf(startMark);
+        const eIdx = sIdx >= 0 ? norm.indexOf(endMark, sIdx + startMark.length) : -1;
+        if (sIdx >= 0 && eIdx > sIdx) {
+            const before = norm.slice(0, sIdx).replace(/\s+$/, "");
+            const after = norm.slice(eIdx + endMark.length).replace(/^\s+/, "");
+            let out = (before.length > 0 ? (before + "\n\n") : "") + block;
+            if (after.length > 0)
+                out += "\n\n" + after;
+            return out.endsWith("\n") ? out : (out + "\n");
+        }
+        const trimmedExisting = norm.replace(/\s+$/, "");
+        if (trimmedExisting.length > 0 && trimmedExisting.indexOf(cleanBody) !== -1)
+            return trimmedExisting + "\n";
+        return (trimmedExisting.length > 0 ? (trimmedExisting + "\n\n") : "") + block + "\n";
+    }
+
+    function appendToDailyJournal(sectionMarkdown: string, dateStr = "", markerKey = "workout-log"): bool {
+        const cleanSection = String(sectionMarkdown ?? "").trim();
+        if (!root.vaultConfigured || cleanSection.length === 0)
+            return false;
+        const targetDate = String(dateStr ?? "").trim() || Qt.formatDate(new Date(), "yyyy-MM-dd");
+        const cleanKey = String(markerKey ?? "workout-log").replace(/[^a-zA-Z0-9_-]/g, "") || "workout-log";
+        const markerTag = "alis-" + cleanKey + ":" + targetDate;
+        if (root.currentDoc && String(root.currentDoc.noteKind ?? "") === "journal"
+                && String(root.currentDoc.journalView?.dateIso ?? "") === targetDate) {
+            const updatedCurrent = root._mergeMarkedJournalSection(
+                String(root.draftContent || root.currentDoc.content || ""),
+                markerTag,
+                cleanSection
+            );
+            root.saveCurrentNote(updatedCurrent);
+            root.vimStatusMessage = "Logged entry to journal (" + targetDate + ")";
+            return true;
+        }
+        journalAppendProc._queue = journalAppendProc._queue.concat([{
+            dateIso: targetDate,
+            markerTag: markerTag,
+            bodyMarkdown: cleanSection
+        }]);
+        if (!journalAppendProc.running)
+            journalAppendProc._startNext();
+        return true;
+    }
+
+    Timer {
+        id: journalAppendFlushTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (!root._live)
+                return;
+            if (journalAppendProc._exited && !journalAppendProc._finalized) {
+                journalAppendProc._stdoutDone = true;
+                journalAppendProc._maybeFinalize();
+            }
+        }
+    }
+
+    Process {
+        id: journalAppendProc
+        property var _queue: []
+        property var _activeReq: null
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        function _startNext(): void {
+            if (!root._live || running || _queue.length === 0 || !root.vaultConfigured)
+                return;
+            _activeReq = _queue[0];
+            _queue = _queue.slice(1);
+            command = [
+                root.binaryPath,
+                "daily",
+                "--vault", root.configuredVaultPath,
+                "--date", _activeReq.dateIso,
+                "--folder", root.dailyFolder,
+                "--format", root.dailyFormat
+            ];
+            running = true;
+        }
+        stdout: StdioCollector {
+            id: journalAppendStdout
+            onStreamFinished: {
+                journalAppendProc._stdoutDone = true;
+                journalAppendProc._maybeFinalize();
+            }
+        }
+        onStarted: {
+            journalAppendProc._exited = false;
+            journalAppendProc._exitCode = 0;
+            journalAppendProc._stdoutDone = false;
+            journalAppendProc._finalized = false;
+            journalAppendFlushTimer.stop();
+        }
+        onExited: (code, _status) => {
+            journalAppendProc._exited = true;
+            journalAppendProc._exitCode = code;
+            if (journalAppendProc._stdoutDone)
+                journalAppendProc._maybeFinalize();
+            else
+                journalAppendFlushTimer.restart();
+        }
+        function _maybeFinalize(): void {
+            if (!root._live || !journalAppendProc._exited || journalAppendProc._finalized || !journalAppendProc._stdoutDone)
+                return;
+            journalAppendProc._finalized = true;
+            journalAppendFlushTimer.stop();
+            const code = journalAppendProc._exitCode;
+            const req = _activeReq;
+            _activeReq = null;
+            if (root._live && req && code === 0) {
+                try {
+                    const doc = JSON.parse(journalAppendStdout.text);
+                    const relPath = String(doc?.relPath ?? "").trim();
+                    if (doc && doc.ok !== false && relPath.length > 0) {
+                        const updated = root._mergeMarkedJournalSection(
+                            String(doc.content ?? ""),
+                            req.markerTag,
+                            req.bodyMarkdown
+                        );
+                        if (updated !== String(doc.content ?? "")) {
+                            root._rescanAfterDoc = true;
+                            root._enqueueDocOp({
+                                "kind": "write",
+                                "relPath": relPath,
+                                "recordHistory": false,
+                                "useStdin": true,
+                                "stdinPayload": updated,
+                                "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", relPath]
+                            });
+                            root.vimStatusMessage = "Logged entry to journal (" + relPath + ")";
+                        }
+                    }
+                } catch (_e) {}
+            }
+            if (root._live && _queue.length > 0)
+                Qt.callLater(() => { if (root._live) journalAppendProc._startNext(); });
+        }
     }
 
     Loader {

@@ -9,7 +9,15 @@ import qs.modules.common
 Item {
     id: root
     property bool _live: true
-    Component.onDestruction: root._live = false
+    Component.onDestruction: {
+        root._live = false
+        for (const p of [detector, applyProcess]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const t of [detectorTimeout, applyTimeout, pollTimer]) {
+            try { if (t && t.running) t.stop() } catch (_) {}
+        }
+    }
     property string helperPath: "/usr/libexec/alis-battery-charge-limit"
     readonly property string packagedHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../assets/helpers/alis-battery-charge-limit")).replace(/^file:\/\//, ""))
 
@@ -80,6 +88,8 @@ Item {
     }
 
     function _detect(): void {
+        if (!root._live)
+            return
         if (!detector.running)
             detector.running = true
     }
@@ -264,6 +274,10 @@ Item {
                 detector.startObserved = false
                 return
             }
+            if (!root._live) {
+                detectorTimeout.stop()
+                return
+            }
             if (detector.startObserved)
                 return
 
@@ -299,6 +313,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             detectorTimeout.stop()
+            if (!root._live)
+                return
             if (detector.timedOut)
                 console.warn("[TLP] Timed out while reading battery charge policy status")
             if (exitCode !== 0 || !root._statusSeen) {
@@ -347,6 +363,10 @@ Item {
                 applyProcess.startObserved = false
                 return
             }
+            if (!root._live) {
+                applyTimeout.stop()
+                return
+            }
             if (applyProcess.startObserved || !root.busy)
                 return
 
@@ -364,6 +384,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             applyTimeout.stop()
+            if (!root._live)
+                return
             root.busy = false
             if (applyProcess.timedOut)
                 console.warn("[TLP] Timed out while applying battery charge policy")
@@ -389,7 +411,16 @@ Item {
         }
     }
 
+    Connections {
+        target: HostServices.Idle ?? null
+        enabled: root._live
+        function onResumed(): void {
+            root.refresh()
+        }
+    }
+
     Timer {
+        id: pollTimer
         interval: 120000
         repeat: true
         // Startup detection remains unconditional. Once settled, keep periodic

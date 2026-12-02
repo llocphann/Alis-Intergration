@@ -1,18 +1,24 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs
 import qs.modules.common
+import qs.services as HostServices
 
 Item {
     id: root
     property bool isOpen: false
     property bool overlayMode: true
     property bool _hostWarmed: false
+    property bool loadingDir: false
+    property bool primaryLoadingDir: false
+    property bool secondaryLoadingDir: false
+    property string _skipNextOpenLoadPane: ""
 
     // Navigation & listing state
-    property string homePath: Quickshell.env("HOME") || "/"
-    property string configHomePath: Quickshell.env("XDG_CONFIG_HOME") || (homePath + "/.config")
-    property string trashPath: (Quickshell.env("XDG_DATA_HOME") || (homePath + "/.local/share")) + "/Trash/files"
+    readonly property string homePath: String(Quickshell?.env?.("HOME") || "/")
+    readonly property string configHomePath: String(Quickshell?.env?.("XDG_CONFIG_HOME") || (homePath + "/.config"))
+    readonly property string trashPath: String(Quickshell?.env?.("XDG_DATA_HOME") || (homePath + "/.local/share")) + "/Trash/files"
     property string currentPath: homePath
     property string parentPath: ""
     property bool isTrash: false
@@ -20,7 +26,7 @@ Item {
     property var entries: []
     property var tabs: [] // [{ path, title, backStack, forwardStack, split: null | { path, title, backStack, forwardStack } }]
     property int activeTab: 0
-    readonly property var currentTabObj: (root.tabs.length > 0)
+    readonly property var currentTabObj: (Array.isArray(root.tabs) && root.tabs.length > 0)
         ? root.tabs[Math.max(0, Math.min(root.activeTab, root.tabs.length - 1))]
         : null
     readonly property bool splitOpen: Boolean(root.currentTabObj && root.currentTabObj.split)
@@ -34,19 +40,23 @@ Item {
     property var secondarySelectedPaths: []
     property string secondaryGitBranch: ""
     property var secondaryGitBadges: ({})
-    readonly property bool _useSec: root.splitOpen && root.activeIsSecondary
-    readonly property string activePath: _useSec ? root.secondaryPath : root.currentPath
-    readonly property string activeParentPath: _useSec ? root.secondaryParentPath : root.parentPath
-    readonly property bool activeIsTrash: _useSec ? root.secondaryIsTrash : root.isTrash
+    readonly property bool _useSec: Boolean(root.splitOpen && root.activeIsSecondary)
+    on_UseSecChanged: root._syncLoadingDir()
+    function _syncLoadingDir(): void {
+        root.loadingDir = root._useSec ? root.secondaryLoadingDir : root.primaryLoadingDir;
+    }
+    readonly property string activePath: String((_useSec ? root.secondaryPath : root.currentPath) ?? "")
+    readonly property string activeParentPath: String((_useSec ? root.secondaryParentPath : root.parentPath) ?? "")
+    readonly property bool activeIsTrash: Boolean(_useSec ? root.secondaryIsTrash : root.isTrash)
     readonly property var activeDirEntry: _useSec ? root.secondaryDirEntry : root.dirEntry
     readonly property var activeEntries: _useSec ? root.secondaryEntries : root.entries
     readonly property var activeTabs: root.tabs
-    readonly property int activeTabIndex: root.activeTab
+    readonly property int activeTabIndex: Number(root.activeTab ?? 0)
     readonly property var activeTabNode: (root.splitOpen && root.activeIsSecondary)
         ? (root.currentTabObj?.split ?? null)
         : root.currentTabObj
     readonly property var activeSelectedPaths: _useSec ? root.secondarySelectedPaths : root.selectedPaths
-    readonly property string activeGitBranch: _useSec ? root.secondaryGitBranch : root.gitBranch
+    readonly property string activeGitBranch: String((_useSec ? root.secondaryGitBranch : root.gitBranch) ?? "")
     readonly property var activeGitBadges: _useSec ? root.secondaryGitBadges : root.gitBadges
     property string _lastSessionJson: ""
     property var places: []
@@ -106,11 +116,46 @@ Item {
     property bool toastUndoable: false
     property bool toastIsError: false
     property string errorMessage: ""
+    property string busyDriveDevice: ""
+    property string busyDriveAction: "" // "" | "mount" | "unmount" | "eject" | "repair" | "check"
 
     // QuickLook state inside Overlay
     property var quickLookEntry: null
     property string quickLookText: ""
     property bool quickLookLoading: false
+    property int quickLookPdfPage: 1
+    property int quickLookPdfPages: 1
+    property string quickLookPdfImagePath: ""
+    property int _quickLookGen: 0
+
+    // Transfer progress, conflict resolution, and tool modals
+    property bool transferActive: false
+    property int transferJobId: 0
+    property bool transferIsMove: false
+    property real transferFraction: 0.0
+    property string transferLabel: ""
+    property string transferDetail: ""
+    property var conflictRequest: null
+
+    property bool diskUsageBusy: false
+    property string diskUsagePath: ""
+    property var diskUsageData: null
+
+    property bool dupFinderBusy: false
+    property string dupFinderPath: ""
+    property var dupFinderData: null
+
+    property string lastOcrText: ""
+    property string lastOcrSourcePath: ""
+    property bool ocrResultOpen: false
+
+    property string passwordPromptArchivePath: ""
+    property bool passwordPromptIntoSubfolder: true
+    property bool passwordPromptWrongPassword: false
+    property int passwordPromptNonce: 0
+
+    property var openWithApps: []
+    property string openWithPath: ""
 
     // Daemon state
     property string binaryPath: ""
@@ -118,22 +163,76 @@ Item {
     property bool _daemonStarted: false
     property bool _live: true
     property int _reqSeq: 1
+    property int _primaryListGen: 0
+    property int _secondaryListGen: 0
+    property int _searchGen: 0
+    property int _diskUsageGen: 0
+    property int _dupFinderGen: 0
     readonly property var _pendingReqs: ({})
+    property int _pendingReqCount: 0
     property var _queuedCalls: []
     property string _pendingOpenPathAfterInit: ""
-    property string _configPath: (Quickshell.env("XDG_CONFIG_HOME") || (homePath + "/.config")) + "/alis/alis-files.json"
+    property string _pendingRevealPath: ""
+    readonly property string _configPath: String(Quickshell?.env?.("XDG_CONFIG_HOME") || (homePath + "/.config")) + "/alis/alis-files.json"
+
+    function pathToFileUrl(rawPath: string): string {
+        const s = String(rawPath ?? "");
+        if (s.length === 0)
+            return "";
+        if (s.startsWith("file://"))
+            return s;
+        return "file://" + s.split("/").map(seg => encodeURIComponent(seg)).join("/");
+    }
 
     Component.onCompleted: {
         root.tabs = [{ path: root.homePath, title: "Home", backStack: [], forwardStack: [], split: null }];
         binaryResolver.running = true;
     }
 
+    Component.onDestruction: {
+        root._live = false;
+        thumbFlushTimer.stop();
+        sessionSaveTimer.stop();
+        prefsReloadTimer.stop();
+        paneSizeSaveTimer.stop();
+        toastClearTimer.stop();
+        rpcTimeoutTimer.stop();
+        root._pendingReqCount = 0;
+        nexusVaultSyncTimer.stop();
+        if (binaryResolver.running)
+            binaryResolver.running = false;
+        if (daemonProc.running)
+            daemonProc.running = false;
+    }
+
+    Connections {
+        target: HostServices.MemoryPressureService ?? null
+        enabled: Boolean(root._live && HostServices.MemoryPressureService)
+        function onPressureExceeded(): void {
+            if (!root._live || root.isOpen)
+                return;
+            thumbFlushTimer.stop();
+            for (const k in root._thumbPendingBatch)
+                delete root._thumbPendingBatch[k];
+            for (const k in root._thumbInFlight)
+                delete root._thumbInFlight[k];
+            root._thumbPendingCount = 0;
+            root.thumbMap = ({});
+        }
+    }
+
     onIsOpenChanged: {
         if (root.isOpen) {
             root._hostWarmed = true;
             root.errorMessage = "";
+            if (!root.daemonReady) {
+                root.primaryLoadingDir = true;
+                root._syncLoadingDir();
+            }
             root._ensureDaemonRunning();
             if (root.daemonReady) {
+                const skipPane = root._skipNextOpenLoadPane;
+                root._skipNextOpenLoadPane = "";
                 root._sendRpc("sync_config", {}, data => {
                     if (!data)
                         return;
@@ -147,20 +246,33 @@ Item {
                         root._applyConfigJsonText(JSON.stringify(data.config));
                         if (data.config.session && typeof data.config.session === "object") {
                             const incomingJson = JSON.stringify(data.config.session);
-                            if (incomingJson !== root._lastSessionJson)
-                                root._applySessionData(data.config.session, true);
+                            if (incomingJson !== root._lastSessionJson) {
+                                const prevCur = root.currentPath;
+                                const prevSec = root.secondaryPath;
+                                const prevSplit = root.splitOpen;
+                                root._applySessionData(data.config.session, false);
+                                if (root.currentPath !== prevCur)
+                                    root._loadDirFor(root.currentPath, false, "primary");
+                                if (root.splitOpen && (!prevSplit || root.secondaryPath !== prevSec))
+                                    root._loadDirFor(root.secondaryPath, false, "secondary");
+                            }
                         }
                     }
                 });
-                root._loadDirFor(root.currentPath, false, "primary");
-                if (root.splitOpen)
+                if (skipPane !== "primary")
+                    root._loadDirFor(root.currentPath, false, "primary");
+                if (root.splitOpen && skipPane !== "secondary")
                     root._loadDirFor(root.secondaryPath, false, "secondary");
                 root._sendRpc("drives", {}, null);
             }
         } else {
+            root._skipNextOpenLoadPane = "";
             root.quickLookEntry = null;
-            if (root.daemonReady)
+            if (root.daemonReady) {
+                root._sendRpc("watch", { pane: "primary", path: "" }, null, { silentError: true });
+                root._sendRpc("watch", { pane: "secondary", path: "" }, null, { silentError: true });
                 root.saveSessionNow();
+            }
         }
     }
 
@@ -224,11 +336,24 @@ Item {
         })
     }
 
+    Timer {
+        id: nexusVaultSyncTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            if (!root._live)
+                return;
+            const nx = HostServices.AlisIntergration?.nexus ?? null;
+            if (nx && nx.vaultConfigured && typeof nx.refreshVault === "function")
+                nx.refreshVault();
+        }
+    }
+
     FileView {
         id: prefsView
-        path: "file://" + root._configPath
+        path: root._configPath ? ("file://" + root._configPath) : ""
         preload: true
-        watchChanges: root._live
+        watchChanges: Boolean(root._live)
         printErrors: false
         onLoaded: root._applyConfigJsonText(prefsView.text())
         onFileChanged: prefsReloadTimer.restart()
@@ -236,6 +361,8 @@ Item {
     }
 
     function _applyConfigJsonText(raw): void {
+        if (!root._live)
+            return;
         try {
             const doc = JSON.parse(String(raw ?? "").trim() || "{}");
             if (!doc || typeof doc !== "object")
@@ -302,6 +429,8 @@ Item {
         running: false
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!root._live)
+                    return;
                 const candidate = String(text ?? "").trim().split("\n")[0]?.trim() || "";
                 if (candidate.length > 0)
                     root.binaryPath = candidate;
@@ -316,7 +445,7 @@ Item {
     }
 
     function _ensureDaemonRunning(): void {
-        if (daemonProc.running)
+        if (!root._live || daemonProc.running)
             return;
         root.daemonReady = false;
         root._daemonStarted = false;
@@ -402,16 +531,47 @@ Item {
         root._sendRpc("save_session", payload, null, null);
     }
 
+    function syncConfig(): void {
+        if (!root.daemonReady)
+            return;
+        root._sendRpc("sync_config", {}, data => {
+            if (!data)
+                return;
+            if (Array.isArray(data.bookmarks))
+                root.bookmarks = data.bookmarks;
+            if (Array.isArray(data.recent))
+                root.recentFolders = data.recent;
+            if (typeof data.trash_count === "number")
+                root.trashCount = data.trash_count;
+            if (data.config && typeof data.config === "object")
+                root._applyConfigJsonText(JSON.stringify(data.config));
+        }, { silentError: true });
+    }
+
     function _sendInitRpc(): void {
-        root._sendRpc("init", {}, data => {
+        const requestedInitPath = root._pendingOpenPathAfterInit.trim();
+        root.primaryLoadingDir = true;
+        root._syncLoadingDir();
+        const initParams = {
+            async_meta: true,
+            include_initial_list: true
+        };
+        if (requestedInitPath.length > 0)
+            initParams.path = requestedInitPath;
+        root._sendRpc("init", initParams, data => {
+            if (!data) {
+                root.primaryLoadingDir = false;
+                root._syncLoadingDir();
+                return;
+            }
             root.daemonReady = true;
-            root.homePath = String(data.home ?? root.homePath);
-            root.trashPath = String(data.trash ?? root.trashPath);
             root.places = Array.isArray(data.places) ? data.places : [];
             root.bookmarks = Array.isArray(data.bookmarks) ? data.bookmarks : [];
-            root.drives = Array.isArray(data.drives) ? data.drives : [];
+            if (Array.isArray(data.drives) && data.drives.length > 0)
+                root.drives = data.drives;
             root.recentFolders = Array.isArray(data.recent) ? data.recent : [];
-            root.trashCount = Number(data.trash_count ?? 0);
+            if (typeof data.trash_count === "number")
+                root.trashCount = data.trash_count;
             root.canUndo = Boolean(data.can_undo);
             root.canRedo = Boolean(data.can_redo);
             if (data.config && typeof data.config === "object") {
@@ -421,7 +581,15 @@ Item {
             }
             const explicitOpen = root._pendingOpenPathAfterInit.trim();
             root._pendingOpenPathAfterInit = "";
-            if (explicitOpen.length > 0) {
+            const hasInitialList = data.initial_list && typeof data.initial_list === "object";
+            const matchesExplicit = explicitOpen.length === 0
+                || explicitOpen === requestedInitPath
+                || (hasInitialList && String(data.initial_list.path ?? "") === explicitOpen);
+            if (hasInitialList && matchesExplicit) {
+                if (explicitOpen.length > 0)
+                    root.activeIsSecondary = false;
+                root._applyListResult(data.initial_list, { pane: "primary", gen: ++root._primaryListGen });
+            } else if (explicitOpen.length > 0) {
                 root.activeIsSecondary = false;
                 root._loadDirFor(explicitOpen, false, "primary");
             } else {
@@ -429,20 +597,109 @@ Item {
             }
             if (root.splitOpen)
                 root._loadDirFor(root.secondaryPath || root.homePath, false, "secondary");
+
+            // Flush calls queued before init completed in deterministic order.
+            const queued = root._queuedCalls.slice();
+            root._queuedCalls = [];
+            for (const line of queued)
+                daemonProc.write(line);
         });
+    }
+
+    Timer {
+        id: rpcTimeoutTimer
+        interval: 5000
+        repeat: true
+        running: Boolean(root._live && daemonProc.running && root._pendingReqCount > 0)
+        onTriggered: {
+            const now = Date.now();
+            const keys = Object.keys(root._pendingReqs);
+            for (let i = 0; i < keys.length; ++i) {
+                const k = keys[i];
+                const entry = root._pendingReqs[k];
+                if (!entry)
+                    continue;
+                const lim = Number(entry.timeoutMs ?? 30000);
+                if (now - Number(entry.startedAt ?? now) > lim) {
+                    delete root._pendingReqs[k];
+                    root._pendingReqCount = Math.max(0, root._pendingReqCount - 1);
+                    const err = "Operation timed out (" + String(entry.cmd ?? "rpc") + ")";
+                    if (entry.cmd === "search")
+                        root.searchBusy = false;
+                    else if (entry.cmd === "disk_usage")
+                        root.diskUsageBusy = false;
+                    else if (entry.cmd === "find_duplicates")
+                        root.dupFinderBusy = false;
+                    else if (entry.cmd === "list" || entry.cmd === "init") {
+                        if (entry.meta?.pane === "secondary")
+                            root.secondaryLoadingDir = false;
+                        else
+                            root.primaryLoadingDir = false;
+                        root._syncLoadingDir();
+                    }
+                    if (entry.meta?.silentError !== true)
+                        root.showToast(err, false, true);
+                    if (typeof entry.cb === "function" && entry.cb.length >= 2) {
+                        try {
+                            entry.cb(null, err);
+                        } catch (_e) {}
+                    }
+                }
+            }
+            if (Object.keys(root._pendingReqs).length === 0)
+                root._pendingReqCount = 0;
+        }
+    }
+
+    function _failAllPendingReqs(errMsg: string): void {
+        root.daemonReady = false;
+        root._daemonStarted = false;
+        root._queuedCalls = [];
+        root.busyDriveDevice = "";
+        root.busyDriveAction = "";
+        root.transferActive = false;
+        root.searchBusy = false;
+        root.diskUsageBusy = false;
+        root.dupFinderBusy = false;
+        root.primaryLoadingDir = false;
+        root.secondaryLoadingDir = false;
+        root._syncLoadingDir();
+        const keys = Object.keys(root._pendingReqs);
+        for (let i = 0; i < keys.length; ++i) {
+            const entry = root._pendingReqs[keys[i]];
+            delete root._pendingReqs[keys[i]];
+            if (root._live && typeof entry?.cb === "function") {
+                try {
+                    entry.cb(null, errMsg);
+                } catch (_e) {}
+            }
+        }
+        root._pendingReqCount = 0;
     }
 
     Process {
         id: daemonProc
         running: false
         stdinEnabled: true
+        property bool startObserved: false
+        onRunningChanged: {
+            if (daemonProc.running) {
+                daemonProc.startObserved = false;
+                return;
+            }
+            if (!daemonProc.startObserved && !root._daemonStarted) {
+                root._failAllPendingReqs("Failed to start Alis Files daemon");
+                if (root._live && root.isOpen) {
+                    const err = String(daemonStderr.text ?? "").trim();
+                    root.errorMessage = err.length > 0 ? err : "Failed to start Alis Files daemon";
+                }
+            }
+        }
         onStarted: {
+            daemonProc.startObserved = true;
             root._daemonStarted = true;
-            const queued = root._queuedCalls.slice();
-            root._queuedCalls = [];
+            // Sequence init strictly before queued RPCs so config/session load first.
             root._sendInitRpc();
-            for (const line of queued)
-                daemonProc.write(line);
         }
         stdout: SplitParser {
             onRead: line => root._handleDaemonLine(line)
@@ -451,18 +708,9 @@ Item {
             id: daemonStderr
         }
         onExited: (exitCode, _exitStatus) => {
-            root.daemonReady = false;
-            root._daemonStarted = false;
-            const keys = Object.keys(root._pendingReqs);
-            for (let i = 0; i < keys.length; ++i) {
-                const entry = root._pendingReqs[keys[i]];
-                delete root._pendingReqs[keys[i]];
-                if (typeof entry?.cb === "function") {
-                    try {
-                        entry.cb(null, "Daemon exited");
-                    } catch (_e) {}
-                }
-            }
+            root._failAllPendingReqs("Daemon exited");
+            if (!root._live)
+                return;
             if (exitCode !== 0 && root.isOpen) {
                 const err = String(daemonStderr.text ?? "").trim();
                 root.errorMessage = err.length > 0 ? err : "Alis Files daemon stopped unexpectedly";
@@ -470,12 +718,29 @@ Item {
         }
     }
 
+    function _timeoutForCmd(cmd: string): int {
+        if (cmd === "copy" || cmd === "move" || cmd === "compress" || cmd === "extract"
+                || cmd === "disk_usage" || cmd === "find_duplicates"
+                || cmd === "repair_drive" || cmd === "check_drive"
+                || cmd === "alis_action" || cmd === "undo" || cmd === "redo") {
+            return 180000;
+        }
+        return 30000;
+    }
+
     function _sendRpc(cmd: string, params: var, cb: var, meta = null): void {
         const id = root._reqSeq++;
         const payload = JSON.stringify({ id: id, cmd: cmd, params: params ?? ({}) }) + "\n";
-        root._pendingReqs[String(id)] = { cmd: cmd, cb: cb, meta: meta };
+        root._pendingReqs[String(id)] = {
+            cmd: cmd,
+            cb: cb,
+            meta: meta,
+            startedAt: Date.now(),
+            timeoutMs: root._timeoutForCmd(cmd)
+        };
+        root._pendingReqCount += 1;
 
-        if (!daemonProc.running || !root._daemonStarted) {
+        if (!daemonProc.running || !root._daemonStarted || (!root.daemonReady && cmd !== "init")) {
             if (cmd !== "init")
                 root._queuedCalls = root._queuedCalls.concat([payload]);
             if (!daemonProc.running)
@@ -486,6 +751,8 @@ Item {
     }
 
     function _handleDaemonLine(line: string): void {
+        if (!root._live)
+            return;
         const trimmed = String(line ?? "").trim();
         if (trimmed.length === 0)
             return;
@@ -497,14 +764,122 @@ Item {
         }
         if (!msg || typeof msg !== "object")
             return;
+        if (msg.event === "drives_changed") {
+            if (Array.isArray(msg.data?.drives))
+                root.drives = msg.data.drives;
+            return;
+        }
+        if (msg.event === "trash_count_changed") {
+            if (typeof msg.data?.trash_count === "number")
+                root.trashCount = msg.data.trash_count;
+            return;
+        }
+        if (msg.event === "dir_changed") {
+            if (!root.isOpen || !root.daemonReady || root.recursiveSearch)
+                return;
+            const pane = String(msg.data?.pane ?? "primary");
+            const watchedPath = String(msg.data?.path ?? "");
+            if (pane === "secondary") {
+                if (root.splitOpen && (watchedPath.length === 0 || watchedPath === root.secondaryPath))
+                    root._loadDirFor(root.secondaryPath, false, "secondary");
+            } else if (watchedPath.length === 0 || watchedPath === root.currentPath) {
+                root._loadDirFor(root.currentPath, false, "primary");
+            }
+            return;
+        }
+        if (msg.event === "transfer_progress") {
+            const d = msg.data ?? ({});
+            if (Boolean(d.done)) {
+                root.transferActive = false;
+                root.transferJobId = 0;
+                root.transferFraction = 0;
+                root.transferLabel = "";
+                root.transferDetail = "";
+            } else {
+                root.transferActive = true;
+                root.transferJobId = Number(d.job_id ?? 0);
+                root.transferIsMove = Boolean(d.is_move);
+                root.transferFraction = Math.max(0, Math.min(1, Number(d.fraction ?? 0)));
+                const verb = root.transferIsMove ? "Moving" : "Copying";
+                const curItem = String(d.current_item ?? "");
+                const doneN = Number(d.items_done ?? 0);
+                const totN = Math.max(1, Number(d.items_total ?? 1));
+                root.transferLabel = curItem.length > 0 ? (verb + " " + curItem) : (verb + " files…");
+                root.transferDetail = doneN + "/" + totN;
+            }
+            return;
+        }
+        if (msg.event === "state_changed") {
+            const changed = Array.isArray(msg.data?.paths) ? msg.data.paths : [];
+            const norm = p => String(p ?? "").replace(/\/+$/, "") || "/";
+            const cur = norm(root.currentPath);
+            const sec = norm(root.secondaryPath);
+            let hitCur = changed.length === 0;
+            let hitSec = root.splitOpen && changed.length === 0;
+            const nx = HostServices.AlisIntergration?.nexus ?? null;
+            const rawVault = String(nx?.configuredVaultPath ?? "").trim();
+            const vaultPath = rawVault.length > 0 ? norm(rawVault.startsWith("~/") ? (root.homePath + rawVault.slice(1)) : rawVault) : "";
+            let hitVault = false;
+            for (const raw of changed) {
+                const s = norm(raw);
+                const slash = s.lastIndexOf("/");
+                const parent = slash > 0 ? s.slice(0, slash) : (slash === 0 ? "/" : "");
+                if (s === cur || parent === cur)
+                    hitCur = true;
+                if (root.splitOpen && (s === sec || parent === sec))
+                    hitSec = true;
+                if (vaultPath.length > 0 && (s === vaultPath || s.startsWith(vaultPath + "/")))
+                    hitVault = true;
+            }
+            if (!hitVault && vaultPath.length > 0 && changed.length === 0) {
+                if (cur === vaultPath || cur.startsWith(vaultPath + "/")
+                        || (root.splitOpen && (sec === vaultPath || sec.startsWith(vaultPath + "/")))) {
+                    hitVault = true;
+                }
+            }
+            if (hitVault && nx && nx.vaultConfigured && typeof nx.refreshVault === "function")
+                nexusVaultSyncTimer.restart();
+            if (hitCur)
+                root._loadDirFor(root.currentPath, false, "primary");
+            if (hitSec)
+                root._loadDirFor(root.secondaryPath, false, "secondary");
+            root._sendRpc("sync_config", {}, d => {
+                if (!d)
+                    return;
+                if (typeof d.trash_count === "number")
+                    root.trashCount = d.trash_count;
+                if (typeof d.can_undo === "boolean")
+                    root.canUndo = d.can_undo;
+                if (typeof d.can_redo === "boolean")
+                    root.canRedo = d.can_redo;
+                if (Array.isArray(d.bookmarks))
+                    root.bookmarks = d.bookmarks;
+            }, { silentError: true });
+            return;
+        }
         const idKey = String(msg.id ?? "");
         const handler = root._pendingReqs[idKey];
         if (handler !== undefined) {
             delete root._pendingReqs[idKey];
+            root._pendingReqCount = Math.max(0, root._pendingReqCount - 1);
         }
 
         if (msg.ok !== true) {
             const err = String(msg.error ?? "Operation failed");
+            const failCmd = handler?.cmd ?? "";
+            if (failCmd === "search")
+                root.searchBusy = false;
+            else if (failCmd === "disk_usage")
+                root.diskUsageBusy = false;
+            else if (failCmd === "find_duplicates")
+                root.dupFinderBusy = false;
+            else if (failCmd === "list" || failCmd === "init") {
+                if (handler?.meta?.pane === "secondary")
+                    root.secondaryLoadingDir = false;
+                else
+                    root.primaryLoadingDir = false;
+                root._syncLoadingDir();
+            }
             if (handler?.meta?.silentError !== true)
                 root.showToast(err, false, true);
             if (handler && typeof handler.cb === "function" && handler.cb.length >= 2)
@@ -543,6 +918,14 @@ Item {
 
     function _applyListResult(data, meta = null): void {
         const isSec = meta?.pane === "secondary";
+        const expectedGen = isSec ? root._secondaryListGen : root._primaryListGen;
+        if (meta && typeof meta.gen === "number" && meta.gen !== expectedGen)
+            return;
+        if (isSec)
+            root.secondaryLoadingDir = false;
+        else
+            root.primaryLoadingDir = false;
+        root._syncLoadingDir();
         const fallbackPath = isSec ? root.secondaryPath : root.currentPath;
         const path = String(data.path ?? fallbackPath);
         const parent = String(data.parent ?? "");
@@ -550,11 +933,16 @@ Item {
         const dirObj = (data.dir_entry && typeof data.dir_entry === "object") ? data.dir_entry : null;
         const listArr = Array.isArray(data.entries) ? data.entries : [];
 
-        root.trashCount = Number(data.trash_count ?? root.trashCount);
+        if (typeof data.trash_count === "number")
+            root.trashCount = data.trash_count;
         root.canUndo = Boolean(data.can_undo);
         root.canRedo = Boolean(data.can_redo);
-        for (const k in root._thumbInFlight)
-            delete root._thumbInFlight[k];
+        // Clear in-flight thumb markers only for the pane that reloaded so the opposite split pane keeps loading.
+        const paneTag = isSec ? "secondary" : "primary";
+        for (const k in root._thumbInFlight) {
+            if (root._thumbInFlight[k] === paneTag || root._thumbInFlight[k] === true)
+                delete root._thumbInFlight[k];
+        }
         root.errorMessage = "";
 
         if (data.recovered_from)
@@ -602,6 +990,15 @@ Item {
             root.selectedPaths = root.selectedPaths.filter(p => validSet[p] === true);
         }
 
+        const revealTarget = root._pendingRevealPath.trim();
+        if (revealTarget.length > 0 && validSet[revealTarget] === true) {
+            root._pendingRevealPath = "";
+            if (isSec && root.splitOpen)
+                root.secondarySelectedPaths = [revealTarget];
+            else
+                root.selectedPaths = [revealTarget];
+        }
+
         if (isSec && root._useSec) {
             root.totalBytes = Number(data.total_bytes ?? root.totalBytes);
             root.freeBytes = Number(data.free_bytes ?? root.freeBytes);
@@ -631,6 +1028,8 @@ Item {
     }
 
     function _applySearchResult(data, meta = null): void {
+        if (meta && typeof meta.gen === "number" && meta.gen !== root._searchGen)
+            return;
         root.searchBusy = false;
         if (!root.recursiveSearch || String(data.query ?? "") !== root.filterText)
             return;
@@ -666,19 +1065,27 @@ Item {
 
     function _loadDirFor(path: string, clearSel: bool, pane: string): void {
         const isSec = pane === "secondary";
+        const paneTag = isSec ? "secondary" : "primary";
+        const gen = isSec ? (++root._secondaryListGen) : (++root._primaryListGen);
         const isActive = (isSec && root._useSec) || (!isSec && !root._useSec);
+        if (isSec)
+            root.secondaryLoadingDir = true;
+        else
+            root.primaryLoadingDir = true;
+        root._syncLoadingDir();
         if (clearSel) {
             if (isSec) root.secondarySelectedPaths = [];
             else root.selectedPaths = [];
         }
         root._sendRpc("list", {
             path: path,
+            pane: paneTag,
             show_hidden: root.showHidden,
             sort_field: root.sortField,
             sort_order: root.sortOrder,
             dirs_first: root.dirsFirst,
             filter: (!isActive || root.recursiveSearch) ? "" : root.filterText
-        }, null, { pane: isSec ? "secondary" : "primary" });
+        }, null, { pane: paneTag, gen: gen });
     }
 
     function _loadDir(path: string, clearSel: bool): void {
@@ -701,21 +1108,123 @@ Item {
         if (cleaned.length > 0) {
             if (!root.daemonReady)
                 root._pendingOpenPathAfterInit = cleaned;
-            else
+            else {
+                if (!root.isOpen)
+                    root._skipNextOpenLoadPane = root._targetPaneName();
                 root.navigate(cleaned);
+            }
         }
         root.isOpen = true;
     }
 
+    function _execDetachedScoped(args, description = ""): void {
+        const argv = Array.from(args ?? []).map(a => String(a ?? "")).filter(a => a.length > 0);
+        if (argv.length === 0)
+            return;
+        const script =
+            "for _v in MALLOC_CONF MALLOC_ARENA_MAX MALLOC_MMAP_THRESHOLD_ DRIRC_CONFIGDIR "
+            + "QT_SCALE_FACTOR QT_SCALE_FACTOR_ROUNDING_POLICY QSG_ATLAS_WIDTH QSG_ATLAS_HEIGHT "
+            + "QML_USE_GLYPHCACHE_WORKAROUND QT_ENABLE_GLYPH_CACHE_WORKAROUND; do unset \"$_v\"; done; "
+            + "if [ \"${_ALIS_ORIG_MALLOC_CONF_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_MALLOC_CONF:-}\" ]; then export MALLOC_CONF=\"${_ALIS_ORIG_MALLOC_CONF}\"; fi; "
+            + "if [ \"${_ALIS_ORIG_DRIRC_CONFIGDIR_SET:-}\" = \"1\" ] && [ -n \"${_ALIS_ORIG_DRIRC_CONFIGDIR:-}\" ]; then export DRIRC_CONFIGDIR=\"${_ALIS_ORIG_DRIRC_CONFIGDIR}\"; fi; "
+            + "if [ -x /usr/bin/systemd-run ] && [ -S \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private\" ]; then "
+            + "exec /usr/bin/systemd-run --user --quiet --collect --same-dir --scope --description=\"$1\" -- \"${@:2}\"; fi; "
+            + "exec \"${@:2}\"";
+        Quickshell.execDetached(["/usr/bin/bash", "-c", script, "alis-files-scope", String(description || "Alis Files"), ...argv]);
+    }
+
     function openWindow(path = ""): void {
         const target = String(path ?? "").trim() || root.activePath || root.homePath;
-        Quickshell.execDetached([root._resolveBin(), "--new", target]);
+        root._execDetachedScoped([root._resolveBin(), "--new", target], "Alis Files Window");
     }
 
     function popOutToWindow(path = ""): void {
         const target = String(path ?? "").trim() || root.activePath || root.homePath;
         root.close();
-        Quickshell.execDetached([root._resolveBin(), "--new", target]);
+        root._execDetachedScoped([root._resolveBin(), "--new", target], "Alis Files Window");
+    }
+
+    function ensureDaemon(): bool {
+        root._ensureDaemonRunning();
+        return daemonProc.running;
+    }
+
+    function revealPath(absPath: string): void {
+        const cleaned = String(absPath ?? "").trim().replace(/\/+$/, "") || "/";
+        if (cleaned.length === 0) {
+            root.openOverlay("");
+            return;
+        }
+        const slash = cleaned.lastIndexOf("/");
+        const baseName = slash >= 0 ? cleaned.slice(slash + 1) : cleaned;
+        const parentDir = slash > 0 ? cleaned.slice(0, slash) : (slash === 0 ? "/" : root.homePath);
+        if (root.overlayMode) {
+            if (baseName.startsWith(".") && !root.showHidden) {
+                root.showHidden = true;
+                root._saveConfigFields({ show_hidden: true });
+            }
+            root._pendingRevealPath = cleaned;
+            root.openOverlay(parentDir);
+        } else {
+            root._execDetachedScoped([root._resolveBin(), "--select", cleaned], "Reveal in Alis Files");
+        }
+    }
+
+    function _normalizeCompanionPaths(paths): var {
+        return Array.isArray(paths)
+            ? paths.map(p => String(p ?? "").trim()).filter(p => p.length > 0)
+            : (String(paths ?? "").trim().length > 0 ? [String(paths ?? "").trim()] : root.activeSelectedPaths.slice());
+    }
+
+    function _companionReady(requirePocket = false): bool {
+        const companion = HostServices.AlisCompanion;
+        if (typeof companion === "undefined" || !companion || !companion.enabled || companion.session === null) {
+            root.showToast("Enable Abyss Companion first to share files", false, true);
+            return false;
+        }
+        if (requirePocket && Config?.options?.abyss?.companion?.pocketEnabled === false) {
+            root.showToast("Enable Companion Pocket first to save files", false, true);
+            return false;
+        }
+        return true;
+    }
+
+    function sendFilesToCompanion(paths): bool {
+        const list = root._normalizeCompanionPaths(paths);
+        if (list.length === 0 || !root._companionReady(true))
+            return false;
+        HostServices.AlisCompanion.sendFiles(JSON.stringify(list));
+        return true;
+    }
+
+    function attachFilesToCompanionChat(paths, openFloating = false): bool {
+        const list = root._normalizeCompanionPaths(paths);
+        if (list.length === 0 || !root._companionReady(false))
+            return false;
+        const payload = JSON.stringify(list);
+        if (typeof HostServices.AlisCompanion.attachFiles === "function")
+            HostServices.AlisCompanion.attachFiles(payload, openFloating);
+        else
+            HostServices.AlisCompanion.askWithFiles(payload, "");
+        root.showToast("Attached " + list.length + (list.length === 1 ? " file" : " files") + " to Companion Chat", false);
+        return true;
+    }
+
+    function sendFilesToCompanionPocket(paths, openFloating = false): bool {
+        const list = root._normalizeCompanionPaths(paths);
+        if (list.length === 0 || !root._companionReady(true))
+            return false;
+        HostServices.AlisCompanion.sendFiles(JSON.stringify(list), openFloating);
+        root.showToast("Saved " + list.length + (list.length === 1 ? " file" : " files") + " to Companion Pocket", false);
+        return true;
+    }
+
+    function askCompanionWithFiles(paths, promptText = ""): bool {
+        const list = root._normalizeCompanionPaths(paths);
+        if (list.length === 0 || !root._companionReady(false))
+            return false;
+        HostServices.AlisCompanion.askWithFiles(JSON.stringify(list), String(promptText ?? ""));
+        return true;
     }
 
     function openExternalPath(absPath: string): void {
@@ -727,7 +1236,7 @@ Item {
         if (root.overlayMode)
             root.openOverlay(cleaned);
         else
-            Quickshell.execDetached([root._resolveBin(), "--select", cleaned]);
+            root._execDetachedScoped([root._resolveBin(), "--select", cleaned], "Open in Alis Files");
     }
 
     function close(): void {
@@ -1223,14 +1732,16 @@ Item {
         root.recursiveSearch = Boolean(recursive);
         const targetPane = root._targetPaneName();
         if (root.recursiveSearch && root.filterText.trim().length > 0) {
+            const sgen = ++root._searchGen;
             root.searchBusy = true;
             root._sendRpc("search", {
                 path: root.activePath,
                 query: root.filterText.trim(),
                 show_hidden: root.showHidden,
                 max_results: 300
-            }, null, { pane: targetPane });
+            }, null, { pane: targetPane, gen: sgen });
         } else {
+            root._searchGen++;
             root.searchBusy = false;
             root._loadDirFor(root.activePath, false, targetPane);
         }
@@ -1243,6 +1754,7 @@ Item {
         if (arr.length === 0) return;
         root.clipboardPaths = arr.slice();
         root.clipboardOp = "copy";
+        root._sendRpc("clipboard_set", { paths: arr, is_cut: false }, null, { silentError: true });
         root.showToast("Copied " + arr.length + " item(s)", false);
     }
 
@@ -1251,21 +1763,117 @@ Item {
         if (arr.length === 0) return;
         root.clipboardPaths = arr.slice();
         root.clipboardOp = "cut";
+        root._sendRpc("clipboard_set", { paths: arr, is_cut: true }, null, { silentError: true });
         root.showToast("Cut " + arr.length + " item(s)", false);
     }
 
     function paste(): void {
-        if (root.clipboardPaths.length === 0) {
-            root.showToast("Clipboard is empty", false);
+        const dest = root.activePath;
+        // Prefer live Wayland system clipboard so copies from GTK4/browsers/other apps paste cleanly.
+        root._sendRpc("clipboard_get", {}, (data, err) => {
+            let sources = [];
+            let isMove = false;
+            let clearInternal = false;
+            if (!err && data && Array.isArray(data.paths) && data.paths.length > 0) {
+                sources = data.paths.slice();
+                isMove = Boolean(data.is_cut);
+                clearInternal = isMove;
+            } else if (root.clipboardPaths.length > 0) {
+                sources = root.clipboardPaths.slice();
+                isMove = root.clipboardOp === "cut";
+                clearInternal = isMove;
+            }
+            if (sources.length === 0) {
+                root.showToast("Clipboard is empty", false);
+                return;
+            }
+            root.transferPaths(sources, dest, isMove, clearInternal);
+        }, { silentError: true });
+    }
+
+    function transferPaths(sources: var, destDir: string, isMove: bool, clearClipboard = false): void {
+        const arr = Array.isArray(sources) ? sources.map(p => String(p ?? "")).filter(p => p.length > 0) : [];
+        const dest = String(destDir ?? "").trim();
+        if (arr.length === 0 || dest.length === 0)
+            return;
+        if (dest === root.trashPath) {
+            root.trashPaths(arr);
             return;
         }
-        const cmd = root.clipboardOp === "cut" ? "move" : "copy";
-        const sources = root.clipboardPaths.slice();
-        root._sendRpc(cmd, { paths: sources, dest_dir: root.activePath }, (data, err) => {
-            if (err) return;
-            if (cmd === "move") {
+        root._sendRpc("check_conflicts", {
+            paths: arr,
+            dest_dir: dest,
+            is_move: Boolean(isMove)
+        }, (data, err) => {
+            if (err)
+                return;
+            const conflicts = Array.isArray(data?.conflicts) ? data.conflicts : [];
+            if (conflicts.length > 0) {
+                root.conflictRequest = {
+                    isMove: Boolean(isMove),
+                    sources: arr,
+                    destDir: dest,
+                    conflicts: conflicts,
+                    index: 0,
+                    decisions: ({}),
+                    clearClipboard: Boolean(clearClipboard)
+                };
+            } else {
+                root._executeTransfer(arr, dest, Boolean(isMove), "keep_both", ({}), Boolean(clearClipboard));
+            }
+        });
+    }
+
+    function resolveConflictStep(policy: string, applyAll: bool): void {
+        const req = root.conflictRequest;
+        if (!req || !Array.isArray(req.conflicts))
+            return;
+        const pol = String(policy ?? "keep_both");
+        const nextDecisions = Object.assign({}, req.decisions);
+        const idx = Number(req.index ?? 0);
+        if (applyAll) {
+            for (let i = idx; i < req.conflicts.length; ++i) {
+                const src = String(req.conflicts[i]?.source ?? "");
+                if (src.length > 0)
+                    nextDecisions[src] = pol;
+            }
+            root.conflictRequest = null;
+            root._executeTransfer(req.sources, req.destDir, req.isMove, pol, nextDecisions, req.clearClipboard);
+            return;
+        }
+        const curSrc = String(req.conflicts[idx]?.source ?? "");
+        if (curSrc.length > 0)
+            nextDecisions[curSrc] = pol;
+        if (idx + 1 >= req.conflicts.length) {
+            root.conflictRequest = null;
+            root._executeTransfer(req.sources, req.destDir, req.isMove, "keep_both", nextDecisions, req.clearClipboard);
+        } else {
+            root.conflictRequest = Object.assign({}, req, {
+                index: idx + 1,
+                decisions: nextDecisions
+            });
+        }
+    }
+
+    function cancelConflictRequest(): void {
+        root.conflictRequest = null;
+    }
+
+    function _executeTransfer(sources: var, destDir: string, isMove: bool, defaultPolicy: string, decisions: var, clearClipboard: bool): void {
+        const cmd = isMove ? "move" : "copy";
+        root._sendRpc(cmd, {
+            paths: sources,
+            dest_dir: destDir,
+            conflict_policy: defaultPolicy,
+            conflict_decisions: decisions
+        }, (data, err) => {
+            root.transferActive = false;
+            if (err)
+                return;
+            if (isMove && clearClipboard) {
                 root.clipboardPaths = [];
                 root.clipboardOp = "";
+                root._sendRpc("clipboard_set", { clear: true }, null, { silentError: true });
             }
             root.canUndo = Boolean(data.can_undo);
             root.canRedo = Boolean(data.can_redo);
@@ -1274,16 +1882,27 @@ Item {
         });
     }
 
-    function trashPaths(paths: var): void {
+    function cancelTransfer(): void {
+        root._sendRpc("cancel_transfer", root.transferJobId > 0 ? { job_id: root.transferJobId } : {}, null, { silentError: true });
+        root.transferLabel = "Cancelling transfer…";
+    }
+
+    function trashPaths(paths: var, onDone = null): void {
         const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
         if (arr.length === 0) return;
         root._sendRpc("trash", { paths: arr }, (data, err) => {
-            if (err) return;
+            if (err) {
+                if (typeof onDone === "function")
+                    onDone(null, err);
+                return;
+            }
             root.trashCount = Number(data.trash_count ?? root.trashCount);
             root.canUndo = Boolean(data.can_undo);
             root.canRedo = Boolean(data.can_redo);
             root.refresh();
             root.showToast(String(data.message ?? "Moved to Trash"), root.canUndo);
+            if (typeof onDone === "function")
+                onDone(data, null);
         });
     }
 
@@ -1304,8 +1923,10 @@ Item {
         root._sendRpc("restore", { paths: arr }, (data, err) => {
             if (err) return;
             root.trashCount = Number(data.trash_count ?? root.trashCount);
+            root.canUndo = Boolean(data.can_undo);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Restored"), false);
+            root.showToast(String(data.message ?? "Restored"), root.canUndo);
         });
     }
 
@@ -1321,24 +1942,30 @@ Item {
     function renamePath(path: string, newName: string): void {
         root._sendRpc("rename", { path: path, new_name: newName }, (data, err) => {
             if (err) return;
+            root.canUndo = Boolean(data.can_undo ?? true);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Renamed"), true);
+            root.showToast(String(data.message ?? "Renamed"), root.canUndo);
         });
     }
 
     function createFolder(name: string): void {
         root._sendRpc("mkdir", { dir: root.activePath, name: name }, (data, err) => {
             if (err) return;
+            root.canUndo = Boolean(data.can_undo ?? true);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Created folder"), true);
+            root.showToast(String(data.message ?? "Created folder"), root.canUndo);
         });
     }
 
     function createFile(name: string): void {
         root._sendRpc("mkfile", { dir: root.activePath, name: name }, (data, err) => {
             if (err) return;
+            root.canUndo = Boolean(data.can_undo ?? true);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Created file"), true);
+            root.showToast(String(data.message ?? "Created file"), root.canUndo);
         });
     }
 
@@ -1346,10 +1973,12 @@ Item {
         const clean = String(spec ?? "").trim().replace(/\/+$/, "");
         root._sendRpc("create", { dir: root.activePath, name: spec }, (data, err) => {
             if (err) return;
+            root.canUndo = Boolean(data.can_undo ?? true);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
             const isDir = Boolean(data?.is_dir);
             const fallback = isDir ? ("Created folder '" + clean + "'") : ("Created '" + clean + "'");
-            root.showToast(String(data?.message ?? fallback), true);
+            root.showToast(String(data?.message ?? fallback), root.canUndo);
         });
     }
 
@@ -1375,31 +2004,92 @@ Item {
         });
     }
 
-    function extractArchive(path: string, intoSubfolder: bool): void {
+    function extractArchive(path: string, intoSubfolder: bool, password = ""): void {
+        const cleanPass = String(password ?? "");
+        const params = { path: path, into_subfolder: intoSubfolder };
+        if (cleanPass.length > 0)
+            params.password = cleanPass;
         root.showToast("Extracting archive…", false);
-        root._sendRpc("extract", { path: path, into_subfolder: intoSubfolder }, (data, err) => {
-            if (err) return;
+        root._sendRpc("extract", params, (data, err) => {
+            if (err) {
+                if (String(err).indexOf("PASSWORD_REQUIRED:") !== -1) {
+                    root.passwordPromptArchivePath = String(path ?? "");
+                    root.passwordPromptIntoSubfolder = Boolean(intoSubfolder);
+                    root.passwordPromptWrongPassword = cleanPass.length > 0;
+                    root.passwordPromptNonce += 1;
+                    root.errorMessage = "";
+                }
+                return;
+            }
+            root.passwordPromptArchivePath = "";
+            root.passwordPromptWrongPassword = false;
+            root.canUndo = Boolean(data.can_undo ?? intoSubfolder);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Extracted"), intoSubfolder);
-        });
+            root.showToast(String(data.message ?? "Extracted"), intoSubfolder && root.canUndo);
+        }, { silentError: cleanPass.length === 0 });
     }
 
-    function compressPaths(paths: var, name: string, fmt: string): void {
-        root.showToast("Compressing…", false);
-        root._sendRpc("compress", {
+    function cancelPasswordPrompt(): void {
+        root.passwordPromptArchivePath = "";
+        root.passwordPromptWrongPassword = false;
+    }
+
+    function compressPaths(paths: var, name: string, fmt: string, password = ""): void {
+        const cleanPass = String(password ?? "");
+        const params = {
             paths: paths,
             dest_dir: root.activePath,
             name: name,
             format: fmt
-        }, (data, err) => {
+        };
+        if (cleanPass.length > 0)
+            params.password = cleanPass;
+        root.showToast("Compressing…", false);
+        root._sendRpc("compress", params, (data, err) => {
             if (err) return;
+            root.canUndo = Boolean(data.can_undo ?? true);
+            root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Archive created"), true);
+            root.showToast(String(data.message ?? "Archive created"), root.canUndo);
+        });
+    }
+
+    function connectServer(uri: string): void {
+        const clean = String(uri ?? "").trim();
+        if (clean.length === 0)
+            return;
+        root.showToast("Connecting to server…", false);
+        root._sendRpc("connect_server", { uri: clean }, (data, err) => {
+            if (err || !data)
+                return;
+            const mp = String(data.mount_point ?? "").trim();
+            if (Array.isArray(data.drives))
+                root.drives = data.drives;
+            if (mp.length > 0)
+                root.navigate(mp);
+            root.showToast(String(data.message ?? "Connected to server"), false);
         });
     }
 
     function openExternal(path: string): void {
         root._sendRpc("open", { path: path }, null);
+    }
+
+    function executeFile(path: string): void {
+        root._sendRpc("execute", { path: path }, (data, err) => {
+            if (err)
+                return;
+            root.showToast(String(data.message ?? "Executed"), false);
+        });
+    }
+
+    function executeInTerminal(path: string): void {
+        root._sendRpc("execute_in_terminal", { path: path }, (data, err) => {
+            if (err)
+                return;
+            root.showToast(String(data.message ?? "Executing in terminal"), false);
+        });
     }
 
     function runAlisAction(action: string, paths: var): void {
@@ -1426,64 +2116,636 @@ Item {
         });
     }
 
+    function _evacuateDrivePanes(mp: string): void {
+        if (!mp || mp.length === 0)
+            return;
+        const prefix = mp.endsWith("/") ? mp : (mp + "/");
+        if (root.currentPath === mp || root.currentPath.startsWith(prefix))
+            root._loadDirFor(root.homePath, true, "primary");
+        if (root.splitOpen && (root.secondaryPath === mp || root.secondaryPath.startsWith(prefix)))
+            root._loadDirFor(root.homePath, true, "secondary");
+    }
+
+    function _isWindowsHibernationError(errText: string): bool {
+        const low = String(errText ?? "").toLowerCase();
+        return low.includes("hibernat") || low.includes("fast restart") || low.includes("fast startup")
+            || low.includes("unsafe state") || low.includes("metadata kept in windows cache");
+    }
+
+    function _findDriveByDevice(dev: string): var {
+        for (const d of (root.drives ?? [])) {
+            if (String(d?.block_device ?? "") === dev)
+                return d;
+        }
+        return null;
+    }
+
+    function _evacuateUnmountedPanes(prevDrives: var, nextDrives: var): void {
+        const nextSet = Object.create(null);
+        for (const d of (nextDrives ?? [])) {
+            const mp = String(d?.mount_point ?? "");
+            if (mp.length > 0 && Boolean(d?.is_mounted))
+                nextSet[mp] = true;
+        }
+        for (const d of (prevDrives ?? [])) {
+            const mp = String(d?.mount_point ?? "");
+            if (mp.length > 0 && mp !== "/" && Boolean(d?.is_mounted) && !nextSet[mp])
+                root._evacuateDrivePanes(mp);
+        }
+    }
+
     function mountDrive(dev: string): void {
-        root._sendRpc("mount", { block_device: dev }, (data, err) => {
-            if (err) return;
+        const cleanDev = String(dev ?? "").trim();
+        if (cleanDev.length === 0)
+            return;
+        if (root.busyDriveDevice.length > 0) {
+            root.showToast("Another drive operation is already in progress", false, true);
+            return;
+        }
+        const drvMeta = root._findDriveByDevice(cleanDev);
+        const fsLow = String(drvMeta?.fs_type ?? "").toLowerCase();
+        const canRepair = Boolean(drvMeta?.can_repair);
+        root.busyDriveDevice = cleanDev;
+        root.busyDriveAction = "mount";
+        root._sendRpc("mount", { block_device: cleanDev }, (data, err) => {
+            root.busyDriveDevice = "";
+            root.busyDriveAction = "";
+            if (err) {
+                if (root._isWindowsHibernationError(err)) {
+                    root.showToast(String(err), false, true);
+                    return;
+                }
+                const low = String(err).toLowerCase();
+                if (low.includes("bad superblock") || low.includes("wrong fs type") || low.includes("dirty")
+                        || low.includes("unclean") || low.includes("corrupt") || low.includes("input/output")) {
+                    if (fsLow === "ntfs") {
+                        root.showToast(
+                            "Mount failed (" + cleanDev + "): NTFS volume may be marked dirty or hibernated by Windows Fast Startup. Shut down Windows completely or run Windows chkdsk; use Check Filesystem only to inspect.",
+                            false,
+                            true
+                        );
+                    } else if (canRepair && fsLow !== "btrfs") {
+                        root.showToast("Mount failed (" + cleanDev + "): Open partition options to Check or Repair Filesystem.", false, true);
+                    } else {
+                        root.showToast("Mount failed (" + cleanDev + "): Open partition options to Check Filesystem.", false, true);
+                    }
+                    return;
+                }
+                root.showToast(String(err), false, true);
+                return;
+            }
             root.drives = Array.isArray(data.drives) ? data.drives : root.drives;
             const mp = String(data.mount_point ?? "");
             if (mp.length > 0)
                 root.navigate(mp);
-        });
+        }, { silentError: true });
     }
 
     function unmountDrive(mp: string, dev: string, removable: bool): void {
+        const cleanMp = String(mp ?? "").trim();
+        const cleanDev = String(dev ?? "").trim();
+        const busyKey = cleanDev.length > 0 ? cleanDev : cleanMp;
+        if (busyKey.length === 0)
+            return;
+        if (root.busyDriveDevice.length > 0) {
+            root.showToast("Another drive operation is already in progress", false, true);
+            return;
+        }
+        root._evacuateDrivePanes(cleanMp);
+        root.busyDriveDevice = busyKey;
+        root.busyDriveAction = "unmount";
         root._sendRpc("unmount", {
-            mount_point: mp,
-            block_device: dev,
+            mount_point: cleanMp,
+            block_device: cleanDev.length > 0 ? cleanDev : null,
             is_removable: removable
         }, (data, err) => {
+            root.busyDriveDevice = "";
+            root.busyDriveAction = "";
             if (err) return;
             root.drives = Array.isArray(data.drives) ? data.drives : root.drives;
-            if (root.currentPath.startsWith(mp))
-                root._loadDirFor(root.homePath, true, "primary");
-            if (root.splitOpen && root.secondaryPath.startsWith(mp))
-                root._loadDirFor(root.homePath, true, "secondary");
             root.showToast(String(data.message ?? "Unmounted"), false);
         });
     }
 
-    function requestThumb(path: string, kind: string): void {
+    function safelyRemoveDrive(dev: string, name: string, mp: string): void {
+        const cleanDev = String(dev ?? "").trim();
+        if (cleanDev.length === 0)
+            return;
+        if (root.busyDriveDevice.length > 0) {
+            root.showToast("Another drive operation is already in progress", false, true);
+            return;
+        }
+        const label = String(name ?? "").trim() || cleanDev;
+        const prevDrives = (root.drives ?? []).slice();
+        root._evacuateDrivePanes(mp);
+        root.busyDriveDevice = cleanDev;
+        root.busyDriveAction = "eject";
+        root.showToast("Safely removing " + label + "…", false);
+        root._sendRpc("safely_remove", {
+            block_device: cleanDev,
+            name: label
+        }, (data, err) => {
+            root.busyDriveDevice = "";
+            root.busyDriveAction = "";
+            if (err) return;
+            const nextDrives = Array.isArray(data.drives) ? data.drives : root.drives;
+            root._evacuateUnmountedPanes(prevDrives, nextDrives);
+            root.drives = nextDrives;
+            root.showToast(String(data.message ?? ("Safely removed " + label)), false);
+        });
+    }
+
+    function repairDrive(dev: string, name: string, mp: string, expectedUuid = "", expectedFsType = ""): void {
+        const cleanDev = String(dev ?? "").trim();
+        if (cleanDev.length === 0)
+            return;
+        if (root.busyDriveDevice.length > 0) {
+            root.showToast("Another drive operation is already in progress", false, true);
+            return;
+        }
+        const label = String(name ?? "").trim() || cleanDev;
+        root._evacuateDrivePanes(mp);
+        root.busyDriveDevice = cleanDev;
+        root.busyDriveAction = "repair";
+        root.showToast("Repairing " + label + "…", false);
+        root._sendRpc("repair_drive", {
+            block_device: cleanDev,
+            name: label,
+            expected_uuid: String(expectedUuid ?? "").trim(),
+            expected_fs_type: String(expectedFsType ?? "").trim()
+        }, (data, err) => {
+            root.busyDriveDevice = "";
+            root.busyDriveAction = "";
+            if (err)
+                return;
+            root.drives = Array.isArray(data.drives) ? data.drives : root.drives;
+            root.showToast(String(data.message ?? ("Repaired " + label)), false);
+        });
+    }
+
+    function checkDrive(dev: string, name: string, mp: string, expectedUuid = "", expectedFsType = ""): void {
+        const cleanDev = String(dev ?? "").trim();
+        if (cleanDev.length === 0)
+            return;
+        if (root.busyDriveDevice.length > 0) {
+            root.showToast("Another drive operation is already in progress", false, true);
+            return;
+        }
+        const label = String(name ?? "").trim() || cleanDev;
+        root._evacuateDrivePanes(mp);
+        root.busyDriveDevice = cleanDev;
+        root.busyDriveAction = "check";
+        root.showToast("Checking " + label + "…", false);
+        root._sendRpc("check_drive", {
+            block_device: cleanDev,
+            name: label,
+            expected_uuid: String(expectedUuid ?? "").trim(),
+            expected_fs_type: String(expectedFsType ?? "").trim()
+        }, (data, err) => {
+            root.busyDriveDevice = "";
+            root.busyDriveAction = "";
+            if (err)
+                return;
+            root.drives = Array.isArray(data.drives) ? data.drives : root.drives;
+            const ok = Boolean(data.consistent);
+            root.showToast(String(data.message ?? ("Checked " + label)), false, !ok);
+        });
+    }
+
+    function requestThumb(path: string, kind: string, pane = ""): void {
         if (!root.thumbnailsEnabled)
             return;
-        if (root.thumbMap[path] !== undefined || root._thumbPendingBatch[path] !== undefined || root._thumbInFlight[path] === true)
+        if (root.thumbMap[path] !== undefined || root._thumbPendingBatch[path] !== undefined || root._thumbInFlight[path] !== undefined)
             return;
         if (!["Image", "Pdf", "Video"].includes(kind))
             return;
-        root._thumbInFlight[path] = true;
-        root._sendRpc("thumb", { path: path, kind: kind, size: 192 }, null, { silentError: true });
+        const paneTag = String(pane ?? "").trim() || root._targetPaneName();
+        root._thumbInFlight[path] = paneTag;
+        root._sendRpc("thumb", { path: path, kind: kind, size: 192, pane: paneTag }, null, { silentError: true });
     }
 
     function openQuickLook(entry: var): void {
         if (!entry) return;
+        const seq = ++root._quickLookGen;
         root.quickLookEntry = entry;
         root.quickLookText = "";
         root.quickLookLoading = false;
+        root.quickLookPdfPage = 1;
+        root.quickLookPdfPages = 1;
+        root.quickLookPdfImagePath = "";
         const k = String(entry.kind ?? "");
+        const p = String(entry.path ?? "");
         if (k === "Text" || k === "Code" || k === "Markdown") {
             root.quickLookLoading = true;
-            root._sendRpc("read_text_preview", { path: String(entry.path) }, (data, _err) => {
+            root._sendRpc("read_text_preview", { path: p }, (data, _err) => {
+                if (seq !== root._quickLookGen)
+                    return;
                 root.quickLookLoading = false;
                 if (data && root.quickLookEntry?.path === data.path)
                     root.quickLookText = String(data.text ?? "");
             }, { silentError: true });
-        } else if (k === "Pdf" || k === "Video" || k === "Image") {
-            root.requestThumb(String(entry.path), k);
+        } else if (k === "Pdf") {
+            root.quickLookLoading = true;
+            root._sendRpc("pdf_info", { path: p }, (data, _err) => {
+                if (seq !== root._quickLookGen)
+                    return;
+                if (data && typeof data.pages === "number")
+                    root.quickLookPdfPages = Math.max(1, Math.round(data.pages));
+            }, { silentError: true });
+            root.loadQuickLookPdfPage(1);
+        } else if (k === "Video" || k === "Image") {
+            root.requestThumb(p, k);
         }
     }
 
+    function loadQuickLookPdfPage(pageNum: int): void {
+        if (!root.quickLookEntry || String(root.quickLookEntry.kind ?? "") !== "Pdf")
+            return;
+        const p = String(root.quickLookEntry.path ?? "");
+        const clamped = Math.max(1, Math.min(Math.max(1, root.quickLookPdfPages), Math.round(pageNum)));
+        const seq = root._quickLookGen;
+        root.quickLookPdfPage = clamped;
+        root.quickLookLoading = true;
+        root._sendRpc("pdf_page", { path: p, page: clamped, size: 1200 }, (data, _err) => {
+            if (seq !== root._quickLookGen)
+                return;
+            root.quickLookLoading = false;
+            if (data && String(data.path ?? "") === p && Number(data.page ?? clamped) === root.quickLookPdfPage) {
+                root.quickLookPdfImagePath = String(data.thumb_path ?? "");
+            }
+        }, { silentError: true });
+    }
+
+    function stepQuickLookPdfPage(delta: int): void {
+        if (!root.quickLookEntry || String(root.quickLookEntry.kind ?? "") !== "Pdf")
+            return;
+        const next = Math.max(1, Math.min(root.quickLookPdfPages, root.quickLookPdfPage + delta));
+        if (next !== root.quickLookPdfPage)
+            root.loadQuickLookPdfPage(next);
+    }
+
     function closeQuickLook(): void {
+        root._quickLookGen++;
         root.quickLookEntry = null;
         root.quickLookText = "";
+        root.quickLookPdfImagePath = "";
+        root.quickLookPdfPage = 1;
+        root.quickLookPdfPages = 1;
+        root.quickLookLoading = false;
+    }
+
+    // ── Power Tools & Alis Ecosystem Actions (Tiers 1–3) ──────────────────
+
+    function previewBulkRename(paths: var, rule: var, cb: var): void {
+        const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
+        if (arr.length === 0) {
+            if (typeof cb === "function") cb({ items: [], conflict_count: 0, count: 0 }, null);
+            return;
+        }
+        const params = Object.assign({ paths: arr }, rule ?? ({}));
+        root._sendRpc("bulk_rename_preview", params, cb, { silentError: true });
+    }
+
+    function applyBulkRename(paths: var, rule: var, cb: var): void {
+        const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
+        if (arr.length === 0)
+            return;
+        const params = Object.assign({ paths: arr }, rule ?? ({}));
+        root._sendRpc("bulk_rename_apply", params, (data, err) => {
+            if (!err && data) {
+                root.canUndo = Boolean(data.can_undo);
+                root.canRedo = Boolean(data.can_redo);
+                root.refresh();
+                root.showToast(String(data.message ?? "Renamed"), root.canUndo);
+            }
+            if (typeof cb === "function")
+                cb(data, err);
+        });
+    }
+
+    function analyzeDiskUsage(path = ""): void {
+        const target = String(path ?? "").trim() || root.activePath;
+        if (target.length === 0)
+            return;
+        const gen = ++root._diskUsageGen;
+        root.diskUsagePath = target;
+        root.diskUsageBusy = true;
+        root.diskUsageData = null;
+        root._sendRpc("disk_usage", { path: target }, (data, err) => {
+            if (!root._live || gen !== root._diskUsageGen)
+                return;
+            root.diskUsageBusy = false;
+            if (!err && data)
+                root.diskUsageData = data;
+        });
+    }
+
+    function cancelDiskUsage(): void {
+        root._diskUsageGen += 1;
+        root._sendRpc("cancel_disk_usage", {}, null, { silentError: true });
+        root.diskUsageBusy = false;
+    }
+
+    function findDuplicates(path = ""): void {
+        const target = String(path ?? "").trim() || root.activePath;
+        if (target.length === 0)
+            return;
+        const gen = ++root._dupFinderGen;
+        root.dupFinderPath = target;
+        root.dupFinderBusy = true;
+        root.dupFinderData = null;
+        root._sendRpc("find_duplicates", { path: target, recursive: true, min_bytes: 1, max_groups: 60 }, (data, err) => {
+            if (!root._live || gen !== root._dupFinderGen)
+                return;
+            root.dupFinderBusy = false;
+            if (!err && data)
+                root.dupFinderData = data;
+        });
+    }
+
+    function cancelDuplicates(): void {
+        root._dupFinderGen += 1;
+        root._sendRpc("cancel_duplicates", {}, null, { silentError: true });
+        root.dupFinderBusy = false;
+    }
+
+    function loadOpenWithApps(path: string, cb = null): void {
+        const p = String(path ?? "").trim();
+        root.openWithPath = p;
+        root.openWithApps = [];
+        if (p.length === 0)
+            return;
+        root._sendRpc("list_open_with", { path: p }, (data, err) => {
+            if (!err && data && Array.isArray(data.apps))
+                root.openWithApps = data.apps;
+            if (typeof cb === "function")
+                cb(root.openWithApps, err);
+        }, { silentError: true });
+    }
+
+    function openWithApp(path: string, appId: string): void {
+        const p = String(path ?? "").trim();
+        const aid = String(appId ?? "").trim();
+        if (p.length === 0 || aid.length === 0)
+            return;
+        root._sendRpc("open_with", { path: p, app_id: aid }, (data, err) => {
+            if (!err)
+                root.showToast(String(data?.message ?? "Opened"), false);
+        });
+    }
+
+    function createSymlink(targetPath: string, name = ""): void {
+        const tgt = String(targetPath ?? "").trim();
+        if (tgt.length === 0 || root.activeIsTrash)
+            return;
+        const params = { target: tgt, dest_dir: root.activePath };
+        const cleanName = String(name ?? "").trim();
+        if (cleanName.length > 0)
+            params.name = cleanName;
+        root._sendRpc("create_symlink", params, (data, err) => {
+            if (err) return;
+            root.canUndo = Boolean(data.can_undo);
+            root.canRedo = Boolean(data.can_redo);
+            if (data?.created)
+                root._pendingRevealPath = String(data.created);
+            root.refresh();
+            root.showToast(String(data?.message ?? "Created symlink"), root.canUndo);
+        });
+    }
+
+    function followSymlink(path: string): void {
+        const p = String(path ?? "").trim();
+        if (p.length === 0)
+            return;
+        root._sendRpc("resolve_symlink", { path: p }, (data, err) => {
+            if (err || !data?.target)
+                return;
+            if (Boolean(data.is_dir)) {
+                root.navigate(String(data.target));
+            } else {
+                root._pendingRevealPath = String(data.target);
+                root.navigate(String(data.parent ?? root.homePath));
+            }
+        });
+    }
+
+    function pasteClipboardAsFile(): void {
+        if (root.activeIsTrash) {
+            root.showToast("Cannot paste a file inside Trash", false, true);
+            return;
+        }
+        root._sendRpc("paste_clipboard_file", { dir: root.activePath }, (data, err) => {
+            if (err) return;
+            root.canUndo = Boolean(data.can_undo);
+            root.canRedo = Boolean(data.can_redo);
+            if (data?.created)
+                root._pendingRevealPath = String(data.created);
+            root.refresh();
+            root.showToast(String(data?.message ?? "Saved clipboard as file"), root.canUndo);
+        });
+    }
+
+    function checkFolderAudio(path: string, cb: var): void {
+        const p = String(path ?? "").trim();
+        if (p.length === 0) {
+            if (typeof cb === "function")
+                cb(false);
+            return;
+        }
+        root._sendRpc("folder_has_audio", { path: p }, (data, err) => {
+            if (typeof cb === "function")
+                cb(!err && Boolean(data?.has_audio));
+        }, { silentError: true });
+    }
+
+    function pinToDesktop(paths: var): void {
+        const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
+        if (arr.length === 0)
+            return;
+        const desktopSvc = (typeof HostServices.DesktopItems !== "undefined") ? HostServices.DesktopItems : null;
+        if (desktopSvc && desktopSvc.ready && desktopSvc.available
+                && typeof desktopSvc.create === "function") {
+            const screenObj = (typeof GlobalStates !== "undefined" && GlobalStates?.focusedScreen)
+                ? GlobalStates.focusedScreen
+                : ((Quickshell.screens && Quickshell.screens.length > 0) ? Quickshell.screens[0] : null);
+            const outputName = String(screenObj?.name ?? "");
+            const workW = Math.max(640, Number(screenObj?.width ?? 1920));
+            const workH = Math.max(480, Number(screenObj?.height ?? 1080));
+            const existing = (typeof desktopSvc.listItems === "function") ? desktopSvc.listItems() : [];
+            const normTarget = raw => {
+                const s = String(raw ?? "").trim();
+                return s.startsWith("file://") ? s.slice(7) : s;
+            };
+            const existingSet = ({});
+            for (const it of existing) {
+                const nt = normTarget(it?.target);
+                if (nt.length > 0)
+                    existingSet[nt] = true;
+            }
+            let added = 0;
+            let skipped = 0;
+            for (const raw of arr) {
+                const p = String(raw ?? "").trim();
+                if (p.length === 0) continue;
+                if (existingSet[p]) {
+                    skipped++;
+                    continue;
+                }
+                const entry = (root.activeEntries ?? []).find(e => String(e?.path ?? "") === p);
+                const kind = entry?.is_dir ? "folder" : "file";
+                const name = String(entry?.name || root._tabTitleForPath(p) || p);
+                const pos = (typeof desktopSvc.arrangePosition === "function")
+                    ? desktopSvc.arrangePosition(outputName, 40, 40, workW, workH, 24, true, "")
+                    : { x: 40 + added * 96, y: 40 };
+                const createdId = desktopSvc.create({
+                    kind: kind,
+                    target: "file://" + p,
+                    label: name,
+                    output: outputName,
+                    x: Number(pos?.x ?? 40),
+                    y: Number(pos?.y ?? 40)
+                });
+                if (String(createdId ?? "").length > 0) {
+                    existingSet[p] = true;
+                    added++;
+                }
+            }
+            if (added > 0) {
+                root.showToast("Pinned " + added + " item(s) to Desktop", false);
+                return;
+            }
+            if (skipped > 0) {
+                root.showToast("Already pinned to Desktop", false);
+                return;
+            }
+        }
+        root._sendRpc("alis_action", { action: "pin_to_desktop", paths: arr }, (data, err) => {
+            if (!err)
+                root.showToast(String(data?.message ?? "Pinned to Desktop"), false);
+        });
+    }
+
+    function recolorToAlisTheme(path: string): void {
+        const p = String(path ?? "").trim();
+        if (p.length === 0)
+            return;
+        root.showToast("Recoloring image to Alis theme…", false);
+        root._sendRpc("alis_action", { action: "recolor_theme", paths: [p] }, (data, err) => {
+            if (err) return;
+            root.canUndo = Boolean(data.can_undo);
+            root.canRedo = Boolean(data.can_redo);
+            if (data?.created)
+                root._pendingRevealPath = String(data.created);
+            root.refresh();
+            root.showToast(String(data?.message ?? "Recolored to Alis theme"), root.canUndo);
+        });
+    }
+
+    function ocrImage(path: string): void {
+        const p = String(path ?? "").trim();
+        if (p.length === 0)
+            return;
+        root.lastOcrSourcePath = p;
+        root.lastOcrText = "";
+        root.ocrResultOpen = false;
+        root.showToast("Extracting text (OCR)…", false);
+        root._sendRpc("alis_action", { action: "ocr", paths: [p] }, (data, err) => {
+            if (err)
+                return;
+            const extracted = String(data?.text ?? "").trim();
+            if (extracted.length > 0) {
+                root.lastOcrText = extracted;
+                root.ocrResultOpen = true;
+            }
+            root.showToast(String(data?.message ?? "OCR text copied to clipboard"), false);
+        });
+    }
+
+    function dismissOcrResult(): void {
+        root.ocrResultOpen = false;
+    }
+
+    function sendOcrToNexusNote(text = "", sourcePath = ""): bool {
+        const bodyText = String(text || root.lastOcrText || "").trim();
+        const src = String(sourcePath || root.lastOcrSourcePath || "").trim();
+        if (bodyText.length === 0)
+            return false;
+        const nx = HostServices.AlisIntergration?.nexus ?? null;
+        if (!nx || !nx.vaultConfigured || typeof nx.createNoteWithContent !== "function") {
+            root.showToast("Configure and enable Alis Nexus first", false, true);
+            return false;
+        }
+        const slash = src.lastIndexOf("/");
+        const fileName = slash >= 0 ? src.slice(slash + 1) : (src || "Image");
+        const dot = fileName.lastIndexOf(".");
+        const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).trim() || "Capture";
+        const md = "# OCR: " + stem + "\n\n"
+            + (src.length > 0 ? ("> Source: `" + src + "`\n\n") : "")
+            + bodyText + "\n";
+        const rel = nx.createNoteWithContent("00_Capture", "OCR " + stem, md, "alis-files-ocr");
+        if (!rel || String(rel).length === 0)
+            return false;
+        root.ocrResultOpen = false;
+        if (typeof nx.open === "function")
+            nx.open();
+        root.showToast("Created Nexus note from OCR", false);
+        return true;
+    }
+
+    function sendOcrToFlashcard(text = "", sourcePath = ""): bool {
+        const backText = String(text || root.lastOcrText || "").trim();
+        const src = String(sourcePath || root.lastOcrSourcePath || "").trim();
+        if (backText.length === 0)
+            return false;
+        const sr = HostServices.AlisIntergration?.spacedRepetition
+            ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
+        if (!sr || typeof sr.addCard !== "function") {
+            if (HostServices.AlisIntergration?.spacedRepetitionEnabled
+                    && typeof HostServices.AlisIntergration?.demandSpacedRepetition === "function") {
+                HostServices.AlisIntergration.demandSpacedRepetition();
+            }
+            root.showToast("Enable and load Spaced Repetition first", false, true);
+            return false;
+        }
+        if (typeof sr.ensureLoaded === "function")
+            sr.ensureLoaded();
+        const slash = src.lastIndexOf("/");
+        const fileName = slash >= 0 ? src.slice(slash + 1) : (src || "OCR Image");
+        const dot = fileName.lastIndexOf(".");
+        const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).trim() || "OCR Capture";
+        const firstLine = backText.split(/\r?\n/)[0].trim().slice(0, 80) || stem;
+        const term = stem + (firstLine !== stem ? (" — " + firstLine) : "");
+        const wasReady = Boolean(sr.ready);
+        const card = sr.addCard({
+            term: term.slice(0, 140),
+            meaning: backText,
+            category: "knowledge",
+            deck: "OCR Captures",
+            notes: src.length > 0 ? ("Source: " + src) : ""
+        });
+        if (!card && wasReady)
+            return false;
+        root.ocrResultOpen = false;
+        root.showToast("Added OCR flashcard to Spaced Repetition", false);
+        return true;
+    }
+
+    function quickAnnotateImage(path: string): void {
+        const p = String(path ?? "").trim();
+        if (p.length === 0)
+            return;
+        if (typeof GlobalStates !== "undefined" && GlobalStates) {
+            GlobalStates.annotationEditorPath = p;
+            GlobalStates.annotationEditorOpen = true;
+            root.close();
+            return;
+        }
+        root._sendRpc("alis_action", { action: "annotate", paths: [p] }, (data, err) => {
+            if (!err) {
+                root.showToast(String(data?.message ?? "Opened Annotation Editor"), false);
+                root.close();
+            }
+        });
     }
 
     function stepQuickLook(delta: int): void {
@@ -1522,7 +2784,7 @@ Item {
 
     Loader {
         id: hostWindowLoader
-        active: root._live && Quickshell.env("ALIS_FILES_HEADLESS_SERVICE_ONLY") !== "1"
+        active: Boolean(root._live && (root._hostWarmed || root.isOpen) && Quickshell?.env?.("ALIS_FILES_HEADLESS_SERVICE_ONLY") !== "1")
         source: "../modules/files/AlisFilesHost.qml"
         onLoaded: {
             if (item)

@@ -31,7 +31,16 @@ Item {
     property var state: Engine.createEmptyState()
 
     readonly property string todayStr: Engine.formatDateStr(HostServices.DateTime?.todayDate ?? new Date())
+    property string _lastTodayStr: todayStr
     property string selectedDate: Engine.formatDateStr(HostServices.DateTime?.todayDate ?? new Date())
+
+    onTodayStrChanged: {
+        const prev = root._lastTodayStr
+        root._lastTodayStr = root.todayStr
+        if (root.selectedDate === prev && root.selectedDate !== root.todayStr)
+            root.selectedDate = root.todayStr
+        root.revision += 1
+    }
 
     readonly property var _workoutWriter: HostServices.AlisIntergration?.session?.zettelkasten ?? null
     property string _exportVaultPath: ""
@@ -98,6 +107,7 @@ Item {
 
     property bool _dirEnsured: false
     property bool _loadError: false
+    property bool _destroyed: false
     property bool _savePending: false
     property bool _writing: false
     property string _lastSavedText: ""
@@ -142,16 +152,42 @@ Item {
     }
 
     readonly property var categories: Engine.CATEGORIES
-    readonly property var routineOptions: [
-        { id: "push", label: "Push", icon: "fitness_center" },
-        { id: "pull", label: "Pull", icon: "accessibility_new" },
-        { id: "legs", label: "Legs", icon: "directions_run" },
-        { id: "core", label: "Core", icon: "self_improvement" },
-        { id: "cardio", label: "Cardio", icon: "monitor_heart" },
-        { id: "full_body", label: "Full Body", icon: "sports_martial_arts" },
-        { id: "rest", label: "Recovery", icon: "spa" },
-        { id: "custom", label: "Custom", icon: "tune" }
-    ]
+    readonly property var routineOptions: {
+        void root.revision
+        const base = [
+            { id: "push", label: "Push", icon: "fitness_center", custom: false },
+            { id: "pull", label: "Pull", icon: "accessibility_new", custom: false },
+            { id: "legs", label: "Legs", icon: "directions_run", custom: false },
+            { id: "core", label: "Core", icon: "self_improvement", custom: false },
+            { id: "cardio", label: "Cardio", icon: "monitor_heart", custom: false },
+            { id: "full_body", label: "Full Body", icon: "sports_martial_arts", custom: false },
+            { id: "rest", label: "Recovery", icon: "spa", custom: false },
+            { id: "custom", label: "Custom", icon: "tune", custom: false }
+        ]
+        const customList = Array.isArray(root.state?.customTemplates) ? root.state.customTemplates : []
+        const extra = customList.map(t => ({
+            id: String(t.id ?? ""),
+            label: String(t.label ?? t.title ?? "Template"),
+            icon: String(t.icon || "bookmark"),
+            custom: true
+        }))
+        return base.concat(extra)
+    }
+
+    readonly property var personalRecords: {
+        void root.revision
+        return Engine.computePersonalRecords(root.state)
+    }
+
+    readonly property var weightTrend: {
+        void root.revision
+        return Engine.computeWeightTrend(root.state, 14)
+    }
+
+    readonly property var weeklyVolumeTrend: {
+        void root.revision
+        return Engine.computeRecentVolumeTrend(root.state, root.todayStr, 7)
+    }
 
     readonly property var preferences: {
         void root.revision
@@ -312,14 +348,14 @@ Item {
         id: plannerAutoSyncTimer
         interval: 90
         repeat: false
-        onTriggered: root._runPendingPlannerSyncs()
+        onTriggered: if (!root._destroyed) root._runPendingPlannerSyncs()
     }
 
     Timer {
         id: saveDebounceTimer
         interval: 80
         repeat: false
-        onTriggered: root._performSave()
+        onTriggered: if (!root._destroyed) root._performSave()
     }
 
     Process {
@@ -329,6 +365,8 @@ Item {
         stdout: StdioCollector {
             id: vaultExercisesScanOut
             onStreamFinished: {
+                if (root._destroyed)
+                    return
                 try {
                     const payload = JSON.parse(String(vaultExercisesScanOut.text ?? "").trim())
                     if (payload && payload.ok === true && Array.isArray(payload.exercises))
@@ -338,33 +376,70 @@ Item {
         }
     }
 
+    Timer {
+        id: detailFlushTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (root._destroyed)
+                return
+            if (detailProc._exited && !detailProc._finalized) {
+                detailProc._stdoutDone = true
+                detailProc._maybeFinalize()
+            }
+        }
+    }
+
     Process {
         id: detailProc
         running: false
         property string _activeRelPath: ""
-        stdout: StdioCollector { id: detailOut }
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: detailOut
+            onStreamFinished: {
+                detailProc._stdoutDone = true
+                detailProc._maybeFinalize()
+            }
+        }
         stderr: StdioCollector { id: detailErr }
+        onStarted: {
+            detailProc._exited = false
+            detailProc._exitCode = 0
+            detailProc._stdoutDone = false
+            detailProc._finalized = false
+            detailFlushTimer.stop()
+        }
         onExited: exitCode => {
+            detailProc._exited = true
+            detailProc._exitCode = exitCode
+            if (detailProc._stdoutDone)
+                detailProc._maybeFinalize()
+            else
+                detailFlushTimer.restart()
+        }
+        function _maybeFinalize(): void {
+            if (root._destroyed || !detailProc._exited || detailProc._finalized || !detailProc._stdoutDone)
+                return
+            detailProc._finalized = true
+            detailFlushTimer.stop()
+            const exitCode = detailProc._exitCode
             const rel = detailProc._activeRelPath
             if (root._loadingDetailRelPath === rel)
                 root._loadingDetailRelPath = ""
             try {
                 const payload = JSON.parse(String(detailOut.text ?? "").trim())
-                if (rel) {
+                if (rel && exitCode === 0 && payload && payload.ok === true) {
                     const nextCache = Object.assign({}, root._exerciseDetailCache)
-                    nextCache[rel] = (exitCode === 0 && payload && payload.ok === true)
-                        ? payload
-                        : { ok: false, relPath: rel, error: String(payload?.error || "Could not load exercise details") }
+                    nextCache[rel] = payload
                     root._exerciseDetailCache = nextCache
                     root._detailRevision++
                 }
             } catch (_err) {
-                if (rel) {
-                    const errCache = Object.assign({}, root._exerciseDetailCache)
-                    errCache[rel] = { ok: false, relPath: rel, error: String(detailErr.text || "Could not parse exercise details").trim().slice(0, 180) }
-                    root._exerciseDetailCache = errCache
-                    root._detailRevision++
-                }
+                // Transient parse or interrupted stdio errors are intentionally not cached.
             }
             if (root._pendingDetailRelPath.length > 0) {
                 const queued = root._pendingDetailRelPath
@@ -391,7 +466,7 @@ Item {
                 root._lastSavedText = ""
                 root.ready = true
                 root.revision++
-                Qt.callLater(root._maybeReconcileInitialPlannerEvents)
+                Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
                 return
             }
             try {
@@ -403,7 +478,7 @@ Item {
                 root.ready = true
                 root.revision++
                 root.stateUpdated()
-                Qt.callLater(root._maybeReconcileInitialPlannerEvents)
+                Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
             } catch (err) {
                 console.warn("[ExercisesTracker] Failed to parse state.json:", err)
                 root._loadError = true
@@ -420,7 +495,7 @@ Item {
                 root.errorMessage = ""
                 root.ready = true
                 root.revision++
-                Qt.callLater(root._maybeReconcileInitialPlannerEvents)
+                Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
             } else {
                 console.warn("[ExercisesTracker] Load failed:", err)
                 root._loadError = true
@@ -452,10 +527,31 @@ Item {
         id: mkdirProc
         running: false
         onExited: exitCode => {
-            if (exitCode === 0)
+            if (root._destroyed)
+                return
+            if (exitCode === 0) {
                 root._dirEnsured = true
-            root._savePending = false
-            root._writeSerializedNow()
+                root._savePending = false
+                root._writeSerializedNow()
+            } else {
+                root._savePending = false
+                root._writing = false
+                root.errorMessage = "Could not create Exercises Tracker state directory"
+            }
+        }
+    }
+
+    Process {
+        id: photosDirMkdirProc
+        running: false
+        property string _pendingUrl: ""
+        onExited: exitCode => {
+            if (root._destroyed)
+                return
+            const url = photosDirMkdirProc._pendingUrl
+            photosDirMkdirProc._pendingUrl = ""
+            if (exitCode === 0 && url.length > 0)
+                Qt.openUrlExternally(url)
         }
     }
 
@@ -464,6 +560,8 @@ Item {
         interval: 60
         repeat: false
         onTriggered: {
+            if (root._destroyed)
+                return
             if (photoImportProc._exited && !photoImportProc._finalized) {
                 photoImportProc._stdoutDone = true
                 photoImportProc._maybeFinalize()
@@ -502,7 +600,7 @@ Item {
                 photoImportFlushTimer.restart()
         }
         function _maybeFinalize(): void {
-            if (!photoImportProc._exited || photoImportProc._finalized || !photoImportProc._stdoutDone)
+            if (root._destroyed || !photoImportProc._exited || photoImportProc._finalized || !photoImportProc._stdoutDone)
                 return
             photoImportProc._finalized = true
             photoImportFlushTimer.stop()
@@ -541,12 +639,56 @@ Item {
         }
     }
 
+    Timer {
+        id: photosDirResolveFlushTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (root._destroyed)
+                return
+            if (photosDirResolveProc._exited && !photosDirResolveProc._finalized) {
+                photosDirResolveProc._stdoutDone = true
+                photosDirResolveProc._maybeFinalize()
+            }
+        }
+    }
+
     Process {
         id: photosDirResolveProc
         running: false
-        stdout: StdioCollector { id: photosDirResolveOut }
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: photosDirResolveOut
+            onStreamFinished: {
+                photosDirResolveProc._stdoutDone = true
+                photosDirResolveProc._maybeFinalize()
+            }
+        }
         stderr: StdioCollector { id: photosDirResolveErr }
+        onStarted: {
+            photosDirResolveProc._exited = false
+            photosDirResolveProc._exitCode = 0
+            photosDirResolveProc._stdoutDone = false
+            photosDirResolveProc._finalized = false
+            photosDirResolveFlushTimer.stop()
+        }
         onExited: exitCode => {
+            photosDirResolveProc._exited = true
+            photosDirResolveProc._exitCode = exitCode
+            if (photosDirResolveProc._stdoutDone)
+                photosDirResolveProc._maybeFinalize()
+            else
+                photosDirResolveFlushTimer.restart()
+        }
+        function _maybeFinalize(): void {
+            if (root._destroyed || !photosDirResolveProc._exited || photosDirResolveProc._finalized || !photosDirResolveProc._stdoutDone)
+                return
+            photosDirResolveProc._finalized = true
+            photosDirResolveFlushTimer.stop()
+            const exitCode = photosDirResolveProc._exitCode
             try {
                 const payload = JSON.parse(String(photosDirResolveOut.text ?? "").trim())
                 if (exitCode === 0 && payload && payload.ok === true && payload.photosDir) {
@@ -593,7 +735,8 @@ Item {
         id: photoDeleteProc
         running: false
         onExited: () => {
-            root._drainPhotoDeleteQueue()
+            if (!root._destroyed)
+                root._drainPhotoDeleteQueue()
         }
     }
 
@@ -665,10 +808,24 @@ Item {
             return false
         }
         const srcDay = logs[prevDates[prevDates.length - 1]]
-        const clonedExercises = srcDay.exercises.map(ex => Object.assign({}, ex, {
-            completedSets: 0,
-            completed: false
-        }))
+        const baseStamp = Date.now()
+        const clonedExercises = srcDay.exercises.map((ex, idx) => {
+            const copy = Object.assign({}, ex, {
+                id: "ex-" + String(baseStamp + idx) + "-" + String(Math.floor(Math.random() * 1000000)),
+                completedSets: 0,
+                completed: false,
+                completedAt: ""
+            })
+            if (Array.isArray(ex.setLogs)) {
+                copy.setLogs = ex.setLogs.map(s => Object.assign({}, s, {
+                    done: false,
+                    completedAt: ""
+                }))
+            } else {
+                delete copy.setLogs
+            }
+            return copy
+        })
         const nextDays = Object.assign({}, logs)
         const curDay = Object.assign({}, logs[target] || {})
         curDay.exercises = clonedExercises
@@ -755,9 +912,14 @@ Item {
     }
 
     function toggleExercise(exerciseId: string): void {
-        const next = Engine.toggleExercise(root.state, root.selectedDate, exerciseId, new Date().toISOString())
-        root._commitState(next, root.selectedDate)
-        root._schedulePlannerSync(root.selectedDate)
+        root.toggleExerciseForDate(root.selectedDate, exerciseId)
+    }
+
+    function toggleExerciseForDate(dateStr: string, exerciseId: string): void {
+        const target = String(dateStr || "").trim() || root.selectedDate
+        const next = Engine.toggleExercise(root.state, target, exerciseId, new Date().toISOString())
+        root._commitState(next, target)
+        root._schedulePlannerSync(target)
     }
 
     function stepExerciseSets(exerciseId: string, delta: int): void {
@@ -769,6 +931,95 @@ Item {
             if (ex && !ex.completed)
                 root.startRestTimer(ex.restSec, ex.name)
         }
+    }
+
+    function toggleExerciseSetLog(exerciseId: string, setIndex: int): void {
+        const next = Engine.toggleExerciseSetLog(root.state, root.selectedDate, exerciseId, setIndex, new Date().toISOString())
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        const ex = (Engine.computeDaySummary(next, root.selectedDate).exercises || []).find(item => item.id === exerciseId)
+        if (ex && ex.setLogs?.[setIndex]?.done && !ex.completed && (root.preferences?.autoStartRestOnSet ?? true) && root.presentationActive)
+            root.startRestTimer(ex.restSec, ex.name)
+    }
+
+    function updateExerciseSetLog(exerciseId: string, setIndex: int, patch): void {
+        const next = Engine.updateExerciseSetLog(root.state, root.selectedDate, exerciseId, setIndex, patch)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+    }
+
+    function logWorkoutToTodayJournal(): bool {
+        root.statusMessage = ""
+        const nx = HostServices.AlisIntergration?.nexus ?? HostServices.AlisIntergration?.session?.nexus ?? null
+        if (!nx || typeof nx.appendToDailyJournal !== "function") {
+            root.errorMessage = Translation.tr("Enable Alis Nexus in Settings → Integrations first")
+            return false
+        }
+        if (!nx.vaultConfigured) {
+            root.errorMessage = Translation.tr("Configure a Nexus vault path before logging to your journal")
+            return false
+        }
+        const targetDate = Engine.formatDateStr(root.selectedDate || root.todayStr)
+        const info = Engine.computeDaySummary(root.state, targetDate)
+        if (!info || info.exercises.length === 0) {
+            root.errorMessage = Translation.tr("Add at least one exercise before logging to today's journal")
+            return false
+        }
+        const unit = String(root.preferences?.weightUnit ?? "kg")
+        const lines = [
+            "## Workout · " + String(info.title || "Session") + " (" + info.completedExercises + "/" + info.totalExercises + " done)",
+            ""
+        ]
+        for (let i = 0; i < info.exercises.length; i++) {
+            const ex = info.exercises[i]
+            const mark = ex.completed ? "x" : " "
+            let detail = ex.durationSec > 0
+                ? (ex.sets + " × " + Math.max(1, Math.round(ex.durationSec / 60)) + " min")
+                : (ex.sets + " × " + ex.reps)
+            if (ex.weight > 0) {
+                const exUnit = String(ex.weightUnit || "kg").toLowerCase() === "lb" ? "lb" : "kg"
+                const exKg = exUnit === "lb" ? (Number(ex.weight) * 0.45359237) : Number(ex.weight)
+                const displayWeight = exUnit === unit
+                    ? Number(ex.weight)
+                    : (unit === "lb" ? Math.round(exKg * 2.20462262) : Math.round(exKg * 10) / 10)
+                detail += " @ " + displayWeight + " " + unit
+            }
+            lines.push("- [" + mark + "] " + ex.name + " (" + detail + ")")
+        }
+        if (info.volumeKg > 0) {
+            const volText = unit === "lb"
+                ? (Math.round(info.volumeKg * 2.20462262) + " lb")
+                : (Math.round(info.volumeKg) + " kg")
+            lines.push("", "_Volume: " + volText + "_")
+        }
+        if (info.sessionNote && String(info.sessionNote).trim().length > 0)
+            lines.push("", "> " + String(info.sessionNote).trim())
+        if (!nx.appendToDailyJournal(lines.join("\n"), targetDate, "workout-log")) {
+            root.errorMessage = Translation.tr("Could not append workout to today's Nexus journal")
+            return false
+        }
+        root.errorMessage = ""
+        root.statusMessage = Translation.tr("Logged workout to Nexus daily journal (%1)").arg(targetDate)
+        return true
+    }
+
+    function saveCurrentDayAsTemplate(label: string): bool {
+        const res = Engine.saveCustomTemplate(root.state, label, root.selectedDate)
+        if (!res.template) {
+            root.errorMessage = Translation.tr("Add at least one exercise before saving a template")
+            return false
+        }
+        root.errorMessage = ""
+        root.statusMessage = Translation.tr("Saved routine template: %1").arg(res.template.label)
+        root._commitState(res.state, "", false)
+        return true
+    }
+
+    function deleteCustomTemplate(templateId: string): bool {
+        const next = Engine.deleteCustomTemplate(root.state, templateId)
+        root.statusMessage = Translation.tr("Removed custom template")
+        root._commitState(next, "", false)
+        return true
     }
 
     function updatePreferences(patch): void {
@@ -797,11 +1048,11 @@ Item {
         const targetDir = root.effectivePhotosDir
         if (!targetDir.length)
             return
-        if (!mkdirProc.running) {
-            mkdirProc.command = ["/usr/bin/mkdir", "-p", targetDir]
-            mkdirProc.running = true
+        photosDirMkdirProc._pendingUrl = "file://" + targetDir
+        if (!photosDirMkdirProc.running) {
+            photosDirMkdirProc.command = ["/usr/bin/mkdir", "-p", targetDir]
+            photosDirMkdirProc.running = true
         }
-        Qt.openUrlExternally("file://" + targetDir)
     }
 
     function removeExercise(exerciseId: string): void {
@@ -1370,11 +1621,24 @@ Item {
 
     Component.onDestruction: {
         plannerAutoSyncTimer.stop()
+        photoImportFlushTimer.stop()
+        detailFlushTimer.stop()
+        photosDirResolveFlushTimer.stop()
         root._runPendingPlannerSyncs()
         if (saveDebounceTimer.running || root._savePending) {
             saveDebounceTimer.stop()
             root._savePending = false
             root._writeSerializedNow()
+        }
+        root._destroyed = true
+        root._pendingDetailRelPath = ""
+        root._photoDirResolveQueued = false
+        root._deletePhotoQueue = []
+        const procs = [vaultExercisesScanProc, detailProc, mkdirProc, photosDirMkdirProc, photoImportProc, photosDirResolveProc, photoDeleteProc]
+        for (const p of procs) {
+            if (p && p.running) {
+                try { p.signal(15) } catch (_e) { p.running = false }
+            }
         }
     }
 }

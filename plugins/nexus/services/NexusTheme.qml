@@ -45,7 +45,7 @@ Item {
  Timer {id:deadline;interval:10000;repeat:false;onTriggered:{root.error="Nexus did not respond in time";worker.running=false}}
  readonly property bool _watchAppearance: root._live && root.enabled && Boolean(root.info && root.info.configPath)
  on_WatchAppearanceChanged: appearanceFile.watchChanges = Boolean(root._watchAppearance)
- FileView {id:appearanceFile;path:root._watchAppearance ? (root.info.configPath+"/appearance.json") : "";preload:false;watchChanges:false;onFileChanged:if(root.enabled)debounce.restart()}
+ FileView {id:appearanceFile;path:root._watchAppearance ? (root.info.configPath+"/appearance.json") : "";preload:false;watchChanges:false;printErrors:false;onFileChanged:if(root.enabled)debounce.restart()}
  Process {
   id:worker
   property string response:""

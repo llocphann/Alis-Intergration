@@ -140,6 +140,20 @@ ShellRoot {
             check(elevInputSep >= 0.007, caseName + " colInputBg too close to colCardElevated: " + elevInputSep)
             check(tracker.colInputBorder.a >= 0.18, caseName + " colInputBorder too faint: " + tracker.colInputBorder.a)
 
+            // Allow 200ms RippleButton/StyledText color animations to finish settling under parallel CPU load
+            tryVerify(() => {
+                const settleBtns = findToggledButtons(tracker)
+                if (settleBtns.length < 4) return false
+                for (const b of settleBtns) {
+                    const bg = ColorUtils.applyAlpha(ColorUtils.mix(b.buttonColor, cCardBg, b.buttonColor.a), 1.0)
+                    for (const t of findTextNodes(b)) {
+                        if (ColorUtils.contrastRatio(t.color, bg) < 5.0)
+                            return false
+                    }
+                }
+                return true
+            }, 1200)
+
             // Verify every toggled PillButton / dayChip / routineChip / catBtn renders >= 5.0 contrast across icon + label
             const toggledBtns = findToggledButtons(tracker)
             check(toggledBtns.length >= 4, caseName + " expected >=4 active toggled buttons, got " + toggledBtns.length)

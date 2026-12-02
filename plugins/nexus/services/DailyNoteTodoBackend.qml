@@ -15,7 +15,15 @@ import Quickshell.Io
 Scope {
     id: root
     property bool _live: true
-    Component.onDestruction: root._live = false
+    Component.onDestruction: {
+        root._live = false
+        for (const p of [scanProc, mutationProc]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const t of [midnightRolloverTimer, configDebounce, scanDebounce, scanTimeout, mutationTimeout, scanFlushTimer, mutationFlushTimer]) {
+            try { if (t && t.running) t.stop() } catch (_) {}
+        }
+    }
 
     property bool active: false
     property string vaultPath: ""
@@ -309,20 +317,55 @@ Scope {
     onPlannerHeadingLevelChanged: root._scheduleRefresh()
     onDefaultDurationMinutesChanged: root._scheduleRefresh()
 
-    Component.onCompleted: root._scheduleRefresh()
+    Component.onCompleted: {
+        root._scheduleRefresh()
+        root._armMidnightRolloverTimer()
+    }
+
+    function _checkDateRollover(): void {
+        const today = Qt.formatDate(new Date(), "yyyy-MM-dd")
+        if (today !== root.sourceDate) {
+            root.sourceDate = today
+            root._scheduleRefresh()
+        }
+        root._armMidnightRolloverTimer()
+    }
+
+    function _armMidnightRolloverTimer(): void {
+        if (!root.configured) {
+            midnightRolloverTimer.stop()
+            return
+        }
+        const now = new Date()
+        const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2, 0)
+        midnightRolloverTimer.interval = Math.max(5000, nextMidnight.getTime() - now.getTime())
+        midnightRolloverTimer.restart()
+    }
+
+    onConfiguredChanged: root._armMidnightRolloverTimer()
+
+    Connections {
+        target: HostServices.DateTime ?? null
+        ignoreUnknownSignals: true
+        function onTodayDateChanged(): void {
+            root._checkDateRollover()
+        }
+    }
+
+    Connections {
+        target: HostServices.Idle ?? null
+        ignoreUnknownSignals: true
+        function onResumed(): void {
+            root._checkDateRollover()
+        }
+    }
 
     Timer {
-        interval: 60000
-        repeat: true
-        running: root.configured
-        triggeredOnStart: true
-        onTriggered: {
-            const today = Qt.formatDate(new Date(), "yyyy-MM-dd")
-            if (today !== root.sourceDate) {
-                root.sourceDate = today
-                root._scheduleRefresh()
-            }
-        }
+        id: midnightRolloverTimer
+        interval: 86400000
+        repeat: false
+        running: false
+        onTriggered: root._checkDateRollover()
     }
 
     FileView {

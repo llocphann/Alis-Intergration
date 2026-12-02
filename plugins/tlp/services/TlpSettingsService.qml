@@ -9,7 +9,15 @@ import qs.modules.common
 Item {
     id: root
     property bool _live: true
-    Component.onDestruction: root._live = false
+    Component.onDestruction: {
+        root._live = false
+        for (const p of [statusProcess, mutationProcess]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const t of [statusFlushTimer, statusTimeout, mutationFlushTimer, mutationTimeout]) {
+            try { if (t && t.running) t.stop() } catch (_) {}
+        }
+    }
 
     signal mutationFinished(string kind, bool success)
 
@@ -43,6 +51,24 @@ Item {
     property var pendingChargePolicy: null
     property bool schemaLoaded: false
     readonly property int safetyRefreshIntervalMs: 30 * 60 * 1000
+    property var _uiConsumers: ({})
+    readonly property bool _hasUiDemand: Object.keys(root._uiConsumers).length > 0
+
+    function setUiDemand(key: string, active: bool): void {
+        const k = String(key ?? "").trim()
+        if (!k.length)
+            return
+        const had = Boolean(root._uiConsumers[k])
+        const want = Boolean(active)
+        if (had === want)
+            return
+        const next = Object.assign({}, root._uiConsumers)
+        if (want)
+            next[k] = true
+        else
+            delete next[k]
+        root._uiConsumers = next
+    }
     property bool statusLoaded: false
     property bool available: false
     property bool supported: false
@@ -575,6 +601,33 @@ Item {
     function settingNotice(definition): string {
         const key = String(definition?.key ?? "")
         const current = String(root.value(key) ?? "")
+        const driver = String(HostServices.TlpRuntimeCapabilities.cpuScalingDriver ?? "")
+        const profileMatch = key.match(/_ON_(AC|BAT|SAV)$/)
+        const prof = profileMatch ? profileMatch[1] : ""
+
+        if (driver === "amd-pstate-epp" && prof.length > 0) {
+            if (key.startsWith("CPU_SCALING_GOVERNOR_ON_") && current === "performance") {
+                const epp = String(root.value("CPU_ENERGY_PERF_POLICY_ON_" + prof) ?? "").trim()
+                if (epp.length > 0 && epp !== "performance")
+                    return "On amd-pstate-epp, the performance governor forces EPP to performance. Use Power saving so Energy policy applies."
+            }
+            if (key.startsWith("CPU_ENERGY_PERF_POLICY_ON_")
+                    && current.trim().length > 0 && current.trim() !== "performance") {
+                const gov = String(root.value("CPU_SCALING_GOVERNOR_ON_" + prof) ?? "").trim()
+                if (gov === "performance")
+                    return "On amd-pstate-epp, the performance governor forces EPP to performance. Use Power saving so Energy policy applies."
+            }
+        }
+        if (key.startsWith("CPU_SCALING_MAX_FREQ_ON_") && prof.length > 0) {
+            const trimmed = current.trim()
+            const khz = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : 0
+            if (Number.isFinite(khz) && khz > 0
+                    && String(root.value("CPU_BOOST_ON_" + prof) ?? "").trim() === "0")
+                return "CPU boost is disabled for this profile, so max frequency is clamped to base clock. Enable CPU boost to use a boost ceiling."
+        }
+        if ((key.startsWith("CPU_MIN_PERF_ON_") || key.startsWith("CPU_MAX_PERF_ON_"))
+                && driver.startsWith("amd-pstate"))
+            return "Intel P-State only: ignored on AMD CPUs. Disable this override and use CPU frequency limits instead."
         if (key === "TLP_ENABLE" && current === "0")
             return "A reboot is required for complete restoration after disabling TLP."
         if (key === "WOL_DISABLE" && current === "N")
@@ -769,6 +822,7 @@ Item {
     FileView {
         id: schemaFile
         path: root.schemaPath
+        printErrors: false
 
         onLoaded: {
             try {
@@ -799,7 +853,7 @@ Item {
         interval: 120
         repeat: false
         onTriggered: {
-            if (!statusProcess._exited || statusProcess._finalized)
+            if (!root._live || !statusProcess._exited || statusProcess._finalized)
                 return
             statusProcess._stdoutDone = true
             statusProcess._stderrDone = true
@@ -894,6 +948,8 @@ Item {
                 return
             }
 
+            if (!root._live)
+                return
             statusTimeout.stop()
             statusFlushTimer.stop()
             root._clearStatus("helper-unavailable")
@@ -912,6 +968,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             statusTimeout.stop()
+            if (!root._live)
+                return
             statusProcess._exitCode = exitCode
             statusProcess._exited = true
             if ((statusProcess._stdoutDone && statusProcess._stderrDone) || statusProcess.timedOut)
@@ -938,7 +996,7 @@ Item {
         interval: 120
         repeat: false
         onTriggered: {
-            if (!mutationProcess._exited || mutationProcess._finalized)
+            if (!root._live || !mutationProcess._exited || mutationProcess._finalized)
                 return
             mutationProcess._stdoutDone = true
             mutationProcess._stderrDone = true
@@ -1039,6 +1097,8 @@ Item {
             if (mutationProcess.startObserved || !root.busy)
                 return
 
+            if (!root._live)
+                return
             mutationTimeout.stop()
             mutationFlushTimer.stop()
             const kind = root._mutationKind
@@ -1061,6 +1121,8 @@ Item {
 
         onExited: (exitCode, exitStatus) => {
             mutationTimeout.stop()
+            if (!root._live)
+                return
             mutationProcess._exitCode = exitCode
             mutationProcess._exited = true
             if ((mutationProcess._stdoutDone && mutationProcess._stderrDone) || mutationProcess.timedOut)
@@ -1083,9 +1145,10 @@ Item {
     }
 
     Timer {
+        id: safetyRefreshTimer
         interval: root.safetyRefreshIntervalMs
         repeat: true
-        running: root.schemaLoaded
+        running: root._live && root.schemaLoaded && root._hasUiDemand
         onTriggered: root.refresh()
     }
 }

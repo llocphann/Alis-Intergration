@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory(prefix='alis-rebrand-persistence-') as name:
     (vault / '.nexus').mkdir()
     (vault / '.nexus/appearance.json').write_text('{"cssTheme":"Owner theme","enabledCssSnippets":[]}\n')
     settings['notes']['zettelkasten']['vaultPath'] = str(vault)
+    for pid in ('spaced_repetition', 'exercises_tracker', 'alis_files', 'local_music'):
+        settings['integrations']['alisIntergration'].setdefault(pid, False)
     (config_dir / 'config.json').write_text(json.dumps(settings))
     data = private / 'data/alis-intergration'
     data.mkdir(parents=True)
@@ -131,7 +133,8 @@ ShellRoot {
    tryCompare(Todo,"internalItemCount",Number(Quickshell.env("REBRAND_COUNT")),4000)
    check(Todo.list[0].id==="legacy-task-001" && Todo.list[1].id==="legacy-task-002","stored IDs lost")
    check(Todo.list[0].agenda.createdAt==="2025-01-02T03:04:05Z" && Todo.list[0].agenda.recurrence.interval===2,"historic metadata changed")
-   if(enabled)tryVerify(()=>AlisIntergration.session!==null,3000)
+   tryVerify(()=>AlisIntergration.systemStatusLoaded,4000)
+   if(enabled)tryVerify(()=>AlisIntergration.session!==null && !Boolean(AlisIntergration.session?.nexusLoading),4000)
    else check(AlisIntergration.session===null,"default-disabled worker loaded")
    const legacyStatus=JSON.parse(invoke("alis-intergration","status"))
    if(Quickshell.env("REBRAND_BASELINE")!=="1"){

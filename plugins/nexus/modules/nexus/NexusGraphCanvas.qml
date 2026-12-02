@@ -169,10 +169,10 @@ Item {
         if (root._forcePowerProfileForTest.length > 0)
             return root._forcePowerProfileForTest;
         if (root._forcePowerSaverForTest
-                || (PowerProfiles.profile === PowerProfile.PowerSaver)
+                || (typeof PowerProfiles !== "undefined" && PowerProfiles !== null && PowerProfiles.profile === PowerProfile.PowerSaver)
                 || (Config.options?.performance?.lowPower ?? false))
             return "power-saver";
-        if (PowerProfiles.profile === PowerProfile.Performance)
+        if (typeof PowerProfiles !== "undefined" && PowerProfiles !== null && PowerProfiles.profile === PowerProfile.Performance)
             return "performance";
         return "balanced";
     }

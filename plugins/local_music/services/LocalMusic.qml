@@ -13,12 +13,20 @@ Item {
     property bool _live: true
 
     readonly property bool enabled: root._live && Config.ready && (Config.options?.dashboard?.music?.enable ?? true)
+    property bool mprisOnlyDemand: false
+    property bool libraryLoaded: false
     readonly property bool uiDemand:
         (GlobalStates.dashboardOpen || (GlobalStates.overviewOpen && GlobalStates.overviewMode === "dashboard"))
             && GlobalStates.dashboardPageId === "music"
     readonly property int fallbackPollIntervalMs: root.uiDemand ? 900 : 30000
+    onMprisOnlyDemandChanged: {
+        if (!root.mprisOnlyDemand && root.enabled && !root.libraryLoaded)
+            Qt.callLater(root.ensureLibraryLoaded)
+    }
     onUiDemandChanged: {
         if (root.uiDemand) {
+            if (!root.libraryLoaded)
+                Qt.callLater(root.ensureLibraryLoaded)
             Qt.callLater(root._refreshPresentedStatus)
             if (root.playing)
                 root._reanchorLyricsPosition(root.currentPosition, true)
@@ -133,6 +141,8 @@ Item {
     property bool _nativeMpdEligible: false
     property bool _nativeBackendChecked: false
     property bool _mpdSubscriptionActive: false
+    readonly property bool embeddedMprisActive:
+        root.enabled && root._nativeMpdEligible && _mpdDaemonProc.running
 
     // Bulk music actions can easily exceed Linux's per-argument exec limit
     // when thousands of MPD URIs are serialized into one JSON argv entry.
@@ -615,11 +625,18 @@ Item {
             return
 
         if (!_mpdDaemonProc.running) {
+            if (typeof HostServices.MprisController?.yieldMpdMprisToDaemon === "function")
+                HostServices.MprisController.yieldMpdMprisToDaemon(mpdHost, mpdPort)
             const command = [
                 root.nativeDispatchPath, "mpd-daemon",
                 "--host", mpdHost,
                 "--port", String(mpdPort)
             ]
+            const hostLower = String(mpdHost ?? "").toLowerCase()
+            const isLocalDefault = (hostLower === "127.0.0.1" || hostLower === "localhost" || hostLower === "::1")
+                && mpdPort === 6600
+            if (!isLocalDefault)
+                command.push("--mpris-name", "org.mpris.MediaPlayer2.mpd.alis")
             if (configuredLibraryFolder.length > 0)
                 command.push("--music-root", configuredLibraryFolder)
             _mpdDaemonProc.command = command
@@ -699,15 +716,23 @@ Item {
     function _configurationChanged(): void {
         if (!enabled)
             return
+        root.libraryLoaded = false
         if (_nativeMpdEligible)
             _restartNativeMpdBridge()
-        Qt.callLater(root.rescan)
+        if (!root.mprisOnlyDemand)
+            Qt.callLater(root.rescan)
     }
 
     function setLibraryFolder(path: string): void {
         const normalized = FileUtils.trimFileProtocol(String(path ?? "")).trim()
         Config.setNestedValue("sidebar.music.libraryFolder", normalized)
         if (enabled) Qt.callLater(root.rescan)
+    }
+
+    function ensureLibraryLoaded(): void {
+        if (!root._live || !root.enabled || root.libraryLoaded || root.scanning)
+            return
+        root.rescan()
     }
 
     function rescan(): void {
@@ -1005,9 +1030,15 @@ Item {
         if (_mpdMutationKinds.length === 0 && _deferredSubscriptionPayload) {
             const deferred = _deferredSubscriptionPayload
             _deferredSubscriptionPayload = null
-            Qt.callLater(() => root._applyPayload(deferred, false))
+            Qt.callLater(() => {
+                if (typeof root !== "undefined" && root && root._live)
+                    root._applyPayload(deferred, false)
+            })
         }
-        Qt.callLater(root._drainMpdMutations)
+        Qt.callLater(() => {
+            if (typeof root !== "undefined" && root && root._live)
+                root._drainMpdMutations()
+        })
     }
 
     function _mutationFailure(output: string, fallback: string): void {
@@ -1196,6 +1227,86 @@ Item {
         setRepeatMode((repeatMode + 1) % 3)
     }
 
+    function pause(): void {
+        if (!playing && mpdState !== "play")
+            return
+        const player = mprisPlayer
+        if (!mpdMutationPending && player && (player.canPause ?? false)) {
+            player.pause()
+            root._scheduleStatusFallback()
+            return
+        }
+        _sendMpd("pause", [1])
+    }
+
+    property int sleepTimerRemainingSec: 0
+    property double _sleepDeadlineMs: 0
+    readonly property bool sleepTimerActive: _sleepDeadlineMs > 0 || sleepTimerRemainingSec > 0
+
+    function startSleepTimer(minutes: int): void {
+        const mins = Math.max(1, Math.round(Number(minutes) || 0))
+        root._sleepDeadlineMs = Date.now() + mins * 60000
+        root.sleepTimerRemainingSec = mins * 60
+    }
+
+    function cancelSleepTimer(): void {
+        root._sleepDeadlineMs = 0
+        root.sleepTimerRemainingSec = 0
+    }
+
+    function _syncSleepTimer(): void {
+        if (!root._live || root._sleepDeadlineMs <= 0)
+            return
+        const remMs = root._sleepDeadlineMs - Date.now()
+        if (remMs <= 0) {
+            root._sleepDeadlineMs = 0
+            root.sleepTimerRemainingSec = 0
+            root.pause()
+        } else {
+            root.sleepTimerRemainingSec = Math.max(1, Math.ceil(remMs / 1000))
+        }
+    }
+
+    Connections {
+        target: HostServices.Idle ?? null
+        enabled: root._live && root._sleepDeadlineMs > 0
+        function onResumed(): void {
+            root._syncSleepTimer()
+        }
+    }
+
+    Timer {
+        id: sleepCountdownTimer
+        interval: 1000
+        repeat: true
+        running: root._live && root._sleepDeadlineMs > 0
+        onTriggered: root._syncSleepTimer()
+    }
+
+    Connections {
+        target: HostServices.Idle ?? null
+        ignoreUnknownSignals: true
+        function onResumed(): void {
+            if (!root._live || !root.enabled)
+                return
+            root.refreshStatus()
+            if (root.playing)
+                root._reanchorLyricsPosition(root.currentPosition, true)
+        }
+    }
+
+    Connections {
+        target: HostServices.MemoryPressureService ?? null
+        ignoreUnknownSignals: true
+        function onPressureExceeded(): void {
+            if (!root._live || root.uiDemand || root.playing)
+                return
+            root._wordSyncUpgradedPaths = ({})
+            root._probedDurations = ({})
+            root._durationRefetchKeys = ({})
+        }
+    }
+
     function stop(): void {
         // Keep resume state in the MPD backend even if the MPRIS bridge is
         // reaped while idle.
@@ -1228,6 +1339,7 @@ Item {
         for (const timer of [
             pollTimer, mprisBackgroundNudgeTimer, playbackPositionTimer, lyricsLiveTimer,
             mprisGateExpiryTimer, statusRefreshTimer, updateRescanTimer, playlistRescanTimer,
+            sleepCountdownTimer,
             mpdDaemonRetryTimer, mpdSubscribeRetryTimer,
             _nativeBackendInfoFlushTimer, _lyricsFlushTimer, _lyricsDownloadFlushTimer,
             _durationProbeFlushTimer, _scanFlushTimer, _statusFlushTimer, _commandFlushTimer,
@@ -1244,7 +1356,8 @@ Item {
             _probeNativeMpd()
             if ((Quickshell.env("FIXTURE_ROOT") ?? "").length === 0)
                 root.refreshStatus()
-            Qt.callLater(root.rescan)
+            if (!root.mprisOnlyDemand)
+                Qt.callLater(root.rescan)
         }
     }
 
@@ -1254,8 +1367,10 @@ Item {
             _probeNativeMpd()
             if ((Quickshell.env("FIXTURE_ROOT") ?? "").length === 0)
                 root.refreshStatus()
-            Qt.callLater(root.rescan)
+            if (!root.mprisOnlyDemand)
+                Qt.callLater(root.rescan)
         } else {
+            root.libraryLoaded = false
             _stopNativeMpdBridge()
         }
     }
@@ -1329,10 +1444,13 @@ Item {
             }
 
             root._nativeMpdEligible = mpdReady && (mode === "rust" || mode === "auto")
-            if (root._nativeMpdEligible && root.enabled)
+            if (root._nativeMpdEligible && root.enabled) {
                 root._startNativeMpdBridge()
-            else
+            } else {
                 root._stopNativeMpdBridge()
+                if (root.enabled)
+                    HostServices.MprisController.ensureMpdMprisBridge(mpdHost, mpdPort)
+            }
         }
 
         onRunningChanged: {
@@ -1492,11 +1610,13 @@ Item {
         }
     }
 
+    property bool lyricsUiVisible: true
+
     Timer {
         id: lyricsLiveTimer
         interval: 33
         repeat: true
-        running: root._live && root.enabled && root.playing && root.uiDemand
+        running: root._live && root.enabled && root.playing && root.uiDemand && root.lyricsUiVisible
             && root.localLyricsSynced && root.localLyricsLines.length > 0
         onTriggered: root._advanceLivePosition(Date.now())
     }
@@ -1527,6 +1647,8 @@ Item {
         interval: 220
         repeat: false
         onTriggered: {
+            if (root.mprisOnlyDemand && !root.libraryLoaded)
+                return
             if (_scanProc.running) {
                 restart()
                 return
@@ -1859,7 +1981,6 @@ Item {
                 return
             _finalized = true
             _scanFlushTimer.stop()
-            root.scanning = false
             if (_exitCode !== 0) {
                 root.mpdConnected = false
                 try {
@@ -1868,6 +1989,8 @@ Item {
                 } catch (e) {
                     root.error = "mpd_unavailable"
                 }
+                _scanProc.output = ""
+                root.scanning = false
                 if (root._statusRefreshQueued) {
                     root._statusRefreshQueued = false
                     Qt.callLater(root.refreshStatus)
@@ -1875,9 +1998,18 @@ Item {
                 return
             }
             try {
-                root._applyPayload(JSON.parse(_scanProc.output || "{}"), true)
+                const payload = JSON.parse(_scanProc.output || "{}")
+                _scanProc.output = ""
+                root._applyPayload(payload, true)
+                if (payload && payload.connected !== false)
+                    root.libraryLoaded = true
             } catch (e) {
+                _scanProc.output = ""
                 root.error = "mpd_snapshot_parse_failed"
+            } finally {
+                // Flip scanning=false AFTER libraryTracks/libraryLoaded are populated so
+                // onScanningChanged listeners (e.g., AquaMind queued playback) see the loaded library.
+                root.scanning = false
             }
             if (root._statusRefreshQueued) {
                 root._statusRefreshQueued = false
@@ -1989,6 +2121,7 @@ Item {
     Process {
         id: _commandProc
         property string output: ""
+        property bool _startObserved: false
         property bool _exited: false
         property int _exitCode: -1
         property bool _stdoutDone: false
@@ -2005,11 +2138,17 @@ Item {
         onRunningChanged: {
             if (running) {
                 output = ""
+                _startObserved = false
                 _exited = false
                 _exitCode = -1
                 _stdoutDone = false
                 _finalized = false
                 _commandFlushTimer.stop()
+            } else if (!_startObserved && !_finalized && root._live) {
+                _exited = true
+                _exitCode = -1
+                _stdoutDone = true
+                _finalize()
             }
         }
         stdout: StdioCollector {
@@ -2020,7 +2159,10 @@ Item {
                     _commandProc._finalize()
             }
         }
-        onStarted: _commandProc.output = ""
+        onStarted: {
+            _commandProc._startObserved = true
+            _commandProc.output = ""
+        }
         onExited: (code, _status) => {
             if (!root._live) return
             _commandProc._exited = true
@@ -2045,6 +2187,7 @@ Item {
     Process {
         id: _queueProc
         property string output: ""
+        property bool _startObserved: false
         property bool _exited: false
         property int _exitCode: -1
         property bool _stdoutDone: false
@@ -2064,11 +2207,17 @@ Item {
         onRunningChanged: {
             if (running) {
                 output = ""
+                _startObserved = false
                 _exited = false
                 _exitCode = -1
                 _stdoutDone = false
                 _finalized = false
                 _queueFlushTimer.stop()
+            } else if (!_startObserved && !_finalized && root._live) {
+                _exited = true
+                _exitCode = -1
+                _stdoutDone = true
+                _finalize()
             }
         }
         stdout: StdioCollector {
@@ -2079,7 +2228,10 @@ Item {
                     _queueProc._finalize()
             }
         }
-        onStarted: _queueProc.output = ""
+        onStarted: {
+            _queueProc._startObserved = true
+            _queueProc.output = ""
+        }
         onExited: (code, _status) => {
             if (!root._live) return
             _queueProc._exited = true
@@ -2104,6 +2256,7 @@ Item {
     Process {
         id: _enqueueProc
         property string output: ""
+        property bool _startObserved: false
         property bool _exited: false
         property int _exitCode: -1
         property bool _stdoutDone: false
@@ -2127,11 +2280,17 @@ Item {
         onRunningChanged: {
             if (running) {
                 output = ""
+                _startObserved = false
                 _exited = false
                 _exitCode = -1
                 _stdoutDone = false
                 _finalized = false
                 _enqueueFlushTimer.stop()
+            } else if (!_startObserved && !_finalized && root._live) {
+                _exited = true
+                _exitCode = -1
+                _stdoutDone = true
+                _finalize()
             }
         }
         stdout: StdioCollector {
@@ -2142,7 +2301,10 @@ Item {
                     _enqueueProc._finalize()
             }
         }
-        onStarted: _enqueueProc.output = ""
+        onStarted: {
+            _enqueueProc._startObserved = true
+            _enqueueProc.output = ""
+        }
         onExited: (code, _status) => {
             if (!root._live) return
             _enqueueProc._exited = true
@@ -2167,6 +2329,7 @@ Item {
     Process {
         id: _bulkEnqueueProc
         property string output: ""
+        property bool _startObserved: false
         property bool _exited: false
         property int _exitCode: -1
         property bool _stdoutDone: false
@@ -2190,11 +2353,17 @@ Item {
         onRunningChanged: {
             if (running) {
                 output = ""
+                _startObserved = false
                 _exited = false
                 _exitCode = -1
                 _stdoutDone = false
                 _finalized = false
                 _bulkEnqueueFlushTimer.stop()
+            } else if (!_startObserved && !_finalized && root._live) {
+                _exited = true
+                _exitCode = -1
+                _stdoutDone = true
+                _finalize()
             }
         }
         stdout: StdioCollector {
@@ -2205,7 +2374,10 @@ Item {
                     _bulkEnqueueProc._finalize()
             }
         }
-        onStarted: _bulkEnqueueProc.output = ""
+        onStarted: {
+            _bulkEnqueueProc._startObserved = true
+            _bulkEnqueueProc.output = ""
+        }
         onExited: (code, _status) => {
             if (!root._live) return
             _bulkEnqueueProc._exited = true
@@ -2230,6 +2402,7 @@ Item {
     Process {
         id: _playlistProc
         property string output: ""
+        property bool _startObserved: false
         property bool _exited: false
         property int _exitCode: -1
         property bool _stdoutDone: false
@@ -2255,11 +2428,17 @@ Item {
         onRunningChanged: {
             if (running) {
                 output = ""
+                _startObserved = false
                 _exited = false
                 _exitCode = -1
                 _stdoutDone = false
                 _finalized = false
                 _playlistFlushTimer.stop()
+            } else if (!_startObserved && !_finalized && root._live) {
+                _exited = true
+                _exitCode = -1
+                _stdoutDone = true
+                _finalize()
             }
         }
         stdout: StdioCollector {
@@ -2270,7 +2449,10 @@ Item {
                     _playlistProc._finalize()
             }
         }
-        onStarted: _playlistProc.output = ""
+        onStarted: {
+            _playlistProc._startObserved = true
+            _playlistProc.output = ""
+        }
         onExited: (code, _status) => {
             if (!root._live) return
             _playlistProc._exited = true

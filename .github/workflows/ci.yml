@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fast-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: Alis-Intergration
+      - uses: actions/checkout@v5
+        with:
+          repository: llocphann/Alis
+          ref: dev
+          path: Alis
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Qt6 QML parser tools (best-effort)
+        run: sudo apt-get update && sudo apt-get install -y qt6-declarative-dev-tools || true
+      - name: Run fast static and engine tests
+        working-directory: Alis-Intergration
+        env:
+          ALIS_ROOT: ${{ github.workspace }}/Alis
+        run: python3 scripts/run-tests.py --fast --jobs 4
+
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install native GTK4 development headers
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      - name: Run unit tests for alis-nexus, alis-mpdd, and alis-files
+        run: |
+          CARGO_TARGET_DIR="${{ runner.temp }}/cargo-target" cargo test --manifest-path native/alis-nexus/Cargo.toml --locked
+          CARGO_TARGET_DIR="${{ runner.temp }}/cargo-target" cargo test --manifest-path plugins/local_music/native/alis-mpdd/Cargo.toml --locked
+          CARGO_TARGET_DIR="${{ runner.temp }}/cargo-target" cargo test --manifest-path plugins/alis_files/native/Cargo.toml --locked

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -23,7 +24,9 @@ def _load_installer():
 
 def _deterministic_tar_gz(src_dir: Path, out_path: Path, prefix: str) -> str:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(out_path, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+    with out_path.open("wb") as raw_fh, gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz, tarfile.open(
+        fileobj=gz, mode="w", format=tarfile.PAX_FORMAT
+    ) as tar:
         for path in sorted(src_dir.rglob("*")):
             if "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo"):
                 continue

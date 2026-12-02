@@ -49,6 +49,7 @@ Item {
     property bool interactionLocked: false
     property string _lastCurrentCardId: ""
     property var _undoStack: []
+    property var _pendingAddCards: []
     property real _sessionClockMs: Date.now()
     property double _lastClockRefreshMs: 0
 
@@ -172,6 +173,8 @@ Item {
     readonly property int vocabCount: root.analytics.counts?.vocab ?? 0
     readonly property int knowledgeCount: root.analytics.counts?.knowledge ?? 0
     readonly property int clozeCount: root.analytics.counts?.cloze ?? 0
+    readonly property int suspendedCount: root.analytics.counts?.suspendedCount ?? 0
+    readonly property int buriedCount: root.analytics.counts?.buriedCount ?? 0
     readonly property int streakDays: root.analytics.streakDays ?? 0
     readonly property int todayReviewedCount: root.analytics.todayReviewed ?? 0
     readonly property int retentionRate: root.analytics.retentionRate ?? 100
@@ -272,8 +275,11 @@ Item {
         id: deferredBootLoadTimer
         interval: 2500
         repeat: false
-        running: !root._loadStarted && Boolean(GlobalStates?.deferredPanelsReady ?? false)
-        onTriggered: root.ensureLoaded()
+        running: !root._destroyed && !root._loadStarted && Boolean(GlobalStates?.deferredPanelsReady ?? false)
+        onTriggered: {
+            if (!root._destroyed)
+                root.ensureLoaded()
+        }
     }
 
     onCurrentCardChanged: {
@@ -287,10 +293,10 @@ Item {
     Timer {
         id: clockRefreshTimer
         interval: 60000
-        running: root.presentationActive && !root.interactionLocked && !root.cardRevealed
+        running: !root._destroyed && root.presentationActive && !root.interactionLocked && !root.cardRevealed
         repeat: true
         onTriggered: {
-            if (root.interactionLocked || root.cardRevealed)
+            if (root._destroyed || root.interactionLocked || root.cardRevealed)
                 return
             const now = Date.now()
             if (Engine.civilDayKey(now) !== Engine.civilDayKey(root._sessionClockMs)) {
@@ -308,6 +314,24 @@ Item {
                 root._lastClockRefreshMs = now
                 root._sessionClockMs = now
             }
+        }
+    }
+
+    readonly property string _hostTodayKey: {
+        const d = HostServices.DateTime?.todayDate
+        return d ? Qt.formatDate(d, "yyyy-MM-dd") : ""
+    }
+    on_HostTodayKeyChanged: {
+        if (root._destroyed || !root.ready || root._hostTodayKey.length === 0)
+            return
+        root.refreshClock(!(root.interactionLocked || root.cardRevealed))
+    }
+
+    Connections {
+        target: HostServices.Idle ?? null
+        enabled: !root._destroyed && root.ready
+        function onResumed(): void {
+            root.refreshClock(false)
         }
     }
 
@@ -533,7 +557,22 @@ Item {
         return true
     }
 
+    function _flushPendingAddCards(): void {
+        if (root._destroyed || !root.ready || root._pendingAddCards.length === 0)
+            return
+        const queued = root._pendingAddCards.slice()
+        root._pendingAddCards = []
+        for (let i = 0; i < queued.length; i++)
+            root.addCard(queued[i])
+    }
+
     function addCard(payload): var {
+        if (!root.ready) {
+            root._pendingAddCards = root._pendingAddCards.concat([Object.assign({}, payload ?? {})])
+            if (!root._loadStarted)
+                root.ensureLoaded()
+            return null
+        }
         const now = Date.now()
         root._lastClockRefreshMs = now
         root._sessionClockMs = now
@@ -552,7 +591,10 @@ Item {
         if (root.options.autoLookupOnline
                 && normalized.category === "vocabulary"
                 && (!normalized.phonetics || !normalized.synonyms?.length || !normalized.antonyms?.length)) {
-            Qt.callLater(() => root.enrichCardOnline(normalized.id))
+            Qt.callLater(() => {
+                if (!root._destroyed)
+                    root.enrichCardOnline(normalized.id)
+            })
         }
         return normalized
     }
@@ -600,6 +642,63 @@ Item {
         })
     }
 
+    function buryCard(id: string): bool {
+        if (!id) return false
+        const today = Engine.civilDayKey(Date.now())
+        root._applyDataState(root.cards.map(c => (c && c.id === id) ? Object.assign({}, c, { buriedUntilDay: today }) : c))
+        root.scheduleSave()
+        return true
+    }
+
+    function unburyAll(): int {
+        let count = 0
+        const next = root.cards.map(c => {
+            if (c && typeof c.buriedUntilDay === "string" && c.buriedUntilDay.length > 0) {
+                count++
+                return Object.assign({}, c, { buriedUntilDay: "" })
+            }
+            return c
+        })
+        if (count > 0) {
+            root._applyDataState(next)
+            root.scheduleSave()
+        }
+        return count
+    }
+
+    function suspendCard(id: string, suspended: bool): bool {
+        if (!id) return false
+        const flag = suspended === true
+        let changed = false
+        const next = root.cards.map(c => {
+            if (c && c.id === id) {
+                if (Boolean(c.suspended) !== flag) {
+                    changed = true
+                    return Object.assign({}, c, { suspended: flag })
+                }
+            }
+            return c
+        })
+        if (changed) {
+            root._applyDataState(next)
+            root.scheduleSave()
+        }
+        return changed
+    }
+
+    function exportFilteredCards(format: string, cardsOverride = null): string {
+        const list = Array.isArray(cardsOverride) ? cardsOverride : root.filteredLibraryCards
+        if (!Array.isArray(list) || list.length === 0)
+            return ""
+        const out = Engine.exportCardsTabular(list, format)
+        if (!out)
+            return ""
+        try {
+            Quickshell.clipboardText = out
+        } catch (_e) {}
+        return out
+    }
+
     function previewQuickText(rawText: string, deckName: string, language: string, category: string): var {
         return Engine.parseQuickInput(
             rawText,
@@ -614,25 +713,58 @@ Item {
         )
     }
 
-    function importQuickText(rawText: string, deckName: string, language: string, category: string): int {
+    function _cardDedupKey(card): string {
+        if (!card || typeof card !== "object")
+            return ""
+        const deck = String(card.deck ?? "").trim().toLowerCase()
+        const cloze = String(card.clozeText ?? "").trim().toLowerCase()
+        const front = String(card.term ?? card.front ?? "").trim().toLowerCase()
+        const back = String(card.meaning ?? card.definitionEn ?? card.back ?? "").trim().toLowerCase()
+        if (cloze.length > 0 && front.length === 0)
+            return deck + "\u0000cloze\u0000" + cloze
+        return deck + "\u0000" + front + "\u0000" + back + "\u0000" + cloze
+    }
+
+    function importQuickText(rawText: string, deckName: string, language: string, category: string, extraFields = null): int {
         const parsed = root.previewQuickText(rawText, deckName, language, category)
         if (!Array.isArray(parsed) || parsed.length === 0)
             return 0
+        const extra = (extraFields && typeof extraFields === "object") ? ({
+            sourceRelPath: String(extraFields.sourceRelPath ?? "").trim(),
+            sourcePage: Math.max(0, Math.trunc(Number(extraFields.sourcePage ?? 0) || 0))
+        }) : null
+        const seen = Object.create(null)
+        const existing = Array.isArray(root.cards) ? root.cards : []
+        for (let i = 0; i < existing.length; i++) {
+            const k = root._cardDedupKey(existing[i])
+            if (k.length > 0)
+                seen[k] = true
+        }
         const now = Date.now()
         root._lastClockRefreshMs = now
         root._sessionClockMs = now
         const created = []
         for (let i = 0; i < parsed.length; i++) {
-            const item = Object.assign({}, parsed[i], {
+            const candidate = extra ? Object.assign({}, parsed[i], extra) : parsed[i]
+            const key = root._cardDedupKey(candidate)
+            if (key.length > 0 && seen[key])
+                continue
+            if (key.length > 0)
+                seen[key] = true
+            const item = Object.assign({}, candidate, {
                 id: `sr-card-${root.nextId++}`,
-                createdAt: now - i
+                createdAt: now - created.length
             })
             created.push(item)
         }
+        if (created.length === 0)
+            return 0
         root.cards = created.concat(root.cards)
         root.scheduleSave()
         if (root.options.autoLookupOnline) {
             Qt.callLater(() => {
+                if (root._destroyed)
+                    return
                 for (let i = 0; i < created.length; i++) {
                     const card = created[i]
                     if (card.category === "vocabulary"
@@ -961,6 +1093,7 @@ Item {
         clockRefreshTimer.stop()
         lookupFlushTimer.stop()
         lookupProc.running = false
+        initDirProc.running = false
         root.stopPronouncing()
     }
 
@@ -983,6 +1116,7 @@ Item {
                 root._applyDataState(seeded.cards, seeded.historyByDay)
                 root.syncConfiguredStudyDirection(false)
                 root.ready = true
+                root._flushPendingAddCards()
                 if (root.smartMixEnabled)
                     root.rollNextStudyMode()
                 root.scheduleSave()
@@ -1042,6 +1176,7 @@ Item {
                     }
                 }
                 root.ready = true
+                root._flushPendingAddCards()
                 if (migrated.needsSave) {
                     root.scheduleSave()
                 }
@@ -1056,6 +1191,7 @@ Item {
                     if (root.smartMixEnabled)
                         root.rollNextStudyMode()
                     root.ready = true
+                    root._flushPendingAddCards()
                 }
             }
         }
@@ -1078,11 +1214,13 @@ Item {
                 if (root.smartMixEnabled)
                     root.rollNextStudyMode()
                 root.ready = true
+                root._flushPendingAddCards()
                 root.scheduleSave()
                 return
             }
             root._loadError = true
             root.ready = true
+            root._flushPendingAddCards()
         }
         onSaved: {
             root._saving = false
@@ -1118,61 +1256,98 @@ Item {
         root.pronouncing = false
     }
 
-    function _launchPronounce(cleaned: string): void {
+    function _voiceForLanguage(langCode: string): string {
+        const clean = String(langCode || root.options?.defaultLanguage || "en").trim().toLowerCase().split(/[-_]/)[0]
+        switch (clean) {
+        case "de": return "de-DE-KatjaNeural"
+        case "vi": return "vi-VN-HoaiMyNeural"
+        case "fr": return "fr-FR-DeniseNeural"
+        case "es": return "es-ES-ElviraNeural"
+        case "ja": return "ja-JP-NanamiNeural"
+        case "zh": return "zh-CN-XiaoxiaoNeural"
+        default: return "en-US-AvaMultilingualNeural"
+        }
+    }
+
+    function _launchPronounce(cleaned: string, language = ""): void {
+        const voice = root._voiceForLanguage(language)
         const script = [
             "set -u",
             "text=\"$1\"",
-            "tts_bin=\"\"",
-            "if command -v edge-tts >/dev/null 2>&1; then tts_bin=\"$(command -v edge-tts)\"",
-            "elif [ -x \"$HOME/.local/bin/edge-tts\" ]; then tts_bin=\"$HOME/.local/bin/edge-tts\"",
-            "elif [ -x \"$HOME/.local/state/quickshell/.venv/bin/edge-tts\" ]; then tts_bin=\"$HOME/.local/state/quickshell/.venv/bin/edge-tts\"",
-            "fi",
-            "tmp=\"$(mktemp \"${TMPDIR:-/tmp}/alis-sr-tts.XXXXXX.mp3\" 2>/dev/null || true)\"",
-            "[ -n \"$tmp\" ] || exit 0",
+            "voice=\"${2:-en-US-AvaMultilingualNeural}\"",
+            "cache_dir=\"${XDG_CACHE_HOME:-$HOME/.cache}/alis/sr-tts\"",
+            "mkdir -p \"$cache_dir\" >/dev/null 2>&1 || true",
+            "cache_key=\"$(printf '%s\\0%s' \"$voice\" \"$text\" | sha256sum | cut -c1-24)\"",
+            "cache_file=\"$cache_dir/$cache_key.mp3\"",
+            "tmp=\"\"",
             "child=\"\"",
-            "cleanup() { if [ -n \"$child\" ]; then kill -TERM \"$child\" 2>/dev/null || true; child=\"\"; fi; rm -f -- \"$tmp\"; }",
+            "cleanup() { if [ -n \"$child\" ]; then kill -TERM \"$child\" 2>/dev/null || true; child=\"\"; fi; if [ -n \"$tmp\" ]; then rm -f -- \"$tmp\"; fi; }",
             "trap cleanup EXIT",
             "trap 'cleanup; exit 0' TERM INT HUP",
-            "if [ -n \"$tts_bin\" ]; then \"$tts_bin\" --voice en-US-AvaMultilingualNeural --text=\"$text\" --write-media \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || exit 0; child=\"\"",
-            "elif command -v python3 >/dev/null 2>&1 && python3 -c 'import edge_tts' >/dev/null 2>&1; then python3 -m edge_tts --voice en-US-AvaMultilingualNeural --text=\"$text\" --write-media \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || exit 0; child=\"\"",
-            "else exit 0; fi",
-            "[ -s \"$tmp\" ] || exit 0",
-            "if command -v mpv >/dev/null 2>&1; then mpv --no-video --really-quiet \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
-            "elif command -v ffplay >/dev/null 2>&1; then ffplay -nodisp -autoexit -loglevel quiet \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
-            "elif command -v pw-play >/dev/null 2>&1; then pw-play \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
-            "elif command -v paplay >/dev/null 2>&1; then paplay \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
+            "if [ ! -s \"$cache_file\" ]; then",
+            "  tts_bin=\"\"",
+            "  if command -v edge-tts >/dev/null 2>&1; then tts_bin=\"$(command -v edge-tts)\"",
+            "  elif [ -x \"$HOME/.local/bin/edge-tts\" ]; then tts_bin=\"$HOME/.local/bin/edge-tts\"",
+            "  elif [ -x \"$HOME/.local/state/quickshell/.venv/bin/edge-tts\" ]; then tts_bin=\"$HOME/.local/state/quickshell/.venv/bin/edge-tts\"",
+            "  fi",
+            "  tmp=\"$(mktemp \"$cache_dir/.tmp.XXXXXX.mp3\" 2>/dev/null || true)\"",
+            "  [ -n \"$tmp\" ] || exit 0",
+            "  if [ -n \"$tts_bin\" ]; then \"$tts_bin\" --voice \"$voice\" --text=\"$text\" --write-media \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || exit 0; child=\"\"",
+            "  elif command -v python3 >/dev/null 2>&1 && python3 -c 'import edge_tts' >/dev/null 2>&1; then python3 -m edge_tts --voice \"$voice\" --text=\"$text\" --write-media \"$tmp\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || exit 0; child=\"\"",
+            "  else exit 0; fi",
+            "  [ -s \"$tmp\" ] || exit 0",
+            "  mv -f -- \"$tmp\" \"$cache_file\"",
+            "  tmp=\"\"",
+            "  # Keep TTS audio cache bounded to 500 entries safely (NUL-delimited)",
+            "  find \"$cache_dir\" -maxdepth 1 -type f -name '*.mp3' -printf '%T@\\t%p\\0' 2>/dev/null | sort -z -rn | tail -z -n +501 | cut -z -f2- | xargs -0 -r rm -f -- 2>/dev/null || true",
+            "fi",
+            "if command -v mpv >/dev/null 2>&1; then mpv --no-video --really-quiet \"$cache_file\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
+            "elif command -v ffplay >/dev/null 2>&1; then ffplay -nodisp -autoexit -loglevel quiet \"$cache_file\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
+            "elif command -v pw-play >/dev/null 2>&1; then pw-play \"$cache_file\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
+            "elif command -v paplay >/dev/null 2>&1; then paplay \"$cache_file\" >/dev/null 2>&1 & child=$!; wait \"$child\" 2>/dev/null || true",
             "fi"
         ].join("\n")
-        pronounceProc.command = ["/usr/bin/bash", "-c", script, "alis-sr-tts", cleaned]
+        pronounceProc.command = ["/usr/bin/bash", "-c", script, "alis-sr-tts", cleaned, voice]
         root.pronouncing = true
         pronounceProc.running = true
     }
 
-    function pronounceWord(rawText: string): void {
+    property string _pendingPronounceLanguage: ""
+
+    function pronounceWord(rawText: string, language = ""): void {
         const cleaned = String(rawText ?? "").replace(/\s+/g, " ").trim().slice(0, 180)
         if (!cleaned.length)
             return
+        const resolvedLang = String(language || root.currentCard?.language || root.options?.defaultLanguage || "en")
         if (pronounceProc.running) {
             root._pendingPronounceText = cleaned
+            root._pendingPronounceLanguage = resolvedLang
             try { pronounceProc.signal(15) } catch (_e) { pronounceProc.running = false }
             return
         }
-        root._launchPronounce(cleaned)
+        root._launchPronounce(cleaned, resolvedLang)
     }
 
     Process {
         id: pronounceProc
         onExited: {
+            if (root._destroyed)
+                return
             const queued = root._pendingPronounceText
+            const queuedLang = root._pendingPronounceLanguage
             root._pendingPronounceText = ""
+            root._pendingPronounceLanguage = ""
             if (queued.length > 0) {
-                Qt.callLater(() => root._launchPronounce(queued))
+                Qt.callLater(() => {
+                    if (!root._destroyed)
+                        root._launchPronounce(queued, queuedLang)
+                })
                 return
             }
             root.pronouncing = false
         }
         onRunningChanged: {
-            if (!running && root._pendingPronounceText.length === 0)
+            if (!running && !root._destroyed && root._pendingPronounceText.length === 0)
                 root.pronouncing = false
         }
     }

@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import Quickshell
+import "components" as SrComp
 import "../../services/SpacedRepetitionPrompts.js" as Prompts
 import qs
 import qs.services
@@ -70,6 +72,9 @@ Item {
     // Sub-navigation: "study" | "capture" | "library"
     property string subTab: "study"
     property alias activeSubTab: root.subTab
+    property var editingLibraryCard: null
+    property string _armedCardId: ""
+    property string _armedCardAction: ""
     property string librarySearch: ""
     onLibrarySearchChanged: {
         if (root.backend && root.backend.searchQuery !== root.librarySearch)
@@ -1104,7 +1109,48 @@ Item {
             bulkInputArea.text = sample
     }
 
+    function restartArmConfirmTimer(): void { armConfirmTimer.restart() }
+    function stopArmConfirmTimer(): void { armConfirmTimer.stop() }
+
+    Timer {
+        id: armConfirmTimer
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            root._armedCardId = ""
+            root._armedCardAction = ""
+        }
+    }
+
+    function openLibraryCardEditor(card): void {
+        if (!card || !card.id)
+            return
+        root._armedCardId = ""
+        root._armedCardAction = ""
+        root.editingLibraryCard = {
+            id: String(card.id),
+            term: String(card.term || card.front || ""),
+            pos: String(card.pos || ""),
+            cefrLevel: String(card.cefrLevel || card.level || ""),
+            deck: String(card.deck || ""),
+            definitionEn: String(card.definitionEn || card.back || card.meaning || ""),
+            meaningVi: String(card.meaningVi || ""),
+            example: String(card.example || ""),
+            clozeText: String(card.clozeText || ""),
+            tagsText: Array.isArray(card.tags) ? card.tags.join(", ") : ""
+        }
+    }
+
     function handleEscape(): bool {
+        if (root.subTab === "library" && root.editingLibraryCard !== null) {
+            root.editingLibraryCard = null
+            return true
+        }
+        if (root.subTab === "library" && root._armedCardId.length > 0) {
+            root._armedCardId = ""
+            root._armedCardAction = ""
+            return true
+        }
         if (root.subTab === "capture" && root.bulkShowSyntaxGuide) {
             root.bulkShowSyntaxGuide = false
             return true
@@ -1333,6 +1379,18 @@ Item {
             root.focusPrimarySurface()
             return true
         }
+        if (action === "pronounce") {
+            const word = String(root.backend?.currentCard?.headword || root.backend?.currentCard?.front || "").trim()
+            if (word.length > 0 && typeof root.backend?.pronounceWord === "function") {
+                root._lastShortcutMs = now
+                root._lastShortcutAction = action
+                const lang = String(root.backend?.currentCard?.language ?? "")
+                root.backend.pronounceWord(word, lang)
+                root.focusPrimarySurface()
+                return true
+            }
+            return false
+        }
         if (root.answerRevealed && !root.isMatchingMode && (action === "again" || action === "hard" || action === "good" || action === "easy")) {
             root._lastShortcutMs = now
             root._lastShortcutAction = action
@@ -1393,7 +1451,10 @@ Item {
         if (root.visible && !root._canvasesSettled)
             _canvasSettleTimer.restart()
         if (root.visible && root.presentationActive && root.subTab === "study")
-            Qt.callLater(() => root.focusPrimarySurface())
+            Qt.callLater(() => {
+                if (typeof root !== "undefined" && root && root.visible && root.presentationActive)
+                    root.focusPrimarySurface()
+            })
     }
 
     Connections {
@@ -1604,6 +1665,26 @@ Item {
         } else if (event.key === Qt.Key_M && !(event.modifiers & Qt.ControlModifier)) {
             if (root.triggerStudyShortcut("mode"))
                 event.accepted = true
+        } else if (event.key === Qt.Key_P && !(event.modifiers & Qt.ControlModifier)) {
+            if (root.triggerStudyShortcut("pronounce"))
+                event.accepted = true
+        } else if (event.key === Qt.Key_B && (event.modifiers & Qt.ShiftModifier)) {
+            const cid = root.backend.currentCard?.id ?? ""
+            if (cid && root.backend.buryCard(cid)) {
+                root.resetCardInteraction(true)
+                root.statusBannerText = Translation.tr("Card buried until tomorrow")
+                event.accepted = true
+            }
+        } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ShiftModifier)) {
+            const cid = root.backend.currentCard?.id ?? ""
+            if (cid && root.backend.suspendCard(cid, true)) {
+                root.resetCardInteraction(true)
+                root.statusBannerText = Translation.tr("Card suspended")
+                event.accepted = true
+            }
+        } else if (event.key === Qt.Key_R && !(event.modifiers & Qt.ControlModifier) && !(root.isMatchingMode && !root.matchingRoundComplete)) {
+            if (root.triggerStudyShortcut("pronounce"))
+                event.accepted = true
         }
     }
 
@@ -1713,6 +1794,20 @@ Item {
         onActivated: root.triggerStudyShortcut("mode")
     }
     Shortcut {
+        sequences: ["P"]
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: root.studyShortcutsActive && root.showStudyArenaCard
+        onActivated: root.triggerStudyShortcut("pronounce")
+    }
+    Shortcut {
+        sequences: ["R"]
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: root.studyShortcutsActive && root.showStudyArenaCard && !(root.isMatchingMode && !root.matchingRoundComplete)
+        onActivated: root.triggerStudyShortcut("pronounce")
+    }
+    Shortcut {
         sequences: ["Ctrl+Z"]
         context: Qt.WindowShortcut
         autoRepeat: false
@@ -1720,145 +1815,10 @@ Item {
         onActivated: root.triggerStudyShortcut("undo")
     }
 
-    component FilterChip: RippleButton {
-        id: chip
-        focusPolicy: Qt.NoFocus
-        releaseAction: () => {
-            if (root.subTab === "study")
-                Qt.callLater(() => root.focusPrimarySurface())
-        }
-        property string label: ""
-        property string iconName: ""
-        property string tooltipText: ""
-        property bool activeChip: false
-        property color badgeColor: Appearance.colors.colPrimary
-        property bool showDot: false
-        readonly property bool iconOnly: chip.label.length === 0 && chip.iconName.length > 0
-        implicitHeight: 30
-        implicitWidth: iconOnly ? 30 : Math.max(30, chipRow.implicitWidth + 20)
-        buttonRadius: Appearance.rounding.full
-        toggled: activeChip
-        colBackground: activeChip
-            ? Qt.alpha(chip.badgeColor, 0.16)
-            : root.colSurfaceElevated
-        colBackgroundHover: activeChip
-            ? Qt.alpha(chip.badgeColor, 0.24)
-            : root.colBoxHover
-        colBackgroundToggled: Qt.alpha(chip.badgeColor, 0.18)
-        colBackgroundToggledHover: Qt.alpha(chip.badgeColor, 0.26)
-        Rectangle {
-            anchors.fill: parent
-            radius: chip.buttonRadius
-            color: "transparent"
-            border.width: chip.activeChip ? 1 : 0
-            border.color: chip.activeChip ? Qt.alpha(chip.badgeColor, 0.45) : "transparent"
-        }
-        // Qt Controls stretches contentItem to the button's full width. Wrap the
-        // actual row inside an Item so anchors.centerIn keeps equal left/right margins.
-        contentItem: Item {
-            Row {
-                id: chipRow
-                anchors.centerIn: parent
-                spacing: 5
-                Rectangle {
-                    visible: chip.showDot
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 6
-                    height: 6
-                    radius: 3
-                    color: chip.badgeColor
-                }
-                MaterialSymbol {
-                    visible: chip.iconName.length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: chip.iconName
-                    iconSize: chip.iconOnly ? 17 : 15
-                    color: chip.activeChip ? chip.badgeColor : root.colSubtext
-                }
-                StyledText {
-                    visible: chip.label.length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: chip.label
-                    horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: Appearance.font.pixelSize.smaller
-                    font.weight: chip.activeChip ? Font.DemiBold : Font.Normal
-                    color: chip.activeChip ? root.colText : root.colSubtext
-                }
-            }
-        }
-        StyledToolTip {
-            visible: chip.hovered && chip.tooltipText.length > 0
-            text: chip.tooltipText
-        }
-    }
-
-    component StyledTextField: ToolbarTextField {
-        id: styledField
-        Layout.fillHeight: false
-        implicitHeight: 38
-        leftPadding: 12
-        rightPadding: 12
-        colBackground: root.colSurfaceElevated
-        color: root.colText
-        placeholderTextColor: root.colSubtext
-        selectByMouse: true
-        cursorVisible: activeFocus
-        background: Rectangle {
-            color: styledField.colBackground
-            radius: Appearance.rounding.full
-            border.width: styledField.activeFocus ? 1.5 : 0
-            border.color: styledField.activeFocus ? Appearance.colors.colPrimary : "transparent"
-        }
-    }
-
-    component MorphologyStrip: Rectangle {
-        id: morphPill
-        property string morphText: ""
-        property real maxStripWidth: 560
-        visible: morphPill.morphText.length > 0
-        implicitHeight: 22
-        implicitWidth: Math.min(morphPill.maxStripWidth, morphRow.implicitWidth + 16)
-        radius: 6
-        color: root.colAnalyticsSubBoxBg
-        border.width: 0
-        Row {
-            id: morphRow
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 8
-            spacing: 6
-            MaterialSymbol {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "account_tree"
-                iconSize: 13
-                color: root.colSubtext
-            }
-            StyledText {
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(Math.max(120, morphPill.maxStripWidth - 28), implicitWidth)
-                elide: Text.ElideRight
-                text: morphPill.morphText
-                font.pixelSize: Appearance.font.pixelSize.smaller
-                font.weight: Font.Normal
-                color: root.colSubtext
-            }
-        }
-    }
-
-    component DetailTag: Rectangle {
-        property string label: ""
-        implicitWidth: 38
-        implicitHeight: 20
-        radius: 5
-        color: root.colSurfaceElevated
-        StyledText {
-            anchors.centerIn: parent
-            text: parent.label
-            font.pixelSize: Appearance.font.pixelSize.smallest
-            font.weight: Font.Medium
-            color: root.colSubtext
-        }
-    }
+    component FilterChip: SrComp.SrFilterChipBase { srRoot: root }
+    component StyledTextField: SrComp.SrStyledTextFieldBase { srRoot: root }
+    component MorphologyStrip: SrComp.SrMorphologyStripBase { srRoot: root }
+    component DetailTag: SrComp.SrDetailTagBase { srRoot: root }
 
     ColumnLayout {
         anchors.fill: parent
@@ -2425,7 +2385,7 @@ Item {
                                         }
                                         const word = String(root.backend.currentCard?.headword || root.backend.currentCard?.front || "").trim()
                                         if (word.length > 0 && typeof root.backend.pronounceWord === "function")
-                                            root.backend.pronounceWord(word)
+                                            root.backend.pronounceWord(word, String(root.backend.currentCard?.language ?? ""))
                                     }
                                 }
 
@@ -2441,6 +2401,57 @@ Item {
                                     onClicked: {
                                         if (root.backend.currentCard?.id)
                                             root.backend.enrichCardOnline(root.backend.currentCard.id)
+                                    }
+                                }
+
+                                FilterChip {
+                                    objectName: "srOpenSourceButton"
+                                    visible: String(root.backend.currentCard?.sourceRelPath ?? "").length > 0
+                                        && Boolean(HostServices.AlisIntergration?.nexusEnabled)
+                                    iconName: Number(root.backend.currentCard?.sourcePage ?? 0) > 0 ? "picture_as_pdf" : "description"
+                                    label: Number(root.backend.currentCard?.sourcePage ?? 0) > 0
+                                        ? Translation.tr("p.%1").arg(root.backend.currentCard.sourcePage)
+                                        : Translation.tr("Source")
+                                    tooltipText: String(root.backend.currentCard?.sourceRelPath ?? "")
+                                    onClicked: {
+                                        const nx = HostServices.AlisIntergration?.nexus ?? HostServices.AlisIntergration?.session?.nexus ?? null
+                                        const rel = String(root.backend.currentCard?.sourceRelPath ?? "").trim()
+                                        const page = Math.max(0, Math.trunc(Number(root.backend.currentCard?.sourcePage ?? 0) || 0))
+                                        if (nx && rel.length > 0 && typeof nx.openSourceTarget === "function") {
+                                            GlobalStates.dashboardOpen = false
+                                            nx.openSourceTarget(rel, page)
+                                        }
+                                    }
+                                }
+
+                                FilterChip {
+                                    objectName: "srBuryCurrentCardButton"
+                                    visible: Boolean(root.backend.currentCard?.id)
+                                    iconName: "visibility_off"
+                                    label: ""
+                                    tooltipText: Translation.tr("Bury card until tomorrow (Shift+B)")
+                                    onClicked: {
+                                        const cid = root.backend.currentCard?.id ?? ""
+                                        if (cid && root.backend.buryCard(cid)) {
+                                            root.resetCardInteraction(true)
+                                            root.statusBannerText = Translation.tr("Card buried until tomorrow")
+                                        }
+                                    }
+                                }
+
+                                FilterChip {
+                                    objectName: "srSuspendCurrentCardButton"
+                                    visible: Boolean(root.backend.currentCard?.id)
+                                    iconName: "pause_circle"
+                                    label: ""
+                                    badgeColor: "#f59e0b"
+                                    tooltipText: Translation.tr("Suspend card from queue (Shift+S)")
+                                    onClicked: {
+                                        const cid = root.backend.currentCard?.id ?? ""
+                                        if (cid && root.backend.suspendCard(cid, true)) {
+                                            root.resetCardInteraction(true)
+                                            root.statusBannerText = Translation.tr("Card suspended")
+                                        }
                                     }
                                 }
                             }
@@ -3424,238 +3435,21 @@ Item {
                                 }
                             }
 
-                            // 4-Option Multiple Choice Grid (remains visible before & after selection)
+                            // Externalized 4-Option Multiple Choice Grid (remains visible before & after selection)
                             Loader {
                                 id: mcGridLoader
                                 Layout.fillWidth: true
                                 active: root._mcViewLoaded
                                 visible: root.isMultipleChoiceMode
-                                sourceComponent: Component {
-                                    GridLayout {
-                                        id: mcOptionsGrid
-                                        objectName: "srMultipleChoiceGrid"
-                                        columns: root.width >= 680 ? 2 : 1
-                                uniformCellWidths: true
-                                columnSpacing: 12
-                                rowSpacing: 8
-
-                                Repeater {
-                                    model: root.multipleChoiceOptions
-                                    delegate: RippleButton {
-                                        id: mcOptionBtn
-                                        focusPolicy: Qt.NoFocus
-                                        required property var modelData
-                                        required property int index
-                                        objectName: "srMcOption-" + index
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        Layout.alignment: Qt.AlignTop
-                                        property bool forceHoverDetail: false
-                                        readonly property bool isChosen: root.selectedChoiceIndex === index
-                                        readonly property bool isPending: !root.answerRevealed && root.pendingChoiceIndex === index
-                                        readonly property bool isRight: Boolean(modelData.isCorrect)
-                                        readonly property bool detailsExpanded: root.answerRevealed
-                                            && (mcOptionBtn.isRight || mcOptionBtn.isChosen || mcOptionBtn.hovered || mcOptionBtn.forceHoverDetail)
-                                        implicitHeight: Math.max(44, mcOptionHeaderRow.implicitHeight
-                                            + (mcOptionDefDrawer.implicitHeight > 0.5 ? mcOptionDefDrawer.implicitHeight + 5 : 0) + 18)
-                                        buttonRadius: Appearance.rounding.small
-                                        readonly property color stateAccent: !root.answerRevealed
-                                            ? Appearance.colors.colPrimary
-                                            : isRight
-                                            ? "#10b981"
-                                            : isChosen
-                                            ? "#ef4444"
-                                            : root.colSubtext
-
-                                        colBackground: !root.answerRevealed
-                                            ? (isPending ? Qt.alpha(Appearance.colors.colPrimary, 0.14) : root.colSurfaceElevated)
-                                            : isRight
-                                            ? Qt.alpha("#10b981", 0.16)
-                                            : isChosen
-                                            ? Qt.alpha("#ef4444", 0.16)
-                                            : root.colSurfaceElevated
-                                        colBackgroundHover: !root.answerRevealed
-                                            ? Qt.alpha(Appearance.colors.colPrimary, isPending ? 0.20 : 0.14)
-                                            : isRight || isChosen
-                                            ? colBackground
-                                            : root.colBoxHover
-
-                                        onClicked: root.selectMultipleChoiceOption(index)
-
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            radius: mcOptionBtn.buttonRadius
-                                            color: "transparent"
-                                            border.width: (root.answerRevealed && (mcOptionBtn.isRight || mcOptionBtn.isChosen)) || mcOptionBtn.isPending ? 1.5 : 1
-                                            border.color: (root.answerRevealed && (mcOptionBtn.isRight || mcOptionBtn.isChosen)) || mcOptionBtn.isPending
-                                                ? mcOptionBtn.stateAccent
-                                                : root.colBorder
-                                        }
-
-                                        contentItem: Item {
-                                            ColumnLayout {
-                                                id: mcOptionCol
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                anchors.leftMargin: 12
-                                                anchors.rightMargin: 12
-                                                spacing: 4
-
-                                                RowLayout {
-                                                    id: mcOptionHeaderRow
-                                                    Layout.fillWidth: true
-                                                    spacing: 8
-
-                                                    Rectangle {
-                                                        Layout.alignment: Qt.AlignVCenter
-                                                        implicitWidth: 22
-                                                        implicitHeight: 22
-                                                        radius: 6
-                                                        color: (root.answerRevealed && (mcOptionBtn.isRight || mcOptionBtn.isChosen)) || mcOptionBtn.isPending
-                                                            ? Qt.alpha(mcOptionBtn.stateAccent, 0.24)
-                                                            : root.colBoxHover
-                                                        StyledText {
-                                                            anchors.centerIn: parent
-                                                            text: ["A", "B", "C", "D"][mcOptionBtn.index] ?? String(mcOptionBtn.index + 1)
-                                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                                            font.weight: Font.Bold
-                                                            color: (root.answerRevealed && (mcOptionBtn.isRight || mcOptionBtn.isChosen)) || mcOptionBtn.isPending
-                                                                ? mcOptionBtn.stateAccent
-                                                                : root.colSubtext
-                                                        }
-                                                    }
-
-                                                    // Term row: shown on all 4 options after reveal
-                                                    StyledText {
-                                                        objectName: "srMcOptionTerm-" + mcOptionBtn.index
-                                                        visible: root.answerRevealed
-                                                        Layout.fillWidth: true
-                                                        Layout.alignment: Qt.AlignVCenter
-                                                        wrapMode: Text.WordWrap
-                                                        text: (mcOptionBtn.modelData.front ?? "")
-                                                            + (mcOptionBtn.modelData.phonetics ? "  " + mcOptionBtn.modelData.phonetics : "")
-                                                        font.pixelSize: Appearance.font.pixelSize.small
-                                                        font.weight: Font.Bold
-                                                        color: root.colText
-                                                    }
-
-                                                    // Definition row (in MC mode before reveal, sits inline with letter badge)
-                                                    StyledText {
-                                                        objectName: "srMcOptionDefinition-" + mcOptionBtn.index
-                                                        visible: root.backend.studyMode === "mc" && !root.answerRevealed
-                                                        Layout.fillWidth: true
-                                                        Layout.alignment: Qt.AlignVCenter
-                                                        wrapMode: Text.WordWrap
-                                                        text: root.maskedStudyText(mcOptionBtn.modelData.definitionEn, mcOptionBtn.modelData, root.answerRevealed)
-                                                        font.pixelSize: Appearance.font.pixelSize.small
-                                                        font.weight: Font.Medium
-                                                        color: root.colText
-                                                    }
-
-                                                    Rectangle {
-                                                        objectName: "srMcOptionPendingBadge-" + mcOptionBtn.index
-                                                        visible: mcOptionBtn.isPending
-                                                        Layout.alignment: Qt.AlignVCenter
-                                                        implicitWidth: pendingHintRow.implicitWidth + 14
-                                                        implicitHeight: 22
-                                                        radius: 6
-                                                        color: Qt.alpha(Appearance.colors.colPrimary, 0.20)
-                                                        border.width: 1
-                                                        border.color: Qt.alpha(Appearance.colors.colPrimary, 0.45)
-
-                                                        Row {
-                                                            id: pendingHintRow
-                                                            anchors.centerIn: parent
-                                                            spacing: 4
-
-                                                            MaterialSymbol {
-                                                                anchors.verticalCenter: parent.verticalCenter
-                                                                text: "space_bar"
-                                                                iconSize: 14
-                                                                color: Appearance.colors.colPrimary
-                                                            }
-
-                                                            StyledText {
-                                                                id: pendingHintText
-                                                                anchors.verticalCenter: parent.verticalCenter
-                                                                text: "Space"
-                                                                font.pixelSize: Appearance.font.pixelSize.smallest - 1
-                                                                font.weight: Font.DemiBold
-                                                                color: Appearance.colors.colPrimary
-                                                            }
-                                                        }
-                                                    }
-
-                                                    MaterialSymbol {
-                                                        visible: root.answerRevealed && (mcOptionBtn.isRight || mcOptionBtn.isChosen)
-                                                        Layout.alignment: Qt.AlignVCenter
-                                                        text: mcOptionBtn.isRight ? "check_circle" : "cancel"
-                                                        iconSize: 18
-                                                        color: mcOptionBtn.stateAccent
-                                                    }
-                                                }
-
-                                                // Expandable 2-line Definition (EN + VI): shown for right & chosen options, or on hover with slide animation for other options
-                                                Item {
-                                                    id: mcOptionDefDrawer
-                                                    objectName: "srMcOptionDefDrawer-" + mcOptionBtn.index
-                                                    Layout.fillWidth: true
-                                                    Layout.leftMargin: 30
-                                                    clip: true
-                                                    readonly property real targetHeight: mcOptionBtn.detailsExpanded ? mcOptionDefCol.implicitHeight : 0
-                                                    implicitHeight: targetHeight
-                                                    Layout.preferredHeight: implicitHeight
-                                                    opacity: mcOptionBtn.detailsExpanded ? 1 : 0
-                                                    visible: implicitHeight > 0.5 || mcOptionBtn.detailsExpanded
-
-                                                    Behavior on implicitHeight {
-                                                        NumberAnimation {
-                                                            duration: 180
-                                                            easing.type: Easing.OutCubic
-                                                        }
-                                                    }
-                                                    Behavior on opacity {
-                                                        NumberAnimation {
-                                                            duration: 150
-                                                            easing.type: Easing.OutCubic
-                                                        }
-                                                    }
-
-                                                    ColumnLayout {
-                                                        id: mcOptionDefCol
-                                                        width: parent.width
-                                                        spacing: 2
-
-                                                        // Line 1: English Definition
-                                                        StyledText {
-                                                            objectName: "srMcOptionDef-" + mcOptionBtn.index
-                                                            visible: mcOptionBtn.detailsExpanded
-                                                            Layout.fillWidth: true
-                                                            wrapMode: Text.WordWrap
-                                                            text: root.maskedStudyText(mcOptionBtn.modelData.definitionEn, mcOptionBtn.modelData, root.answerRevealed)
-                                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                                            color: Qt.alpha(root.colText, 0.90)
-                                                        }
-
-                                                        // Line 2: Vietnamese Meaning
-                                                        StyledText {
-                                                            objectName: "srMcOptionMeaningVi-" + mcOptionBtn.index
-                                                            visible: mcOptionBtn.detailsExpanded && Boolean(mcOptionBtn.modelData.meaningVi)
-                                                            Layout.fillWidth: true
-                                                            wrapMode: Text.WordWrap
-                                                            text: mcOptionBtn.modelData.meaningVi ?? ""
-                                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                                            color: root.colSubtext
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                asynchronous: false
+                                function _syncSource(): void {
+                                    if (active && status === Loader.Null)
+                                        setSource(Qt.resolvedUrl("views/SrMcOptionsView.qml"), { hostRoot: root });
+                                    else if (!active)
+                                        source = "";
                                 }
-                            }
-                                }
+                                onActiveChanged: _syncSource()
+                                Component.onCompleted: _syncSource()
                             }
 
                             Item {
@@ -3706,362 +3500,24 @@ Item {
                                 }
                             }
 
-                            // Revealed Answer Panel
+                            // Externalized Revealed Answer Panel
                             Loader {
                                 id: revealedPanelLoader
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 active: root._revealedViewLoaded
                                 visible: root.answerRevealed && !root.isMatchingMode
-                                sourceComponent: Component {
-                                    ColumnLayout {
-                                        spacing: 10
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    height: 1
-                                    color: root.colBorder
+                                asynchronous: false
+                                function _syncSource(): void {
+                                    if (active && status === Loader.Null)
+                                        setSource(Qt.resolvedUrl("views/SrRevealedPanelView.qml"), { hostRoot: root });
+                                    else if (!active)
+                                        source = "";
                                 }
-
-                                ScrollView {
-                                    id: answerScrollView
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    clip: true
-
-                                    ColumnLayout {
-                                        width: answerScrollView.width
-                                        spacing: 8
-
-                                        // 2-Column English Definition (EN) & Vietnamese Meaning (VI) Row with Center Separator (hidden in Multiple Choice modes where options already show definitions)
-                                        RowLayout {
-                                            id: enViRow
-                                            objectName: "srEnViRow"
-                                            visible: !root.isMultipleChoiceMode
-                                            Layout.fillWidth: true
-                                            spacing: 12
-                                            readonly property bool hasVi: Boolean(root.backend.currentCard?.meaningVi)
-                                            readonly property real halfColWidth: Math.max(120, Math.floor((answerScrollView.width - 25) / 2))
-
-                                            // Left Column: English Definition
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: enViRow.hasVi ? enViRow.halfColWidth : answerScrollView.width
-                                                Layout.maximumWidth: enViRow.hasVi ? enViRow.halfColWidth : answerScrollView.width
-                                                Layout.alignment: Qt.AlignTop
-                                                spacing: 10
-                                                DetailTag {
-                                                    Layout.alignment: Qt.AlignTop
-                                                    Layout.topMargin: 2
-                                                    label: "EN"
-                                                }
-                                                StyledText {
-                                                    objectName: "srCardAnswerText"
-                                                    Layout.fillWidth: true
-                                                    wrapMode: Text.WordWrap
-                                                    text: (root.backend.studyMode === "flashcard" || root.backend.studyMode === "mc")
-                                                        ? (root.backend.currentCard?.definitionEn || root.backend.currentCard?.back || "")
-                                                        : ((root.backend.currentCard?.front ?? "")
-                                                            + (root.backend.currentCard?.phonetics ? "  " + root.backend.currentCard.phonetics : "")
-                                                            + " — " + (root.backend.currentCard?.definitionEn || root.backend.currentCard?.back || ""))
-                                                    font.pixelSize: Appearance.font.pixelSize.normal
-                                                    font.weight: Font.Medium
-                                                    color: root.colText
-                                                }
-                                            }
-
-                                            // Center Vertical Separator
-                                            Rectangle {
-                                                objectName: "srEnViSeparator"
-                                                visible: enViRow.hasVi
-                                                Layout.preferredWidth: 1
-                                                Layout.fillHeight: true
-                                                Layout.minimumHeight: 20
-                                                Layout.topMargin: 2
-                                                Layout.bottomMargin: 2
-                                                color: Qt.alpha(root.colText, 0.14)
-                                            }
-
-                                            // Right Column: Vietnamese Meaning
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: enViRow.halfColWidth
-                                                Layout.maximumWidth: enViRow.halfColWidth
-                                                Layout.alignment: Qt.AlignTop
-                                                visible: enViRow.hasVi
-                                                spacing: 10
-                                                DetailTag {
-                                                    Layout.alignment: Qt.AlignTop
-                                                    Layout.topMargin: 2
-                                                    label: "VI"
-                                                }
-                                                StyledText {
-                                                    objectName: "srStudyCardMeaningVi"
-                                                    Layout.fillWidth: true
-                                                    wrapMode: Text.WordWrap
-                                                    font.pixelSize: Appearance.font.pixelSize.normal
-                                                    font.weight: Font.Normal
-                                                    color: Qt.alpha(root.colText, 0.88)
-                                                    text: root.backend.currentCard?.meaningVi ?? ""
-                                                }
-                                            }
-                                        }
-
-                                        // Morphology Strip in Cloze mode when revealed
-                                        MorphologyStrip {
-                                            visible: root.backend.studyMode === "cloze"
-                                                && morphText.length > 0
-                                            morphText: root.formatCardMorphology(root.backend.currentCard)
-                                        }
-
-                                        // Collocations Row (when present on card)
-                                        RowLayout {
-                                            id: collocationsRow
-                                            objectName: "srCollocationsRow"
-                                            Layout.fillWidth: true
-                                            visible: (root.backend.currentCard?.collocations?.length ?? 0) > 0
-                                            spacing: 10
-                                            DetailTag {
-                                                Layout.alignment: Qt.AlignTop
-                                                Layout.topMargin: 3
-                                                label: "USE"
-                                            }
-                                            Flow {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Repeater {
-                                                    model: root.backend.currentCard?.collocations ?? []
-                                                    delegate: Rectangle {
-                                                        id: collocationChip
-                                                        required property var modelData
-                                                        required property int index
-                                                        objectName: "srCollocationChip-" + index
-                                                        readonly property var parsed: root.parseCollocation(modelData)
-                                                        implicitWidth: Math.min(answerScrollView.width - 52, collocationChipRow.implicitWidth + 20)
-                                                        implicitHeight: collocationChipRow.implicitHeight + 8
-                                                        radius: 6
-                                                        color: Qt.alpha(Appearance.colors.colPrimary, 0.08)
-                                                        border.width: 1
-                                                        border.color: Qt.alpha(Appearance.colors.colPrimary, 0.22)
-
-                                                        RowLayout {
-                                                            id: collocationChipRow
-                                                            anchors.centerIn: parent
-                                                            spacing: 6
-
-                                                            StyledText {
-                                                                objectName: "srCollocationPhrase-" + collocationChip.index
-                                                                text: collocationChip.parsed.phrase
-                                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                                font.weight: Font.DemiBold
-                                                                color: root.colText
-                                                            }
-
-                                                            StyledText {
-                                                                visible: collocationChip.parsed.gloss.length > 0
-                                                                text: "·"
-                                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                                font.weight: Font.Bold
-                                                                color: Appearance.colors.colPrimary
-                                                            }
-
-                                                            StyledText {
-                                                                objectName: "srCollocationGloss-" + collocationChip.index
-                                                                visible: collocationChip.parsed.gloss.length > 0
-                                                                text: collocationChip.parsed.gloss
-                                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                                font.weight: Font.Normal
-                                                                color: root.colSubtext
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // 2-Column Synonyms (SYN) & Antonyms (ANT) Row with Center Separator
-                                        RowLayout {
-                                            id: synAntRow
-                                            Layout.fillWidth: true
-                                            visible: (root.backend.currentCard?.synonyms?.length ?? 0) > 0
-                                                || (root.backend.currentCard?.antonyms?.length ?? 0) > 0
-                                            spacing: 12
-                                            readonly property real halfColWidth: Math.max(120, Math.floor((answerScrollView.width - 25) / 2))
-
-                                            // Left Column: Synonyms (SYN)
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: synAntRow.halfColWidth
-                                                Layout.maximumWidth: synAntRow.halfColWidth
-                                                Layout.alignment: Qt.AlignTop
-                                                spacing: 10
-                                                DetailTag {
-                                                    Layout.alignment: Qt.AlignTop
-                                                    Layout.topMargin: 3
-                                                    label: "SYN"
-                                                }
-                                                Flow {
-                                                    objectName: "srStudyCardSynonyms"
-                                                    Layout.fillWidth: true
-                                                    spacing: 6
-
-                                                    Repeater {
-                                                        model: root.backend.currentCard?.synonyms ?? []
-                                                        delegate: Rectangle {
-                                                            id: synChip
-                                                            required property var modelData
-                                                            required property int index
-                                                            objectName: "srSynChip-" + index
-                                                            implicitWidth: synChipText.implicitWidth + 20
-                                                            implicitHeight: synChipText.implicitHeight + 8
-                                                            radius: 6
-                                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.08)
-                                                            border.width: 1
-                                                            border.color: Qt.alpha(Appearance.colors.colPrimary, 0.22)
-
-                                                            StyledText {
-                                                                id: synChipText
-                                                                anchors.centerIn: parent
-                                                                text: String(synChip.modelData ?? "")
-                                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                                font.weight: Font.Medium
-                                                                color: root.colText
-                                                            }
-                                                        }
-                                                    }
-
-                                                    StyledText {
-                                                        visible: (root.backend.currentCard?.synonyms?.length ?? 0) === 0
-                                                        font.pixelSize: Appearance.font.pixelSize.small
-                                                        color: root.colSubtext
-                                                        text: "—"
-                                                    }
-                                                }
-                                            }
-
-                                            // Center Vertical Separator
-                                            Rectangle {
-                                                objectName: "srSynAntSeparator"
-                                                Layout.preferredWidth: 1
-                                                Layout.fillHeight: true
-                                                Layout.minimumHeight: 22
-                                                Layout.topMargin: 2
-                                                Layout.bottomMargin: 2
-                                                color: Qt.alpha(root.colText, 0.14)
-                                            }
-
-                                            // Right Column: Antonyms (ANT)
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: synAntRow.halfColWidth
-                                                Layout.maximumWidth: synAntRow.halfColWidth
-                                                Layout.alignment: Qt.AlignTop
-                                                spacing: 10
-                                                DetailTag {
-                                                    Layout.alignment: Qt.AlignTop
-                                                    Layout.topMargin: 3
-                                                    label: "ANT"
-                                                }
-                                                Flow {
-                                                    objectName: "srStudyCardAntonyms"
-                                                    Layout.fillWidth: true
-                                                    spacing: 6
-
-                                                    Repeater {
-                                                        model: root.backend.currentCard?.antonyms ?? []
-                                                        delegate: Rectangle {
-                                                            id: antChip
-                                                            required property var modelData
-                                                            required property int index
-                                                            objectName: "srAntChip-" + index
-                                                            implicitWidth: antChipText.implicitWidth + 20
-                                                            implicitHeight: antChipText.implicitHeight + 8
-                                                            radius: 6
-                                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.08)
-                                                            border.width: 1
-                                                            border.color: Qt.alpha(Appearance.colors.colPrimary, 0.22)
-
-                                                            StyledText {
-                                                                id: antChipText
-                                                                anchors.centerIn: parent
-                                                                text: String(antChip.modelData ?? "")
-                                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                                font.weight: Font.Medium
-                                                                color: root.colText
-                                                            }
-                                                        }
-                                                    }
-
-                                                    StyledText {
-                                                        visible: (root.backend.currentCard?.antonyms?.length ?? 0) === 0
-                                                        font.pixelSize: Appearance.font.pixelSize.small
-                                                        color: root.colSubtext
-                                                        text: "—"
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            visible: Boolean(root.backend.currentCard?.notes)
-                                            wrapMode: Text.WordWrap
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            color: root.colSubtext
-                                            text: root.backend.currentCard?.notes ?? ""
-                                        }
-                                    }
-                                }
-
-                                // 4 Rating Buttons (0 · Again / 1 · Hard / 2 · Good / 3 · Easy)
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Repeater {
-                                        model: [
-                                            { id: "again", key: "0", label: Translation.tr("Again"), interval: root.backend.currentIntervals?.again ?? "<10m", color: "#ef4444", obj: "srRateAgain" },
-                                            { id: "hard", key: "1", label: Translation.tr("Hard"), interval: root.backend.currentIntervals?.hard ?? "1d", color: "#f59e0b", obj: "srRateHard" },
-                                            { id: "good", key: "2", label: Translation.tr("Good"), interval: root.backend.currentIntervals?.good ?? "2d", color: Appearance.colors.colPrimary, obj: "srRateGood" },
-                                            { id: "easy", key: "3", label: Translation.tr("Easy"), interval: root.backend.currentIntervals?.easy ?? "3d", color: "#10b981", obj: "srRateEasy" }
-                                        ]
-                                        delegate: RippleButton {
-                                            required property var modelData
-                                            objectName: modelData.obj
-                                            focusPolicy: Qt.NoFocus
-                                            Layout.fillWidth: true
-                                            implicitHeight: 44
-                                            buttonRadius: Appearance.rounding.small
-                                            colBackground: Qt.alpha(modelData.color, 0.14)
-                                            colBackgroundHover: Qt.alpha(modelData.color, 0.24)
-                                            onClicked: root.submitReviewRating(modelData.id)
-
-                                            contentItem: Item {
-                                                Column {
-                                                    anchors.centerIn: parent
-                                                    spacing: 1
-                                                    StyledText {
-                                                        anchors.horizontalCenter: parent.horizontalCenter
-                                                        text: modelData.key + " · " + modelData.label
-                                                        font.pixelSize: Appearance.font.pixelSize.small
-                                                        font.weight: Font.Bold
-                                                        color: root.colText
-                                                    }
-                                                    StyledText {
-                                                        anchors.horizontalCenter: parent.horizontalCenter
-                                                        text: modelData.interval
-                                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                                        color: modelData.color
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                onActiveChanged: _syncSource()
+                                Component.onCompleted: _syncSource()
                             }
                                     }
-                                }
-                            }
                                 }
                             }
                         }
@@ -4291,1232 +3747,28 @@ Item {
                     }
                 }
 
-                // Right Sidebar 2 (Right of CEFR Mastery): Study-Tracker Analytics & Activity Heatmap
-                Rectangle {
-                    id: srStudyTrackerAnalyticsColumn
-                    objectName: "srStudyTrackerAnalyticsColumn"
+                // Externalized Right Sidebar 2: Study-Tracker Analytics & Activity Heatmap
+                Loader {
+                    id: analyticsColumnLoader
                     Layout.preferredWidth: 276
                     Layout.fillHeight: true
-                    visible: root.width >= 860
-                    radius: Appearance.rounding.small
-                    color: root.colAnalyticsColumnBg
-                    border.width: 0
-                    clip: true
-
-                    Flickable {
-                        id: srAnalyticsFlick
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        contentWidth: width
-                        contentHeight: srAnalyticsCol.implicitHeight
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        ColumnLayout {
-                            id: srAnalyticsCol
-                            width: srAnalyticsFlick.width
-                            height: Math.max(srAnalyticsFlick.height, srAnalyticsCol.implicitHeight)
-                            spacing: 8
-
-                            // Header Row: Analytics + Streak Badge
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                StyledText {
-                                    text: Translation.tr("Analytics")
-                                    font.pixelSize: Appearance.font.pixelSize.normal
-                                    font.weight: Font.Bold
-                                    color: root.colText
-                                }
-
-                                Item { Layout.fillWidth: true }
-
-                                Rectangle {
-                                    implicitWidth: srStreakBadgeRow.implicitWidth + 10
-                                    implicitHeight: 20
-                                    radius: 10
-                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.14)
-
-                                    RowLayout {
-                                        id: srStreakBadgeRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
-                                        MaterialSymbol {
-                                            text: "local_fire_department"
-                                            iconSize: 13
-                                            color: Appearance.colors.colPrimary
-                                        }
-                                        StyledText {
-                                            text: Translation.tr("%1d streak").arg(root.backend.analytics?.streakDays ?? 0)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            color: Appearance.colors.colPrimary
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 1. CONSISTENCY TRACKER CARD (Study-Tracker adaptation)
-                            Rectangle {
-                                id: srConsistencyCard
-                                objectName: "srConsistencyCard"
-                                Layout.fillWidth: true
-                                implicitHeight: srConsistencyCol.implicitHeight + 12
-                                radius: Appearance.rounding.small
-                                color: root.colAnalyticsCardBg
-                                border.width: 1
-                                border.color: root.colAnalyticsBorder
-
-                                ColumnLayout {
-                                    id: srConsistencyCol
-                                    anchors { fill: parent; margins: 6 }
-                                    spacing: 4
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        StyledText {
-                                            text: Translation.tr("CONSISTENCY")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 0.6
-                                            color: root.colSubtext
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
-                                        // Target badge
-                                        Rectangle {
-                                            implicitWidth: targetGoalRow.implicitWidth + 10
-                                            implicitHeight: 18
-                                            radius: 9
-                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.14)
-
-                                            RowLayout {
-                                                id: targetGoalRow
-                                                anchors.centerIn: parent
-                                                spacing: 3
-                                                StyledText {
-                                                    text: `🎯 ${root.backend.analytics?.consistency?.goalCards ?? 20}/d`
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: Font.Bold
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                            }
-                                        }
-
-                                        // Settings gear toggle
-                                        Rectangle {
-                                            width: 20
-                                            height: 20
-                                            radius: 10
-                                            color: root.consistencySettingsOpen
-                                                ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
-                                                : consistencyGearMouse.containsMouse ? root.colAnalyticsSubBoxBg : "transparent"
-
-                                            MaterialSymbol {
-                                                anchors.centerIn: parent
-                                                text: "settings"
-                                                iconSize: 13
-                                                color: root.consistencySettingsOpen ? Appearance.colors.colPrimary : root.colSubtext
-                                            }
-
-                                            MouseArea {
-                                                id: consistencyGearMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.consistencySettingsOpen = !root.consistencySettingsOpen
-                                            }
-                                        }
-                                    }
-
-                                    // Collapsible Inline Consistency Settings (Daily Goal + Weekends)
-                                    Rectangle {
-                                        visible: root.consistencySettingsOpen
-                                        Layout.fillWidth: true
-                                        implicitHeight: consistencyConfigCol.implicitHeight + 12
-                                        radius: 6
-                                        color: root.colAnalyticsSubBoxBg
-                                        border.width: 1
-                                        border.color: root.colAnalyticsBorder
-
-                                        ColumnLayout {
-                                            id: consistencyConfigCol
-                                            anchors { fill: parent; margins: 6 }
-                                            spacing: 5
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                StyledText {
-                                                    Layout.fillWidth: true
-                                                    text: Translation.tr("Daily Goal")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                                Rectangle {
-                                                    width: 20; height: 20; radius: 5
-                                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.14)
-                                                    StyledText { anchors.centerIn: parent; text: "-"; color: root.colText; font.weight: Font.Bold }
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: {
-                                                            const cur = root.backend.analytics?.consistency?.goalCards ?? 20
-                                                            Config.setNestedValue("dashboard.spacedRepetition.dailyGoalCards", Math.max(5, cur - 5))
-                                                        }
-                                                    }
-                                                }
-                                                StyledText {
-                                                    text: `${root.backend.analytics?.consistency?.goalCards ?? 20}`
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: Font.Bold
-                                                    color: root.colText
-                                                }
-                                                Rectangle {
-                                                    width: 20; height: 20; radius: 5
-                                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.14)
-                                                    StyledText { anchors.centerIn: parent; text: "+"; color: root.colText; font.weight: Font.Bold }
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: {
-                                                            const cur = root.backend.analytics?.consistency?.goalCards ?? 20
-                                                            Config.setNestedValue("dashboard.spacedRepetition.dailyGoalCards", Math.min(300, cur + 5))
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                StyledText {
-                                                    Layout.fillWidth: true
-                                                    text: Translation.tr("Weekends")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                                Rectangle {
-                                                    readonly property bool wkEnabled: root.backend.analytics?.consistency?.weekendsEnabled ?? true
-                                                    implicitWidth: wkText.implicitWidth + 12
-                                                    implicitHeight: 20
-                                                    radius: 10
-                                                    color: wkEnabled ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : root.colAnalyticsCardBg
-                                                    StyledText {
-                                                        id: wkText
-                                                        anchors.centerIn: parent
-                                                        text: parent.wkEnabled ? Translation.tr("Mon–Sun") : Translation.tr("Mon–Fri")
-                                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                                        font.weight: Font.DemiBold
-                                                        color: parent.wkEnabled ? Appearance.colors.colPrimary : root.colSubtext
-                                                    }
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: {
-                                                            const cur = root.backend.analytics?.consistency?.weekendsEnabled ?? true
-                                                            Config.setNestedValue("dashboard.spacedRepetition.weekendsEnabled", !cur)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // THIS WEEK Header
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        StyledText {
-                                            text: Translation.tr("THIS WEEK")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.DemiBold
-                                            color: root.colSubtext
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        StyledText {
-                                            text: `${root.backend.analytics?.consistency?.weeklyMet ?? 0} / ${root.backend.analytics?.consistency?.weeklyTarget ?? 7} Days ✓`
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            color: (root.backend.analytics?.consistency?.weeklyMet ?? 0) >= (root.backend.analytics?.consistency?.weeklyTarget ?? 7)
-                                                ? "#10b981" : Appearance.colors.colPrimary
-                                        }
-                                    }
-
-                                    // 7-Day Strip (Mon..Sun)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 3
-
-                                        Repeater {
-                                            model: root.backend.analytics?.consistency?.weeklyDays ?? []
-                                            delegate: ColumnLayout {
-                                                required property var modelData
-                                                required property int index
-                                                Layout.fillWidth: true
-                                                spacing: 2
-
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: (modelData.label ?? "").slice(0, 1)
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: modelData.isToday ? Font.Bold : Font.Medium
-                                                    color: modelData.isToday ? Appearance.colors.colPrimary : root.colSubtext
-                                                }
-
-                                                Rectangle {
-                                                    objectName: "srConsistencyDayCell-" + index
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: 19
-                                                    radius: 5
-                                                    color: modelData.met
-                                                        ? ColorUtils.mix(root.colAnalyticsSubBoxBg, "#10b981", 0.84)
-                                                        : modelData.active
-                                                            ? ColorUtils.mix(root.colAnalyticsSubBoxBg, Appearance.colors.colPrimary, 0.86)
-                                                            : root.colAnalyticsSubBoxBg
-                                                    border.width: modelData.isToday ? 1 : 0
-                                                    border.color: Appearance.colors.colPrimary
-
-                                                    StyledText {
-                                                        anchors.centerIn: parent
-                                                        text: modelData.met ? "✓"
-                                                            : modelData.active ? String(modelData.reviewed)
-                                                            : modelData.isRestDay ? "–" : ""
-                                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                                        font.weight: Font.Bold
-                                                        color: modelData.met ? "#10b981"
-                                                            : modelData.active ? Appearance.colors.colPrimary
-                                                            : root.colSubtext
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Footer: Goal Streak & 30d Hit Rate
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        StyledText {
-                                            text: Translation.tr("Goal Streak: %1d").arg(root.backend.analytics?.consistency?.goalStreak ?? 0)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        StyledText {
-                                            text: Translation.tr("30d Hit: %1%").arg(root.backend.analytics?.consistency?.hitRate30d ?? 0)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 2. ACTIVITY HEATMAP CARD (Study-Tracker adaptation)
-                            Rectangle {
-                                id: srHeatmapCard
-                                objectName: "srActivityHeatmapCard"
-                                Layout.fillWidth: true
-                                implicitHeight: srHeatmapCol.implicitHeight + 12
-                                radius: Appearance.rounding.small
-                                color: root.colAnalyticsCardBg
-                                border.width: 1
-                                border.color: root.colAnalyticsBorder
-
-                                ColumnLayout {
-                                    id: srHeatmapCol
-                                    anchors { fill: parent; margins: 6 }
-                                    spacing: 4
-
-                                    // Heatmap Header + Year Navigation
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        StyledText {
-                                            text: Translation.tr("ACTIVITY %1").arg(root.heatmapYear)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 0.6
-                                            color: root.colSubtext
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
-                                        // Prev Year
-                                        Rectangle {
-                                            width: 18; height: 18; radius: 4
-                                            color: prevYearMouse.containsMouse ? root.colAnalyticsSubBoxBg : "transparent"
-                                            StyledText { anchors.centerIn: parent; text: "‹"; color: root.colText; font.weight: Font.Bold }
-                                            MouseArea {
-                                                id: prevYearMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.heatmapYear -= 1
-                                            }
-                                        }
-
-                                        // Today / Current Year reset
-                                        Rectangle {
-                                            visible: root.heatmapYear !== (new Date()).getFullYear()
-                                            implicitWidth: todayYrTxt.implicitWidth + 8
-                                            implicitHeight: 18
-                                            radius: 4
-                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.16)
-                                            StyledText {
-                                                id: todayYrTxt
-                                                anchors.centerIn: parent
-                                                text: Translation.tr("Now")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: Appearance.colors.colPrimary
-                                            }
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: {
-                                                    srHeatmapFlick._userScrolledYear = false
-                                                    root.heatmapYear = (new Date()).getFullYear()
-                                                    Qt.callLater(() => srHeatmapFlick.scrollToFocusWeek(true))
-                                                }
-                                            }
-                                        }
-
-                                        // Next Year
-                                        Rectangle {
-                                            width: 18; height: 18; radius: 4
-                                            enabled: root.heatmapYear < (new Date()).getFullYear()
-                                            opacity: enabled ? 1.0 : 0.35
-                                            color: nextYearMouse.containsMouse && enabled ? root.colAnalyticsSubBoxBg : "transparent"
-                                            StyledText { anchors.centerIn: parent; text: "›"; color: root.colText; font.weight: Font.Bold }
-                                            MouseArea {
-                                                id: nextYearMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                                onClicked: if (parent.enabled) root.heatmapYear += 1
-                                            }
-                                        }
-                                    }
-
-                                    // Heatmap Grid (Day labels + Horizontally scrollable weeks)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        Column {
-                                            Layout.alignment: Qt.AlignTop
-                                            Layout.topMargin: 13
-                                            spacing: 2
-                                            Repeater {
-                                                model: ["M", "", "W", "", "F", "", "S"]
-                                                delegate: Item {
-                                                    required property string modelData
-                                                    width: 10
-                                                    height: 8
-                                                    StyledText {
-                                                        anchors.centerIn: parent
-                                                        text: modelData
-                                                        font.pixelSize: 7
-                                                        color: root.colSubtext
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 3
-
-                                            Flickable {
-                                                id: srHeatmapFlick
-                                                objectName: "srHeatmapFlickable"
-                                                Layout.fillWidth: true
-                                                implicitHeight: 82
-                                                contentWidth: Math.max(1, (root.currentHeatmapData?.weeks?.length ?? 0) * 10 + 10)
-                                                contentHeight: 82
-                                                clip: true
-                                                boundsBehavior: Flickable.StopAtBounds
-                                                property bool _userScrolledYear: false
-
-                                                Timer {
-                                                    id: srHeatmapScrollTimer
-                                                    interval: 0
-                                                    repeat: false
-                                                    property bool pendingForce: false
-                                                    onTriggered: {
-                                                        const force = pendingForce
-                                                        pendingForce = false
-                                                        srHeatmapFlick.scrollToFocusWeek(force)
-                                                    }
-                                                }
-
-                                                function scheduleScrollToFocusWeek(force = false): void {
-                                                    if (force)
-                                                        srHeatmapScrollTimer.pendingForce = true
-                                                    srHeatmapScrollTimer.restart()
-                                                }
-
-                                                function scrollToFocusWeek(force = false): void {
-                                                    if (!force && srHeatmapFlick._userScrolledYear)
-                                                        return
-                                                    if (srHeatmapFlick.width <= 0 || srHeatmapFlick.contentWidth <= srHeatmapFlick.width) {
-                                                        srHeatmapFlick.contentX = 0
-                                                        return
-                                                    }
-                                                    const weeks = root.currentHeatmapData?.weeks ?? []
-                                                    let focusWeek = -1
-                                                    for (let w = 0; w < weeks.length; w++) {
-                                                        const days = weeks[w]?.days ?? []
-                                                        for (let d = 0; d < days.length; d++) {
-                                                            if (days[d]?.isToday) {
-                                                                focusWeek = w
-                                                                break
-                                                            }
-                                                        }
-                                                        if (focusWeek >= 0)
-                                                            break
-                                                    }
-                                                    if (focusWeek < 0) {
-                                                        for (let w = weeks.length - 1; w >= 0; w--) {
-                                                            const days = weeks[w]?.days ?? []
-                                                            if (days.some(c => c?.inYear && (Number(c?.reviewed) || 0) > 0)) {
-                                                                focusWeek = w
-                                                                break
-                                                            }
-                                                        }
-                                                    }
-                                                    const maxX = Math.max(0, srHeatmapFlick.contentWidth - srHeatmapFlick.width)
-                                                    if (focusWeek >= 0) {
-                                                        const rightEdgePx = (focusWeek + 2) * 10
-                                                        srHeatmapFlick.contentX = Math.max(0, Math.min(maxX, rightEdgePx - srHeatmapFlick.width))
-                                                    } else {
-                                                        srHeatmapFlick.contentX = maxX
-                                                    }
-                                                }
-
-                                                function updateHoverAt(px: real, py: real): void {
-                                                    if (!srHeatmapHover.hovered || px < 0 || py < 13 || px > srHeatmapFlick.width) {
-                                                        if (root.hoveredHeatmapCell !== null)
-                                                            root.hoveredHeatmapCell = null
-                                                        return
-                                                    }
-                                                    const rx = px + srHeatmapFlick.contentX
-                                                    const weekIdx = Math.floor(rx / 10)
-                                                    const dayIdx = Math.floor((py - 13) / 10)
-                                                    const weeks = root.currentHeatmapData?.weeks ?? []
-                                                    if (weekIdx < 0 || weekIdx >= weeks.length || dayIdx < 0 || dayIdx >= 7 || (rx - weekIdx * 10) > 8.5) {
-                                                        if (root.hoveredHeatmapCell !== null)
-                                                            root.hoveredHeatmapCell = null
-                                                        return
-                                                    }
-                                                    const cell = weeks[weekIdx]?.days?.[dayIdx] ?? null
-                                                    const nextCell = (cell && cell.inYear) ? cell : null
-                                                    if (root.hoveredHeatmapCell?.dateStr !== nextCell?.dateStr
-                                                            || root.hoveredHeatmapCell?.reviewed !== nextCell?.reviewed) {
-                                                        root.hoveredHeatmapCell = nextCell
-                                                    }
-                                                }
-
-                                                onMovementStarted: srHeatmapFlick._userScrolledYear = true
-                                                onWidthChanged: srHeatmapFlick.scheduleScrollToFocusWeek(false)
-                                                onContentWidthChanged: srHeatmapFlick.scheduleScrollToFocusWeek(false)
-                                                onVisibleChanged: {
-                                                    if (visible)
-                                                        srHeatmapFlick.scheduleScrollToFocusWeek(false)
-                                                    else
-                                                        root.hoveredHeatmapCell = null
-                                                }
-                                                Component.onCompleted: srHeatmapFlick.scheduleScrollToFocusWeek(false)
-
-                                                Connections {
-                                                    target: root
-                                                    function onPresentationActiveChanged(): void {
-                                                        if (root.presentationActive)
-                                                            srHeatmapFlick.scheduleScrollToFocusWeek(false)
-                                                        else
-                                                            root.hoveredHeatmapCell = null
-                                                    }
-                                                    function onHeatmapYearChanged(): void {
-                                                        root.hoveredHeatmapCell = null
-                                                        srHeatmapFlick._userScrolledYear = false
-                                                        srHeatmapFlick.scheduleScrollToFocusWeek(true)
-                                                    }
-                                                    function onCurrentHeatmapDataChanged(): void {
-                                                        if (!srHeatmapHover.hovered)
-                                                            root.hoveredHeatmapCell = null
-                                                        else
-                                                            srHeatmapFlick.updateHoverAt(srHeatmapHover.point.position.x, srHeatmapHover.point.position.y)
-                                                        srHeatmapFlick.scheduleScrollToFocusWeek(false)
-                                                    }
-                                                }
-
-                                                HoverHandler {
-                                                    id: srHeatmapHover
-                                                    onPointChanged: srHeatmapFlick.updateHoverAt(point.position.x, point.position.y)
-                                                    onHoveredChanged: {
-                                                        if (!hovered)
-                                                            root.hoveredHeatmapCell = null
-                                                        else
-                                                            srHeatmapFlick.updateHoverAt(point.position.x, point.position.y)
-                                                    }
-                                                }
-
-                                                WheelHandler {
-                                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                                    onWheel: event => {
-                                                        const maxX = Math.max(0, srHeatmapFlick.contentWidth - srHeatmapFlick.width)
-                                                        if (maxX <= 0)
-                                                            return
-                                                        const rawDelta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
-                                                            ? event.angleDelta.x
-                                                            : event.angleDelta.y
-                                                        if (rawDelta === 0)
-                                                            return
-                                                        srHeatmapFlick._userScrolledYear = true
-                                                        srHeatmapFlick.contentX = Math.max(0, Math.min(maxX, srHeatmapFlick.contentX - (rawDelta / 120) * 40))
-                                                        if (srHeatmapHover.hovered)
-                                                            srHeatmapFlick.updateHoverAt(srHeatmapHover.point.position.x, srHeatmapHover.point.position.y)
-                                                        event.accepted = true
-                                                    }
-                                                }
-
-                                                Canvas {
-                                                    id: srHeatmapCanvas
-                                                    width: Math.max(1, (root.currentHeatmapData?.weeks?.length ?? 0) * 10 + 10)
-                                                    height: 82
-                                                    renderStrategy: Canvas.Cooperative
-
-                                                    readonly property var heatmapData: root.currentHeatmapData
-                                                    readonly property color todayBorderColor: Appearance.colors.colPrimary
-                                                    readonly property color labelColor: root.colSubtext
-                                                    readonly property color futureColor: root._heatFutureColor
-                                                    readonly property color emptyColor: root._heatEmptyColor
-                                                    readonly property color level1Color: root._heatLevel1Color
-                                                    readonly property color level2Color: root._heatLevel2Color
-                                                    readonly property color level3Color: root._heatLevel3Color
-                                                    readonly property color level4Color: root._heatLevel4Color
-
-                                                    readonly property bool paintReady: available && root._canvasesSettled && visible
-                                                    onPaintReadyChanged: if (paintReady) requestPaint()
-                                                    onHeatmapDataChanged: if (paintReady) requestPaint()
-                                                    onTodayBorderColorChanged: if (paintReady) requestPaint()
-                                                    onLabelColorChanged: if (paintReady) requestPaint()
-                                                    onFutureColorChanged: if (paintReady) requestPaint()
-                                                    onEmptyColorChanged: if (paintReady) requestPaint()
-                                                    onLevel1ColorChanged: if (paintReady) requestPaint()
-                                                    onLevel2ColorChanged: if (paintReady) requestPaint()
-                                                    onLevel3ColorChanged: if (paintReady) requestPaint()
-                                                    onLevel4ColorChanged: if (paintReady) requestPaint()
-
-                                                    onPaint: {
-                                                        const ctx = getContext("2d")
-                                                        ctx.clearRect(0, 0, width, height)
-                                                        const weeks = heatmapData?.weeks ?? []
-                                                        if (!weeks.length)
-                                                            return
-                                                        ctx.font = `7px ${Appearance.font.family.main}`
-                                                        ctx.textBaseline = "top"
-                                                        const buckets = new Map()
-                                                        let todayRect = null
-                                                        ctx.fillStyle = labelColor
-                                                        for (let w = 0; w < weeks.length; w++) {
-                                                            const wk = weeks[w]
-                                                            if (!wk) continue
-                                                            const x = w * 10
-                                                            const monthLabel = String(wk.monthLabel ?? "")
-                                                            if (monthLabel.length > 0)
-                                                                ctx.fillText(monthLabel, x, 0)
-                                                            const days = wk.days ?? []
-                                                            for (let d = 0; d < days.length; d++) {
-                                                                const cell = days[d]
-                                                                if (!cell || !cell.inYear)
-                                                                    continue
-                                                                const y = 13 + d * 10
-                                                                const cKey = root.heatmapCellColor(cell).toString()
-                                                                let arr = buckets.get(cKey)
-                                                                if (!arr) {
-                                                                    arr = []
-                                                                    buckets.set(cKey, arr)
-                                                                }
-                                                                arr.push(x, y)
-                                                                if (cell.isToday)
-                                                                    todayRect = [x + 0.5, y + 0.5]
-                                                            }
-                                                        }
-                                                        buckets.forEach((coords, colorStr) => {
-                                                            ctx.fillStyle = colorStr
-                                                            ctx.beginPath()
-                                                            for (let i = 0; i < coords.length; i += 2) {
-                                                                ctx.roundedRect(coords[i], coords[i + 1], 8, 8, 2, 2)
-                                                            }
-                                                            ctx.fill()
-                                                        })
-                                                        if (todayRect) {
-                                                            ctx.strokeStyle = todayBorderColor
-                                                            ctx.lineWidth = 1
-                                                            ctx.beginPath()
-                                                            ctx.roundedRect(todayRect[0], todayRect[1], 7, 7, 2, 2)
-                                                            ctx.stroke()
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            // Subtle horizontal scroll indicator + click-to-seek track
-                                            Rectangle {
-                                                visible: srHeatmapFlick.contentWidth > srHeatmapFlick.width + 4
-                                                Layout.fillWidth: true
-                                                implicitHeight: 3
-                                                radius: 1.5
-                                                color: root.colAnalyticsSubBoxBg
-
-                                                Rectangle {
-                                                    readonly property real viewRatio: Math.max(0.12, Math.min(1, srHeatmapFlick.width / Math.max(1, srHeatmapFlick.contentWidth)))
-                                                    readonly property real maxScroll: Math.max(1, srHeatmapFlick.contentWidth - srHeatmapFlick.width)
-                                                    readonly property real scrollFrac: Math.max(0, Math.min(1, srHeatmapFlick.contentX / maxScroll))
-                                                    width: Math.round(parent.width * viewRatio)
-                                                    height: parent.height
-                                                    radius: 1.5
-                                                    x: Math.round((parent.width - width) * scrollFrac)
-                                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.55)
-                                                }
-
-                                                MouseArea {
-                                                    anchors.fill: parent
-                                                    anchors.topMargin: -3
-                                                    anchors.bottomMargin: -3
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    function seekAt(mx: real): void {
-                                                        const maxScroll = Math.max(0, srHeatmapFlick.contentWidth - srHeatmapFlick.width)
-                                                        if (maxScroll <= 0 || width <= 0)
-                                                            return
-                                                        srHeatmapFlick._userScrolledYear = true
-                                                        const frac = Math.max(0, Math.min(1, mx / width))
-                                                        srHeatmapFlick.contentX = Math.round(frac * maxScroll)
-                                                    }
-                                                    onPressed: mouse => seekAt(mouse.x)
-                                                    onPositionChanged: mouse => {
-                                                        if (pressed)
-                                                            seekAt(mouse.x)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Heatmap Footer: Hover Readout & Less..More Legend
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            text: root.hoveredHeatmapCell
-                                                ? `${root.hoveredHeatmapCell.dateStr}: ${root.hoveredHeatmapCell.reviewed} cards`
-                                                : Translation.tr("%1 active days · %2 reviews")
-                                                    .arg(root.currentHeatmapData?.activeDays ?? 0)
-                                                    .arg(root.currentHeatmapData?.totalReviewedYear ?? 0)
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-
-                                        Row {
-                                            spacing: 2
-                                            Repeater {
-                                                model: [0, 1, 2, 3, 4]
-                                                delegate: Rectangle {
-                                                    required property int modelData
-                                                    objectName: "srHeatmapLegendCell-" + modelData
-                                                    width: 7
-                                                    height: 7
-                                                    radius: 1.5
-                                                    color: root.heatmapCellColor({ inYear: true, isFuture: false, level: modelData })
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 3. SCOPED ANALYTICS + DONUT & MEMORY QUALITY (Study-Tracker adaptation)
-                            Rectangle {
-                                id: srBreakdownCard
-                                objectName: "srAnalyticsBreakdownCard"
-                                Layout.fillWidth: true
-                                implicitHeight: srBreakdownCol.implicitHeight + 12
-                                radius: Appearance.rounding.small
-                                color: root.colAnalyticsCardBg
-                                border.width: 1
-                                border.color: root.colAnalyticsBorder
-
-                                ColumnLayout {
-                                    id: srBreakdownCol
-                                    anchors { fill: parent; margins: 7 }
-                                    spacing: 6
-
-                                    // Scope Filter Pill Bar (Today | Week | Month | Total)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 3
-
-                                        Repeater {
-                                            model: [
-                                                { id: "today", label: Translation.tr("Today") },
-                                                { id: "week", label: Translation.tr("Week") },
-                                                { id: "month", label: Translation.tr("Month") },
-                                                { id: "total", label: Translation.tr("Total") }
-                                            ]
-                                            delegate: Rectangle {
-                                                required property var modelData
-                                                readonly property bool isScopeActive: root.analyticsScope === modelData.id
-                                                Layout.fillWidth: true
-                                                implicitHeight: 21
-                                                radius: 6
-                                                color: isScopeActive
-                                                    ? Appearance.colors.colPrimary
-                                                    : scopeBtnMouse.containsMouse
-                                                        ? root.colBoxHover
-                                                        : root.colAnalyticsSubBoxBg
-
-                                                StyledText {
-                                                    anchors.centerIn: parent
-                                                    horizontalAlignment: Text.AlignHCenter
-                                                    verticalAlignment: Text.AlignVCenter
-                                                    text: modelData.label
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: isScopeActive ? Font.Bold : Font.Medium
-                                                    color: isScopeActive ? root.colActivePillInk : root.colSubtext
-                                                }
-
-                                                MouseArea {
-                                                    id: scopeBtnMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.analyticsScope = modelData.id
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Scoped KPI Mini Tiles (Reviews, New, Retention)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        Rectangle {
-                                            objectName: "srAnalyticsReviewsTile"
-                                            Layout.fillWidth: true
-                                            implicitHeight: 36
-                                            radius: 6
-                                            color: root.colAnalyticsSubBoxBg
-                                            ColumnLayout {
-                                                anchors.centerIn: parent
-                                                spacing: 0
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: String(root.activeScopeStats?.reviewed ?? 0)
-                                                    font.pixelSize: Appearance.font.pixelSize.small
-                                                    font.weight: Font.Bold
-                                                    color: root.colText
-                                                }
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: Translation.tr("Reviews")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            objectName: "srAnalyticsNewTile"
-                                            Layout.fillWidth: true
-                                            implicitHeight: 36
-                                            radius: 6
-                                            color: root.colAnalyticsSubBoxBg
-                                            ColumnLayout {
-                                                anchors.centerIn: parent
-                                                spacing: 0
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: String(root.activeScopeStats?.newStudied ?? 0)
-                                                    font.pixelSize: Appearance.font.pixelSize.small
-                                                    font.weight: Font.Bold
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: Translation.tr("New")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            objectName: "srAnalyticsRetentionTile"
-                                            Layout.fillWidth: true
-                                            implicitHeight: 36
-                                            radius: 6
-                                            color: root.colAnalyticsSubBoxBg
-                                            ColumnLayout {
-                                                anchors.centerIn: parent
-                                                spacing: 0
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: `${root.activeScopeStats?.retention ?? 100}%`
-                                                    font.pixelSize: Appearance.font.pixelSize.small
-                                                    font.weight: Font.Bold
-                                                    color: "#10b981"
-                                                }
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: Translation.tr("Retention")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Study-Tracker Donut Chart + Interactive CEFR Distribution Legend
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Item {
-                                            width: 78
-                                            height: 78
-
-                                            Canvas {
-                                                id: srDonutCanvas
-                                                anchors.fill: parent
-                                                property var cefrData: root.backend.analytics?.cefrCounts ?? ({})
-                                                property int totalCards: root.backend.analytics?.total ?? 0
-                                                property string hoveredLvl: root.hoveredCefrLevel
-                                                readonly property bool paintReady: available && root._canvasesSettled && visible
-                                                onPaintReadyChanged: if (paintReady) requestPaint()
-                                                onCefrDataChanged: if (paintReady) requestPaint()
-                                                onTotalCardsChanged: if (paintReady) requestPaint()
-                                                onHoveredLvlChanged: if (paintReady) requestPaint()
-
-                                                onPaint: {
-                                                    var ctx = getContext("2d")
-                                                    ctx.reset()
-                                                    var cx = width / 2
-                                                    var cy = height / 2
-                                                    var r = Math.min(width, height) / 2 - 6
-                                                    var levels = ["A1", "A2", "B1", "B2", "C1", "C2"]
-                                                    var sum = 0
-                                                    for (var i = 0; i < levels.length; i++) {
-                                                        sum += Number(cefrData[levels[i]] || 0)
-                                                    }
-                                                    if (sum <= 0) {
-                                                        ctx.beginPath()
-                                                        ctx.arc(cx, cy, r, 0, Math.PI * 2)
-                                                        ctx.lineWidth = 8
-                                                        ctx.strokeStyle = Qt.rgba(0.5, 0.5, 0.5, 0.2)
-                                                        ctx.stroke()
-                                                        return
-                                                    }
-                                                    var startAngle = -Math.PI / 2
-                                                    for (var j = 0; j < levels.length; j++) {
-                                                        var lv = levels[j]
-                                                        var cnt = Number(cefrData[lv] || 0)
-                                                        if (cnt <= 0) continue
-                                                        var slice = (cnt / sum) * Math.PI * 2
-                                                        var isHov = (hoveredLvl === lv)
-                                                        ctx.beginPath()
-                                                        ctx.arc(cx, cy, isHov ? r + 1.5 : r, startAngle, startAngle + slice)
-                                                        ctx.lineWidth = isHov ? 10 : 8
-                                                        ctx.strokeStyle = root.cefrColor(lv).toString()
-                                                        ctx.globalAlpha = (hoveredLvl !== "" && !isHov) ? 0.35 : 1.0
-                                                        ctx.stroke()
-                                                        startAngle += slice
-                                                    }
-                                                    ctx.globalAlpha = 1.0
-                                                }
-                                            }
-
-                                            ColumnLayout {
-                                                anchors.centerIn: parent
-                                                spacing: 0
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: root.hoveredCefrLevel !== ""
-                                                        ? String(root.backend.analytics?.cefrCounts?.[root.hoveredCefrLevel] ?? 0)
-                                                        : String(root.backend.analytics?.total ?? 0)
-                                                    font.pixelSize: Appearance.font.pixelSize.small
-                                                    font.weight: Font.Bold
-                                                    color: root.hoveredCefrLevel !== ""
-                                                        ? root.cefrColor(root.hoveredCefrLevel)
-                                                        : root.colText
-                                                }
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: root.hoveredCefrLevel !== "" ? root.hoveredCefrLevel : Translation.tr("cards")
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                }
-                                            }
-                                        }
-
-                                        // Compact 2-column CEFR Breakdown Legend
-                                        GridLayout {
-                                            Layout.fillWidth: true
-                                            columns: 2
-                                            rowSpacing: 2
-                                            columnSpacing: 6
-
-                                            Repeater {
-                                                model: ["A1", "A2", "B1", "B2", "C1", "C2"]
-                                                delegate: Rectangle {
-                                                    required property string modelData
-                                                    readonly property int cCount: root.backend.analytics?.cefrCounts?.[modelData] ?? 0
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: 18
-                                                    radius: 4
-                                                    color: root.hoveredCefrLevel === modelData
-                                                        ? Qt.alpha(root.cefrColor(modelData), 0.16)
-                                                        : "transparent"
-
-                                                    RowLayout {
-                                                        anchors { fill: parent; leftMargin: 4; rightMargin: 4 }
-                                                        spacing: 4
-                                                        Rectangle {
-                                                            width: 6; height: 6; radius: 3
-                                                            color: root.cefrColor(modelData)
-                                                        }
-                                                        StyledText {
-                                                            text: modelData
-                                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                                            font.weight: Font.Bold
-                                                            color: root.colText
-                                                        }
-                                                        Item { Layout.fillWidth: true }
-                                                        StyledText {
-                                                            text: String(cCount)
-                                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                                            color: root.colSubtext
-                                                        }
-                                                    }
-
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        hoverEnabled: true
-                                                        onEntered: root.hoveredCefrLevel = modelData
-                                                        onExited: if (root.hoveredCefrLevel === modelData) root.hoveredCefrLevel = ""
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Memory Depth / Session Quality Distribution Bar (Mature / Young / Learning)
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 3
-
-                                        StyledText {
-                                            text: Translation.tr("MEMORY MATURITY")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 0.6
-                                            color: root.colSubtext
-                                        }
-
-                                        Rectangle {
-                                            objectName: "srAnalyticsMaturityTrack"
-                                            Layout.fillWidth: true
-                                            height: 5
-                                            radius: 2.5
-                                            color: root.colAnalyticsSubBoxBg
-                                            clip: true
-
-                                            Row {
-                                                anchors.fill: parent
-                                                Rectangle {
-                                                    height: parent.height
-                                                    width: parent.width * ((root.backend.analytics?.maturityTiers?.mature?.pct ?? 0) / 100.0)
-                                                    color: "#10b981"
-                                                }
-                                                Rectangle {
-                                                    height: parent.height
-                                                    width: parent.width * ((root.backend.analytics?.maturityTiers?.young?.pct ?? 0) / 100.0)
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                                Rectangle {
-                                                    height: parent.height
-                                                    width: Math.max(0, parent.width
-                                                        - parent.width * ((root.backend.analytics?.maturityTiers?.mature?.pct ?? 0) / 100.0)
-                                                        - parent.width * ((root.backend.analytics?.maturityTiers?.young?.pct ?? 0) / 100.0))
-                                                    color: "#f59e0b"
-                                                }
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 4
-
-                                            StyledText {
-                                                text: Translation.tr("Mature %1%").arg(root.backend.analytics?.maturityTiers?.mature?.pct ?? 0)
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: "#10b981"
-                                            }
-                                            Item { Layout.fillWidth: true }
-                                            StyledText {
-                                                text: Translation.tr("Young %1%").arg(root.backend.analytics?.maturityTiers?.young?.pct ?? 0)
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: Appearance.colors.colPrimary
-                                            }
-                                            Item { Layout.fillWidth: true }
-                                            StyledText {
-                                                text: Translation.tr("New/Learn %1%").arg(root.backend.analytics?.maturityTiers?.learning?.pct ?? 0)
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: "#f59e0b"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 4. 7-DAY REVIEW FORECAST & EASE HEALTH CARD (fills exact remaining bottom space without scrolling)
-                            Rectangle {
-                                id: srForecastCard
-                                objectName: "srAnalyticsForecastCard"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumHeight: 62
-                                implicitHeight: srForecastCol.implicitHeight + 12
-                                radius: Appearance.rounding.small
-                                color: root.colAnalyticsCardBg
-                                border.width: 1
-                                border.color: root.colAnalyticsBorder
-
-                                ColumnLayout {
-                                    id: srForecastCol
-                                    anchors { fill: parent; margins: 6 }
-                                    spacing: 3
-
-                                    // Header Row: 7D FORECAST + 7d Load + Avg Ease Pill
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 4
-
-                                        StyledText {
-                                            text: Translation.tr("7D FORECAST")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 0.6
-                                            color: root.colSubtext
-                                        }
-
-                                        StyledText {
-                                            text: `· ${root.upcomingForecast7d.total7d ?? 0}`
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
-                                        Rectangle {
-                                            implicitWidth: easePillRow.implicitWidth + 8
-                                            implicitHeight: 16
-                                            radius: 8
-                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.14)
-
-                                            RowLayout {
-                                                id: easePillRow
-                                                anchors.centerIn: parent
-                                                spacing: 2
-                                                MaterialSymbol {
-                                                    text: "bolt"
-                                                    iconSize: 11
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                                StyledText {
-                                                    text: Translation.tr("Ease %1%").arg(root.backend.analytics?.averageEase ?? 250)
-                                                    font.pixelSize: 10
-                                                    font.weight: Font.Bold
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // 7-Day Vertical Bar Strip (Today + Next 6 Days)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        Layout.minimumHeight: 34
-                                        spacing: 4
-
-                                        Repeater {
-                                            model: root.upcomingForecast7d.days ?? []
-                                            delegate: ColumnLayout {
-                                                required property var modelData
-                                                required property int index
-                                                Layout.fillWidth: true
-                                                Layout.fillHeight: true
-                                                spacing: 1
-
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: String(modelData.count ?? 0)
-                                                    font.pixelSize: 9
-                                                    font.weight: modelData.count > 0 ? Font.Bold : Font.Normal
-                                                    color: modelData.isToday
-                                                        ? Appearance.colors.colPrimary
-                                                        : modelData.count > 0 ? root.colText : root.colSubtext
-                                                }
-
-                                                Rectangle {
-                                                    objectName: "srForecastBarTrack-" + index
-                                                    Layout.fillWidth: true
-                                                    Layout.fillHeight: true
-                                                    Layout.minimumHeight: 10
-                                                    radius: 3
-                                                    color: root.colAnalyticsSubBoxBg
-
-                                                    Rectangle {
-                                                        anchors.left: parent.left
-                                                        anchors.right: parent.right
-                                                        anchors.bottom: parent.bottom
-                                                        height: modelData.count > 0
-                                                            ? Math.max(4, Math.round((modelData.count / Math.max(1, root.upcomingForecast7d.maxCount)) * parent.height))
-                                                            : 2
-                                                        radius: 3
-                                                        color: modelData.isToday
-                                                            ? Appearance.colors.colPrimary
-                                                            : modelData.count > 0
-                                                                ? Qt.alpha(Appearance.colors.colPrimary, 0.62)
-                                                                : ColorUtils.mix(root.colAnalyticsSubBoxBg, Appearance.colors.colPrimary, 0.86)
-                                                    }
-                                                }
-
-                                                StyledText {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    text: modelData.label ?? ""
-                                                    font.pixelSize: 9
-                                                    font.weight: modelData.isToday ? Font.Bold : Font.Medium
-                                                    color: modelData.isToday ? Appearance.colors.colPrimary : root.colSubtext
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    active: root.subTab === "study" && root.width >= 860
+                    visible: active
+                    asynchronous: false
+                    function _syncSource(): void {
+                        if (active && status === Loader.Null)
+                            setSource(Qt.resolvedUrl("views/SrAnalyticsColumn.qml"), { hostRoot: root });
+                        else if (!active)
+                            source = "";
                     }
+                    onActiveChanged: _syncSource()
+                    Component.onCompleted: _syncSource()
                 }
             }
 
+            // =================================================================
+            // SUB-TAB 2: AUTO-SYNTAX & SMART COMPOSER
+            // =================================================================
             // =================================================================
             // SUB-TAB 2: AUTO-SYNTAX & SMART COMPOSER
             // =================================================================
@@ -5525,717 +3777,19 @@ Item {
                 anchors.fill: parent
                 active: root._captureLoaded
                 visible: root.subTab === "capture"
+                asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                function _ensureSource() {
+                    if (active && status === Loader.Null)
+                        setSource("views/SrCaptureView.qml", { hostRoot: root })
+                }
+                onActiveChanged: {
+                    if (active)
+                        _ensureSource()
+                    else
+                        source = ""
+                }
+                Component.onCompleted: _ensureSource()
                 onLoaded: root.syncComposerFieldsFromState()
-                sourceComponent: Component {
-                    RowLayout {
-                        spacing: 12
-
-                // Left Column: Structured Smart Vocabulary & Knowledge Composer
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 1
-                    radius: Appearance.rounding.small
-                    color: root.colSurface
-                    border.width: 0
-
-                    Flickable {
-                        id: composerScrollView
-                        objectName: "srComposerScrollView"
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        contentWidth: width
-                        contentHeight: composerContentCol.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        clip: true
-
-                        ColumnLayout {
-                            id: composerContentCol
-                            width: composerScrollView.width
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                StyledText {
-                                    text: Translation.tr("Smart Vocabulary & Concept Composer")
-                                    font.pixelSize: Appearance.font.pixelSize.normal
-                                    font.weight: Font.Bold
-                                    color: root.colText
-                                }
-
-                                Item { Layout.fillWidth: true }
-
-                                FilterChip {
-                                    objectName: "srLookupOnlineButton"
-                                    iconName: root.backend.lookupBusy ? "sync" : "travel_explore"
-                                    label: ""
-                                    activeChip: root.backend.lookupBusy
-                                    tooltipText: root.backend.lookupBusy
-                                        ? Translation.tr("Looking up IPA, CEFR, POS, Synonyms & Antonyms...")
-                                        : Translation.tr("Refresh online dictionary lookup (Cambridge / DWDS / Wiktionary)")
-                                    onClicked: {
-                                        if (root.composerFront.trim().length > 0) {
-                                            root.backend.lookupWordOnline(
-                                                root.composerFront.trim(),
-                                                root.composerLanguage || (root.backend.options?.defaultLanguage ?? "en")
-                                            )
-                                        }
-                                    }
-                                }
-
-                                FilterChip {
-                                    objectName: "srToggleComposerOverridesButton"
-                                    iconName: "tune"
-                                    label: ""
-                                    activeChip: root.composerShowManualOverrides
-                                    tooltipText: Translation.tr("Toggle manual overrides (Deck, IPA, POS, CEFR, Synonyms, Antonyms)")
-                                    onClicked: root.composerShowManualOverrides = !root.composerShowManualOverrides
-                                }
-                            }
-
-                            // Category & Language Selector Row
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Repeater {
-                                    model: [
-                                        { id: "vocabulary", label: Translation.tr("Vocabulary"), icon: "translate" },
-                                        { id: "knowledge", label: Translation.tr("Q&A"), icon: "quiz" },
-                                        { id: "cloze", label: Translation.tr("Cloze"), icon: "edit_note" }
-                                    ]
-                                    delegate: FilterChip {
-                                        required property var modelData
-                                        iconName: modelData.icon
-                                        label: modelData.label
-                                        activeChip: root.composerCategory === modelData.id
-                                        onClicked: root.composerCategory = modelData.id
-                                    }
-                                }
-
-                                Rectangle { width: 1; height: 18; color: root.colBorder }
-
-                                Repeater {
-                                    model: [
-                                        { id: "", label: Translation.tr("Auto"), tooltip: Translation.tr("Auto-detect English or German") },
-                                        { id: "en", label: "EN", tooltip: Translation.tr("English") },
-                                        { id: "de", label: "DE", tooltip: Translation.tr("German (Deutsch)") },
-                                        { id: "general", label: Translation.tr("Gen"), tooltip: Translation.tr("General Knowledge") }
-                                    ]
-                                    delegate: FilterChip {
-                                        required property var modelData
-                                        label: modelData.label
-                                        tooltipText: modelData.tooltip
-                                        activeChip: root.composerLanguage === modelData.id
-                                        onClicked: root.composerLanguage = modelData.id
-                                    }
-                                }
-                            }
-
-                            // Word / Term / Question
-                            StyledTextField {
-                                id: composerFrontField
-                                objectName: "srComposerFront"
-                                Layout.fillWidth: true
-                                Component.onCompleted: root.composerFrontField = composerFrontField
-                                placeholderText: root.composerCategory === "vocabulary"
-                                    ? Translation.tr("Headword (e.g. ubiquitous, die Sehenswürdigkeit, Nachhaltigkeit)...")
-                                    : Translation.tr("Question or Cloze Prompt (no :: or == markup needed)...")
-                                text: root.composerFront
-                                onTextEdited: root.composerFront = text
-                                onTextChanged: if (root.composerFront !== text) root.composerFront = text
-                                onAccepted: root.submitComposerCard()
-                            }
-
-                            // Auto-Detected Linguistic Strip (IPA, POS, CEFR, Article, Synonyms, Antonyms)
-                            Rectangle {
-                                Layout.fillWidth: true
-                                visible: root.composerCategory === "vocabulary" || root.composerFront.trim().length > 0
-                                implicitHeight: liveAnalysisCol.implicitHeight + 16
-                                radius: Appearance.rounding.small
-                                color: root.colSurfaceElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: liveAnalysisCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 6
-
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-
-                                        // Auto CEFR Badge
-                                        Rectangle {
-                                            implicitHeight: 24
-                                            implicitWidth: previewCefrText.implicitWidth + 14
-                                            radius: Appearance.rounding.full
-                                            color: Qt.alpha(root.cefrColor(root.draftPreview?.cefrLevel), 0.18)
-                                            StyledText {
-                                                id: previewCefrText
-                                                objectName: "srComposerAutoCefr"
-                                                anchors.centerIn: parent
-                                                text: root.composerFront.trim().length > 0
-                                                    ? ((root.draftPreview?.cefrLevel || "B1")
-                                                        + " · " + (root.draftPreview?.cefrSource || "Auto"))
-                                                    : Translation.tr("CEFR Auto (A1–C2)")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.Bold
-                                                color: root.cefrColor(root.draftPreview?.cefrLevel)
-                                            }
-                                        }
-
-                                        // Auto POS Pill
-                                        Rectangle {
-                                            implicitHeight: 24
-                                            implicitWidth: previewPosText.implicitWidth + 14
-                                            radius: Appearance.rounding.full
-                                            color: root.colAnalyticsSubBoxBg
-                                            StyledText {
-                                                id: previewPosText
-                                                anchors.centerIn: parent
-                                                text: (root.draftPreview?.pos ?? "").length > 0
-                                                    ? root.formatPosLabel(root.draftPreview.pos)
-                                                    : Translation.tr("POS: Auto")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.DemiBold
-                                                color: (root.draftPreview?.pos ?? "").length > 0 ? root.colText : root.colSubtext
-                                            }
-                                        }
-
-                                        // Auto IPA Pill
-                                        Rectangle {
-                                            implicitHeight: 24
-                                            implicitWidth: previewIpaText.implicitWidth + 14
-                                            radius: Appearance.rounding.full
-                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.12)
-                                            StyledText {
-                                                id: previewIpaText
-                                                anchors.centerIn: parent
-                                                text: (root.draftPreview?.phonetics ?? "").length > 0
-                                                    ? root.draftPreview.phonetics
-                                                    : (root.backend.lookupBusy ? Translation.tr("IPA: fetching...") : Translation.tr("IPA: Auto"))
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.Medium
-                                                color: Appearance.colors.colPrimary
-                                            }
-                                        }
-
-                                        // German Article Pill
-                                        Rectangle {
-                                            visible: Boolean(root.draftPreview?.gender)
-                                            implicitHeight: 24
-                                            implicitWidth: previewGenderText.implicitWidth + 14
-                                            radius: Appearance.rounding.full
-                                            color: Qt.alpha(root.genderColor(root.draftPreview?.gender), 0.16)
-                                            StyledText {
-                                                id: previewGenderText
-                                                anchors.centerIn: parent
-                                                text: (root.draftPreview?.gender ?? "")
-                                                    + (root.draftPreview?.plural ? " · Pl. " + root.draftPreview.plural : "")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.Bold
-                                                color: root.genderColor(root.draftPreview?.gender)
-                                            }
-                                        }
-
-                                        // Synonyms Pill
-                                        Rectangle {
-                                            visible: (root.draftPreview?.synonyms?.length ?? 0) > 0
-                                            implicitHeight: 24
-                                            implicitWidth: Math.min(260, previewSynText.implicitWidth + 14)
-                                            radius: Appearance.rounding.full
-                                            color: Qt.alpha("#10b981", 0.14)
-                                            StyledText {
-                                                id: previewSynText
-                                                anchors.centerIn: parent
-                                                width: Math.min(246, implicitWidth)
-                                                elide: Text.ElideRight
-                                                text: "≈ " + (root.draftPreview?.synonyms ?? []).slice(0, 4).join(", ")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: "#10b981"
-                                            }
-                                        }
-
-                                        // Antonyms Pill
-                                        Rectangle {
-                                            visible: (root.draftPreview?.antonyms?.length ?? 0) > 0
-                                            implicitHeight: 24
-                                            implicitWidth: Math.min(260, previewAntText.implicitWidth + 14)
-                                            radius: Appearance.rounding.full
-                                            color: Qt.alpha("#f59e0b", 0.14)
-                                            StyledText {
-                                                id: previewAntText
-                                                anchors.centerIn: parent
-                                                width: Math.min(246, implicitWidth)
-                                                elide: Text.ElideRight
-                                                text: "≠ " + (root.draftPreview?.antonyms ?? []).slice(0, 4).join(", ")
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: "#f59e0b"
-                                            }
-                                        }
-                                    }
-
-                                    // Auto-Detected Word Roots, Prefixes & Suffixes (Morphology Strip)
-                                    MorphologyStrip {
-                                        objectName: "srComposerMorphologyStrip"
-                                        morphText: root.composerFront.trim().length > 0
-                                            ? root.formatCardMorphology(root.draftPreview)
-                                            : ""
-                                    }
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        visible: Boolean(root.draftPreview?.clozeText)
-                                        elide: Text.ElideRight
-                                        text: Translation.tr("Auto Cloze: %1").arg(root.draftPreview?.clozeText ?? "")
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        font.italic: true
-                                        color: root.colSubtext
-                                    }
-                                }
-                            }
-
-                            // Meaning / Definition / Answer (auto-filled when available unless user edits)
-                            StyledTextField {
-                                id: composerBackField
-                                objectName: "srComposerBack"
-                                Layout.fillWidth: true
-                                Component.onCompleted: root.composerBackField = composerBackField
-                                placeholderText: Translation.tr("Meaning, translation, or concise answer (auto-suggested when recognized)...")
-                                text: root.composerBack
-                                onTextEdited: {
-                                    root.composerBackUserEdited = text.trim().length > 0
-                                    root.composerBack = text
-                                }
-                                onTextChanged: if (root.composerBack !== text) root.composerBack = text
-                                onAccepted: root.submitComposerCard()
-                            }
-
-                            // Example Sentence (auto-filled when available and auto-converted to Cloze)
-                            StyledTextField {
-                                id: composerExampleField
-                                objectName: "srComposerExample"
-                                Layout.fillWidth: true
-                                Component.onCompleted: root.composerExampleField = composerExampleField
-                                placeholderText: Translation.tr("Example sentence (auto-suggested & linked for Cloze mode)...")
-                                text: root.composerExample
-                                onTextEdited: {
-                                    root.composerExampleUserEdited = text.trim().length > 0
-                                    root.composerExample = text
-                                }
-                                onTextChanged: if (root.composerExample !== text) root.composerExample = text
-                                onAccepted: root.submitComposerCard()
-                            }
-
-                            // Collapsible Manual Overrides Drawer (hidden by default so raw inputs don't clutter)
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                visible: root.composerShowManualOverrides
-                                spacing: 8
-
-                                StyledText {
-                                    text: Translation.tr("Manual Overrides (optional — leave blank to use automatic detection)")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    color: root.colSubtext
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    StyledTextField {
-                                        id: composerDeckField
-                                        Layout.fillWidth: true
-                                        Component.onCompleted: root.composerDeckField = composerDeckField
-                                        placeholderText: Translation.tr("Deck name (Default)")
-                                        text: root.composerDeck
-                                        onTextEdited: root.composerDeck = text
-                                        onTextChanged: if (root.composerDeck !== text) root.composerDeck = text
-                                    }
-                                    StyledTextField {
-                                        id: composerPhoneticsField
-                                        Layout.fillWidth: true
-                                        Component.onCompleted: root.composerPhoneticsField = composerPhoneticsField
-                                        placeholderText: Translation.tr("IPA override (/.../)")
-                                        text: root.composerPhonetics
-                                        onTextEdited: root.composerPhonetics = text
-                                        onTextChanged: if (root.composerPhonetics !== text) root.composerPhonetics = text
-                                    }
-                                    StyledTextField {
-                                        id: composerPosField
-                                        Layout.preferredWidth: 110
-                                        Component.onCompleted: root.composerPosField = composerPosField
-                                        placeholderText: Translation.tr("Part of Speech")
-                                        text: root.composerPos
-                                        onTextEdited: root.composerPos = text
-                                        onTextChanged: if (root.composerPos !== text) root.composerPos = text
-                                    }
-                                    StyledTextField {
-                                        id: composerCefrField
-                                        Layout.preferredWidth: 90
-                                        Component.onCompleted: root.composerCefrField = composerCefrField
-                                        placeholderText: Translation.tr("CEFR (A1-C2)")
-                                        text: root.composerCefrOverride
-                                        onTextEdited: root.composerCefrOverride = text
-                                        onTextChanged: if (root.composerCefrOverride !== text) root.composerCefrOverride = text
-                                    }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    StyledTextField {
-                                        id: composerSynonymsField
-                                        Layout.fillWidth: true
-                                        Component.onCompleted: root.composerSynonymsField = composerSynonymsField
-                                        placeholderText: Translation.tr("Synonyms override (comma-separated)")
-                                        text: root.composerSynonyms
-                                        onTextEdited: root.composerSynonyms = text
-                                        onTextChanged: if (root.composerSynonyms !== text) root.composerSynonyms = text
-                                    }
-
-                                    StyledTextField {
-                                        id: composerAntonymsField
-                                        Layout.fillWidth: true
-                                        Component.onCompleted: root.composerAntonymsField = composerAntonymsField
-                                        placeholderText: Translation.tr("Antonyms override (comma-separated)")
-                                        text: root.composerAntonyms
-                                        onTextEdited: root.composerAntonyms = text
-                                        onTextChanged: if (root.composerAntonyms !== text) root.composerAntonyms = text
-                                    }
-                                }
-                            }
-
-                            // Action Footer
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: Translation.tr("Deck: %1 · IPA, POS, CEFR, Roots & Synonyms populate automatically")
-                                        .arg(root.composerDeck.trim() || "Default")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    color: root.colSubtext
-                                }
-
-                                RippleButton {
-                                    objectName: "srSaveCardButton"
-                                    implicitWidth: Math.max(136, saveCardRow.implicitWidth + 28)
-                                    implicitHeight: 36
-                                    buttonRadius: Appearance.rounding.full
-                                    colBackground: Appearance.colors.colPrimary
-                                    colBackgroundHover: Qt.lighter(Appearance.colors.colPrimary, 1.1)
-                                    onClicked: root.submitComposerCard()
-                                    contentItem: Item {
-                                        Row {
-                                            id: saveCardRow
-                                            anchors.centerIn: parent
-                                            spacing: 6
-                                            MaterialSymbol {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: "add_task"
-                                                iconSize: 18
-                                                color: root.colActivePillInk
-                                            }
-                                            StyledText {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                horizontalAlignment: Text.AlignHCenter
-                                                text: Translation.tr("Add Card")
-                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                font.weight: Font.Bold
-                                                color: root.colActivePillInk
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Right Column: Zero-Markup Bulk Auto-Syntax & Nexus SR Importer
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 1
-                    radius: Appearance.rounding.small
-                    color: root.colSurface
-                    border.width: 0
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            StyledText {
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                text: Translation.tr("Bulk Auto-Syntax & Nexus SR Importer")
-                                font.pixelSize: Appearance.font.pixelSize.normal
-                                font.weight: Font.Bold
-                                color: root.colText
-                            }
-                            FilterChip {
-                                objectName: "srLoadSampleBatchButton"
-                                iconName: "playlist_add"
-                                label: Translation.tr("Sample Batch")
-                                tooltipText: Translation.tr("Load sample English & German vocabulary batch")
-                                onClicked: {
-                                    root.bulkShowSyntaxGuide = false
-                                    root.loadSampleBatch()
-                                }
-                            }
-                            FilterChip {
-                                objectName: "srBulkSyntaxGuideButton"
-                                iconName: "help_outline"
-                                label: Translation.tr("Guide")
-                                tooltipText: Translation.tr("View supported auto-syntax & Nexus SR formats (Esc to close)")
-                                activeChip: root.bulkShowSyntaxGuide
-                                onClicked: {
-                                    root.bulkShowSyntaxGuide = !root.bulkShowSyntaxGuide
-                                    if (root.bulkShowSyntaxGuide)
-                                        root.forceActiveFocus()
-                                }
-                            }
-                        }
-
-                        // Syntax Guide Overlay Card (replaces editor & preview when toggled; Esc closes)
-                        Rectangle {
-                            objectName: "srBulkSyntaxGuidePanel"
-                            visible: root.bulkShowSyntaxGuide
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            radius: Appearance.rounding.small
-                            color: root.colSurfaceElevated
-                            border.width: 1
-                            border.color: Qt.alpha(Appearance.colors.colPrimary, 0.25)
-
-                            ScrollView {
-                                anchors.fill: parent
-                                anchors.margins: 14
-                                clip: true
-
-                                ColumnLayout {
-                                    width: parent.width
-                                    spacing: 10
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        MaterialSymbol {
-                                            text: "menu_book"
-                                            iconSize: 18
-                                            color: Appearance.colors.colPrimary
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            text: Translation.tr("Auto-Syntax & Nexus SR Guide")
-                                            font.pixelSize: Appearance.font.pixelSize.normal
-                                            font.weight: Font.Bold
-                                            color: root.colText
-                                        }
-                                        StyledText {
-                                            text: Translation.tr("Press Esc to close")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            color: root.colSubtext
-                                        }
-                                    }
-
-                                    Repeater {
-                                        model: [
-                                            {
-                                                title: Translation.tr("• 1. Natural One-Line Vocabulary (No Markup Required)"),
-                                                code: "word - meaning // example sentence",
-                                                desc: Translation.tr("Automatically assigns IPA, POS, CEFR (A1–C2), word roots/affixes, synonyms, antonyms, and contextual cloze.")
-                                            },
-                                            {
-                                                title: Translation.tr("• 2. German Nouns & Separable Verbs"),
-                                                code: "der Zeitraum (-e) - period of time // Über einen längeren Zeitraum.",
-                                                desc: Translation.tr("Extracts article (der/die/das), plural form, and splits separable verbs in cloze sentences automatically.")
-                                            },
-                                            {
-                                                title: Translation.tr("• 3. Nexus Multi-Line & Unit Flashcards"),
-                                                code: "Sentence with **____** (Verb — short hint).\n?\n**headword** (C1) (/IPA/)\n* **Nghĩa:** detailed meaning\n* **Collocations:**\n* phrase - meaning",
-                                                desc: Translation.tr("Imports vocabulary blocks, collocations, and <!--SR:!YYYY-MM-DD,interval,ease--> schedules while skipping exercises.")
-                                            },
-                                            {
-                                                title: Translation.tr("• 4. Inline Q&A & Custom Cloze Highlights"),
-                                                code: "Question :: Answer   |   Term ::: Bidirectional   |   Sentence with ==cloze==",
-                                                desc: Translation.tr("Supports single-sided (::), bidirectional (:::), multi-line (? / ??), ==highlight==, and {{c1::answer::hint}}.")
-                                            }
-                                        ]
-                                        delegate: ColumnLayout {
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            spacing: 3
-
-                                            StyledText {
-                                                Layout.fillWidth: true
-                                                wrapMode: Text.WordWrap
-                                                text: modelData.title
-                                                font.pixelSize: Appearance.font.pixelSize.normal
-                                                font.weight: Font.Bold
-                                                color: root.colText
-                                            }
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                implicitHeight: guideCodeText.implicitHeight + 10
-                                                radius: 6
-                                                color: root.colAnalyticsSubBoxBg
-                                                StyledText {
-                                                    id: guideCodeText
-                                                    anchors.fill: parent
-                                                    anchors.margins: 5
-                                                    wrapMode: Text.WordWrap
-                                                    text: modelData.code
-                                                    font.pixelSize: Appearance.font.pixelSize.normal
-                                                    font.weight: Font.Medium
-                                                    color: Appearance.colors.colPrimary
-                                                }
-                                            }
-                                            StyledText {
-                                                Layout.fillWidth: true
-                                                wrapMode: Text.WordWrap
-                                                text: modelData.desc
-                                                font.pixelSize: Appearance.font.pixelSize.small
-                                                color: root.colSubtext
-                                            }
-                                        }
-                                    }
-
-                                    StyledText {
-                                        objectName: "srBulkSyntaxGuideFooterHint"
-                                        Layout.fillWidth: true
-                                        text: Translation.tr("Press Esc or click Guide again to return to the editor.")
-                                        font.pixelSize: Appearance.font.pixelSize.small
-                                        color: root.colSubtext
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            visible: !root.bulkShowSyntaxGuide
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 145
-                            radius: Appearance.rounding.small
-                            color: root.colSurfaceElevated
-                            border.width: bulkInputArea.activeFocus ? 1.5 : 0
-                            border.color: bulkInputArea.activeFocus ? Appearance.colors.colPrimary : "transparent"
-
-                            ScrollView {
-                                anchors.fill: parent
-                                anchors.margins: 6
-                                TextArea {
-                                    id: bulkInputArea
-                                    objectName: "srBulkInputArea"
-                                    Component.onCompleted: root.bulkInputArea = bulkInputArea
-                                    text: root.bulkInputText
-                                    onTextChanged: if (root.bulkInputText !== text) root.bulkInputText = text
-                                    placeholderText: "resilient - able to recover quickly // Children are often remarkably resilient.\ndie Erkenntnis - insight, realization // Eine wichtige wissenschaftliche Erkenntnis."
-                                    wrapMode: TextEdit.Wrap
-                                    selectByMouse: true
-                                    cursorVisible: activeFocus
-                                    color: root.colText
-                                    placeholderTextColor: root.colSubtext
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    background: null
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            visible: !root.bulkShowSyntaxGuide
-                            Layout.fillWidth: true
-                            StyledText {
-                                text: Translation.tr("Live Parsed Preview (%1 cards)").arg(root.bulkPreviewCards.length)
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                font.weight: Font.DemiBold
-                                color: root.colSubtext
-                            }
-                            Item { Layout.fillWidth: true }
-                            FilterChip {
-                                objectName: "srBulkImportButton"
-                                enabled: root.bulkPreviewCards.length > 0
-                                iconName: "download_done"
-                                label: Translation.tr("Import (%1)").arg(root.bulkPreviewCards.length)
-                                activeChip: root.bulkPreviewCards.length > 0
-                                onClicked: root.submitBulkImport()
-                            }
-                        }
-
-                        ListView {
-                            visible: !root.bulkShowSyntaxGuide
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            spacing: 6
-                            model: root.bulkPreviewCards
-                            delegate: Rectangle {
-                                required property var modelData
-                                width: ListView.view.width
-                                implicitHeight: previewItemCol.implicitHeight + 12
-                                radius: Appearance.rounding.small
-                                color: root.colSurfaceElevated
-                                border.width: 0
-
-                                ColumnLayout {
-                                    id: previewItemCol
-                                    anchors.fill: parent
-                                    anchors.margins: 6
-                                    spacing: 2
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        Rectangle {
-                                            width: 26
-                                            height: 18
-                                            radius: 4
-                                            color: Qt.alpha(root.cefrColor(modelData.cefrLevel), 0.18)
-                                            StyledText {
-                                                anchors.centerIn: parent
-                                                text: modelData.cefrLevel || "B1"
-                                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                                font.weight: Font.Bold
-                                                color: root.cefrColor(modelData.cefrLevel)
-                                            }
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            text: (modelData.front ?? "") + " → " + (modelData.back ?? "")
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                        }
-                                    }
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        visible: Boolean(modelData.clozeText)
-                                        elide: Text.ElideRight
-                                        text: modelData.clozeText ?? ""
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        font.italic: true
-                                        color: root.colSubtext
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-                }
             }
 
             // =================================================================
@@ -6246,282 +3800,18 @@ Item {
                 anchors.fill: parent
                 active: root._libraryLoaded
                 visible: root.subTab === "library"
-                sourceComponent: Component {
-                    Rectangle {
-                        radius: Appearance.rounding.small
-                        color: root.colSurface
-                        border.width: 0
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                StyledTextField {
-                                    id: librarySearchField
-                                    objectName: "srLibrarySearch"
-                                    Layout.fillWidth: true
-                                    Component.onCompleted: root.librarySearchField = librarySearchField
-                            placeholderText: Translation.tr("Search vocabulary, meanings, examples, roots, or CEFR level...")
-                            text: root.librarySearch
-                            onTextEdited: root.librarySearch = text
-                            onTextChanged: if (root.librarySearch !== text) root.librarySearch = text
-                        }
-
-                        FilterChip {
-                            iconName: "warning"
-                            label: String(root.backend.analytics?.leechCount ?? 0)
-                            tooltipText: Translation.tr("Filter leeches only (%1)").arg(root.backend.analytics?.leechCount ?? 0)
-                            activeChip: root.libraryLeechesOnly
-                            badgeColor: "#ef4444"
-                            onClicked: root.libraryLeechesOnly = !root.libraryLeechesOnly
-                        }
-
-                        StyledText {
-                            text: Translation.tr("%1 cards").arg(root.filteredLibraryCards.length)
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: root.colSubtext
-                        }
-                    }
-
-                    ListView {
-                        id: libraryListView
-                        objectName: "srLibraryListView"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        spacing: 6
-                        model: root.filteredLibraryCards
-                        delegate: Rectangle {
-                            id: libCardDelegate
-                            objectName: "srLibraryCardDelegate"
-                            required property var modelData
-                            property bool forceHoverDetail: false
-                            readonly property bool detailsVisible: libCardHover.hovered || libCardDelegate.forceHoverDetail
-                            width: ListView.view.width
-                            implicitHeight: libCardCol.implicitHeight + 16
-                            radius: Appearance.rounding.small
-                            color: libCardDelegate.detailsVisible
-                                ? Qt.alpha(Appearance.colors.colPrimary, 0.08)
-                                : root.colSurfaceElevated
-                            border.width: libCardDelegate.detailsVisible ? 1 : 0
-                            border.color: libCardDelegate.detailsVisible
-                                ? Qt.alpha(Appearance.colors.colPrimary, 0.30)
-                                : "transparent"
-
-                            HoverHandler {
-                                id: libCardHover
-                            }
-
-                            ColumnLayout {
-                                id: libCardCol
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 6
-
-                                // Default 1-Line Main Summary (always visible)
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    // CEFR Badge
-                                    Rectangle {
-                                        implicitWidth: 34
-                                        implicitHeight: 24
-                                        radius: 6
-                                        color: Qt.alpha(root.cefrColor(modelData.cefrLevel), 0.18)
-                                        StyledText {
-                                            anchors.centerIn: parent
-                                            text: modelData.cefrLevel || "—"
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: Font.Bold
-                                            color: root.cefrColor(modelData.cefrLevel)
-                                        }
-                                    }
-
-                                    StyledText {
-                                        text: modelData.front ?? ""
-                                        font.pixelSize: Appearance.font.pixelSize.normal
-                                        font.weight: Font.Bold
-                                        color: root.colText
-                                    }
-
-                                    StyledText {
-                                        visible: Boolean(modelData.phonetics)
-                                        text: modelData.phonetics ?? ""
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        color: Appearance.colors.colPrimary
-                                    }
-
-                                    StyledText {
-                                        visible: Boolean(modelData.pos)
-                                        text: "(" + root.formatPosLabel(modelData.pos) + ")"
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        color: root.colSubtext
-                                    }
-
-                                    StyledText {
-                                        objectName: "srLibraryCardSummaryDefEn"
-                                        Layout.fillWidth: true
-                                        elide: libCardDelegate.detailsVisible ? Text.ElideNone : Text.ElideRight
-                                        wrapMode: libCardDelegate.detailsVisible ? Text.WordWrap : Text.NoWrap
-                                        text: "— " + (modelData.definitionEn || modelData.back || "")
-                                        font.pixelSize: Appearance.font.pixelSize.small
-                                        color: root.colText
-                                    }
-
-                                    Rectangle {
-                                        visible: Boolean(modelData.deck)
-                                        implicitHeight: 20
-                                        implicitWidth: deckTagText.implicitWidth + 12
-                                        radius: Appearance.rounding.full
-                                        color: root.colAnalyticsSubBoxBg
-                                        StyledText {
-                                            id: deckTagText
-                                            anchors.centerIn: parent
-                                            text: modelData.deck ?? ""
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-                                    }
-
-                                    FilterChip {
-                                        visible: modelData.category === "vocabulary"
-                                        iconName: "travel_explore"
-                                        label: ""
-                                        tooltipText: Translation.tr("Refresh IPA, CEFR, Roots, Synonyms & Antonyms online")
-                                        onClicked: root.backend.enrichCardOnline(modelData.id)
-                                    }
-
-                                    FilterChip {
-                                        iconName: "restart_alt"
-                                        label: ""
-                                        tooltipText: Translation.tr("Reset review schedule")
-                                        onClicked: root.backend.resetCardProgress(modelData.id)
-                                    }
-
-                                    FilterChip {
-                                        iconName: "delete_outline"
-                                        label: ""
-                                        tooltipText: Translation.tr("Delete card")
-                                        badgeColor: "#ef4444"
-                                        onClicked: root.backend.deleteCard(modelData.id)
-                                    }
-                                }
-
-                                // Full Details Section (revealed on Hover)
-                                ColumnLayout {
-                                    objectName: "srLibraryCardHoverDetails"
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 42
-                                    visible: libCardDelegate.detailsVisible
-                                    spacing: 6
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        height: 1
-                                        color: root.colBorder
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        visible: Boolean(modelData.meaningVi)
-                                        spacing: 10
-                                        DetailTag {
-                                            Layout.alignment: Qt.AlignTop
-                                            Layout.topMargin: 1
-                                            label: "VI"
-                                        }
-                                        StyledText {
-                                            objectName: "srLibraryCardMeaningVi"
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            font.weight: Font.Normal
-                                            color: Qt.alpha(root.colText, 0.88)
-                                            text: modelData.meaningVi ?? ""
-                                        }
-                                    }
-
-                                    MorphologyStrip {
-                                        morphText: root.formatCardMorphology(modelData)
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        visible: Boolean(modelData.example)
-                                        spacing: 10
-                                        DetailTag {
-                                            Layout.alignment: Qt.AlignTop
-                                            Layout.topMargin: 1
-                                            label: "EX"
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            font.weight: Font.Normal
-                                            color: root.colSubtext
-                                            text: modelData.example ?? ""
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        visible: (modelData.collocations?.length ?? 0) > 0
-                                        spacing: 10
-                                        DetailTag {
-                                            Layout.alignment: Qt.AlignTop
-                                            Layout.topMargin: 1
-                                            label: "USE"
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            font.weight: Font.Normal
-                                            color: root.colSubtext
-                                            text: (modelData.collocations ?? []).join("   ·   ")
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        visible: (modelData.synonyms?.length ?? 0) > 0
-                                            || (modelData.antonyms?.length ?? 0) > 0
-                                        spacing: 10
-                                        DetailTag {
-                                            Layout.alignment: Qt.AlignTop
-                                            Layout.topMargin: 1
-                                            label: "SYN"
-                                        }
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            font.weight: Font.Normal
-                                            color: root.colSubtext
-                                            text: {
-                                                const parts = [];
-                                                const syns = modelData.synonyms ?? [];
-                                                const ants = modelData.antonyms ?? [];
-                                                if (syns.length > 0) parts.push("≈ " + syns.join(", "));
-                                                if (ants.length > 0) parts.push("≠ " + ants.join(", "));
-                                                return parts.join("   ·   ");
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
+                function _ensureSource() {
+                    if (active && status === Loader.Null)
+                        setSource("views/SrLibraryView.qml", { hostRoot: root })
                 }
-            }
+                onActiveChanged: {
+                    if (active)
+                        _ensureSource()
+                    else
+                        source = ""
                 }
+                Component.onCompleted: _ensureSource()
             }
         }
     }

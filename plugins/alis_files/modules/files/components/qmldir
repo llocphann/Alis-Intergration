@@ -1,0 +1,13 @@
+AlisFilesHeadToolButton 1.0 AlisFilesHeadToolButton.qml
+AlisFilesFileArt 1.0 AlisFilesFileArt.qml
+AlisFilesInspectorPane 1.0 AlisFilesInspectorPane.qml
+AlisFilesContextMenus 1.0 AlisFilesContextMenus.qml
+AlisFilesPromptModal 1.0 AlisFilesPromptModal.qml
+AlisFilesQuickLook 1.0 AlisFilesQuickLook.qml
+AlisFilesConflictModal 1.0 AlisFilesConflictModal.qml
+AlisFilesCommandPalette 1.0 AlisFilesCommandPalette.qml
+AlisFilesBulkRenameModal 1.0 AlisFilesBulkRenameModal.qml
+AlisFilesDiskUsageModal 1.0 AlisFilesDiskUsageModal.qml
+AlisFilesDuplicateFinderModal 1.0 AlisFilesDuplicateFinderModal.qml
+AlisFilesOcrModal 1.0 AlisFilesOcrModal.qml
+AlisFilesOpenWithModal 1.0 AlisFilesOpenWithModal.qml

@@ -3,21 +3,23 @@ POLKIT_ACTIONS_DIR ?= /usr/share/polkit-1/actions
 ALIS_SYSTEM_SHAREDIR ?= /usr/share/alis
 TLP_CONFDIR ?= /etc/tlp.d
 
-.PHONY: test test-fast build-nexus build-files install-files build-local-music install-local-music install uninstall install-helpers install-helpers-tlp install-helpers-thinkfan release-assets
+.PHONY: test test-fast test-rust build-nexus build-files install-files build-local-music install-local-music install install-all uninstall install-helpers install-helpers-tlp install-helpers-thinkfan release-assets
+CARGO_CACHE_TARGET ?= $${XDG_CACHE_HOME:-$$HOME/.cache}/alis/cargo-target
+
 build-nexus:
-	@CARGO_TARGET_DIR=/tmp/alis-nexus-target cargo build --manifest-path native/Cargo.toml --release --offline --locked
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo build --manifest-path native/Cargo.toml --release --offline --locked
 	@mkdir -p plugins/nexus/assets/bin
-	@cp /tmp/alis-nexus-target/release/alis-nexus plugins/nexus/assets/bin/alis-nexus
+	@cp "$(CARGO_CACHE_TARGET)/release/alis-nexus" plugins/nexus/assets/bin/alis-nexus
 	@chmod 0755 plugins/nexus/assets/bin/alis-nexus
 
 build-files:
-	@CARGO_TARGET_DIR=/tmp/alis-files-target cargo build --manifest-path plugins/alis_files/native/Cargo.toml --release
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo build --manifest-path plugins/alis_files/native/Cargo.toml --release --locked
 
 install-files:
 	@python3 plugins/alis_files/scripts/install_alis_files.py
 
 build-local-music:
-	@CARGO_TARGET_DIR=/tmp/alis-local-music-target cargo build --manifest-path plugins/local_music/native/Cargo.toml --release --locked -p alis-mpdd
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo build --manifest-path plugins/local_music/native/Cargo.toml --release --locked -p alis-mpdd
 
 install-local-music:
 	@python3 plugins/local_music/scripts/install_local_music.py --install
@@ -26,10 +28,18 @@ test:
 	@python3 scripts/run-tests.py
 
 test-fast:
-	@python3 scripts/run-tests.py --fast
+	@python3 scripts/run-tests.py --fast --jobs 4
+
+test-rust:
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo test --manifest-path native/alis-nexus/Cargo.toml --locked
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo test --manifest-path plugins/local_music/native/alis-mpdd/Cargo.toml --locked
+	@CARGO_TARGET_DIR="$(CARGO_CACHE_TARGET)" cargo test --manifest-path plugins/alis_files/native/Cargo.toml --locked
 
 install:
 	@python3 scripts/install.py install
+
+install-all:
+	@python3 scripts/install.py install-all
 
 uninstall:
 	@python3 scripts/install.py uninstall

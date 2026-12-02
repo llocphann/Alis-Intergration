@@ -36,6 +36,7 @@ pub enum KeyCommand {
     Copy,
     Cut,
     Paste,
+    PasteAsFile,
     Undo,
     Redo,
     Trash,
@@ -120,7 +121,9 @@ impl VimKeyState {
         if ctrl && !alt {
             self.pending_chord.set(None);
             match key {
-                gdk::Key::k | gdk::Key::K => return Some(KeyCommand::OpenCommandPalette),
+                gdk::Key::k | gdk::Key::K | gdk::Key::p | gdk::Key::P => {
+                    return Some(KeyCommand::OpenCommandPalette);
+                }
                 gdk::Key::l | gdk::Key::L => return Some(KeyCommand::FocusPathBar),
                 gdk::Key::f | gdk::Key::F => return Some(KeyCommand::FocusFilter),
                 gdk::Key::t | gdk::Key::T => return Some(KeyCommand::NewTab),
@@ -138,6 +141,7 @@ impl VimKeyState {
                 match key {
                     gdk::Key::c | gdk::Key::C => return Some(KeyCommand::Copy),
                     gdk::Key::x | gdk::Key::X => return Some(KeyCommand::Cut),
+                    gdk::Key::v | gdk::Key::V if shift => return Some(KeyCommand::PasteAsFile),
                     gdk::Key::v | gdk::Key::V => return Some(KeyCommand::Paste),
                     gdk::Key::z if !shift => return Some(KeyCommand::Undo),
                     gdk::Key::Z | gdk::Key::y | gdk::Key::Y => return Some(KeyCommand::Redo),

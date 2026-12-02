@@ -43,10 +43,11 @@ Track strength workouts and body metrics in clean borderless Dashboard cards syn
 
 ## Installation
 
-Install all plugins into your user data directory from a clean git checkout without enabling any integration automatically:
+Install the base package or the full bundle into your user data directory from a clean git checkout without enabling any integration automatically:
 
 ```sh
 python3 scripts/install.py install
+python3 scripts/install.py install-all
 ```
 
 Or manage individual plugins:

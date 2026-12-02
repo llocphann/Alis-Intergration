@@ -18,6 +18,8 @@ ColumnLayout {
     property bool singleSettingGroup: false
 
     readonly property string settingKey: String(root.definition?.key ?? "")
+    readonly property bool isCpuScalingFreq: root.settingKey.startsWith("CPU_SCALING_MIN_FREQ_")
+        || root.settingKey.startsWith("CPU_SCALING_MAX_FREQ_")
     readonly property string settingType: String(root.definition?.type ?? "text")
     readonly property string profile: String(root.definition?.profile ?? "")
     readonly property bool isProfileMapping: root.settingKey.startsWith("TLP_PROFILE_")
@@ -340,6 +342,13 @@ ColumnLayout {
             placeholderText: {
                 if (root.managed && root.currentValue.length === 0)
                     return Translation.tr("Explicit empty value")
+                if (root.isCpuScalingFreq) {
+                    const range = root.runtimeRangeFor(root.settingKey)
+                    if (range !== null)
+                        return Translation.tr("kHz (%1–%2, 0 = default)")
+                            .arg(String(Math.round(range.min)))
+                            .arg(String(Math.round(range.max)))
+                }
                 const example = TlpSettingsService.exampleValue(root.definition)
                 if (root.currentValue.trim().length === 0 && example.length > 0)
                     return Translation.tr("Example: %1").arg(example)

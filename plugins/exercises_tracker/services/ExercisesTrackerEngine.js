@@ -1,6 +1,32 @@
 .pragma library
 
 var SCHEMA_VERSION = 1;
+var KG_TO_LB = 2.20462262185;
+
+function kgToDisplayWeight(kgVal, unit) {
+    var kg = Number(kgVal) || 0;
+    if (unit === "lb")
+        return Math.round(kg * KG_TO_LB * 10) / 10;
+    return Math.round(kg * 10) / 10;
+}
+
+function displayWeightToKg(displayVal, unit) {
+    var v = Number(displayVal) || 0;
+    if (v <= 0)
+        return 0;
+    if (unit === "lb")
+        return Math.round((v / KG_TO_LB) * 100) / 100;
+    return Math.round(v * 100) / 100;
+}
+
+function formatWeight(kgVal, unit, decimals) {
+    var u = unit === "lb" ? "lb" : "kg";
+    var raw = u === "lb" ? ((Number(kgVal) || 0) * KG_TO_LB) : (Number(kgVal) || 0);
+    var dec = Number.isFinite(Number(decimals)) ? Math.max(0, Math.min(2, Math.round(Number(decimals)))) : 1;
+    var factor = Math.pow(10, dec);
+    var val = Math.round(raw * factor) / factor;
+    return (dec > 0 ? val.toFixed(dec) : String(Math.round(val))) + " " + u;
+}
 
 var CATEGORIES = [
     { id: "chest", label: "Chest", icon: "fitness_center" },
@@ -199,6 +225,36 @@ function normalizeCategory(value) {
     return "chest";
 }
 
+function isCustomTemplateId(value) {
+    return /^custom-[a-z0-9_-]{1,56}$/i.test(String(value || "").trim());
+}
+
+function findCustomTemplate(state, templateId) {
+    var tid = String(templateId || "").trim();
+    if (!tid || !state || !Array.isArray(state.customTemplates))
+        return null;
+    for (var i = 0; i < state.customTemplates.length; i++) {
+        var tpl = state.customTemplates[i];
+        if (tpl && tpl.id === tid)
+            return tpl;
+    }
+    return null;
+}
+
+function normalizeWeeklySlot(value, customTemplates) {
+    var raw = String(value || "").trim();
+    if (isCustomTemplateId(raw)) {
+        if (!Array.isArray(customTemplates))
+            return raw;
+        for (var i = 0; i < customTemplates.length; i++) {
+            if (customTemplates[i] && customTemplates[i].id === raw)
+                return raw;
+        }
+        return "custom";
+    }
+    return normalizeRoutine(raw);
+}
+
 function normalizeRoutine(value) {
     var raw = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
     if (Object.prototype.hasOwnProperty.call(ROUTINE_TEMPLATES, raw))
@@ -214,10 +270,13 @@ function defaultRoutineForDate(state, dateStr) {
     var wd = String(weekdayForDateStr(dateStr));
     var map = (state && state.weeklyTemplates && typeof state.weeklyTemplates === "object")
         ? state.weeklyTemplates : DEFAULT_WEEKLY_TEMPLATES;
-    return normalizeRoutine(map[wd] || DEFAULT_WEEKLY_TEMPLATES[wd] || "push");
+    return normalizeWeeklySlot(map[wd] || DEFAULT_WEEKLY_TEMPLATES[wd] || "push", state ? state.customTemplates : null);
 }
 
-function defaultTitleForRoutine(routine) {
+function defaultTitleForRoutine(routine, state) {
+    var customTpl = findCustomTemplate(state, routine);
+    if (customTpl)
+        return String(customTpl.title || customTpl.label || "Custom Workout");
     var key = normalizeRoutine(routine);
     return (ROUTINE_TEMPLATES[key] && ROUTINE_TEMPLATES[key].title) || "Workout Session";
 }
@@ -281,6 +340,22 @@ function normalizeExercise(raw, fallbackIndex, defaultUnit, defaultRest) {
         out.completedSets = 0;
     }
     out.completedAt = out.completed ? String(raw.completedAt || "") : "";
+    if (Array.isArray(raw.setLogs) && raw.setLogs.length > 0) {
+        var normLogs = [];
+        for (var sl = 0; sl < raw.setLogs.length && sl < 30; sl++) {
+            var entry = raw.setLogs[sl];
+            if (!entry || typeof entry !== "object")
+                continue;
+            var sw = Number(entry.weight);
+            normLogs.push({
+                reps: String(entry.reps !== undefined && String(entry.reps).trim() !== "" ? entry.reps : out.reps).trim().slice(0, 24),
+                weight: Number.isFinite(sw) && sw >= 0 ? Math.round(sw * 100) / 100 : out.weight,
+                done: entry.done === true
+            });
+        }
+        if (normLogs.length > 0)
+            out.setLogs = normLogs;
+    }
     out.notes = String(raw.notes || "").slice(0, 400);
     if (raw.nexusRelPath)
         out.nexusRelPath = String(raw.nexusRelPath).trim().slice(0, 300);
@@ -303,14 +378,21 @@ function normalizeExercise(raw, fallbackIndex, defaultUnit, defaultRest) {
     return out;
 }
 
-function normalizeDay(raw, dateStr, prefs, weeklyTemplates) {
+function normalizeDay(raw, dateStr, prefs, weeklyTemplates, customTemplates) {
     var cleanDate = formatDateStr(dateStr || (raw && raw.date));
     var src = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
     var out = Object.assign({}, src);
-    var fallbackRoutine = defaultRoutineForDate({ weeklyTemplates: weeklyTemplates }, cleanDate);
+    var fallbackRoutine = defaultRoutineForDate({ weeklyTemplates: weeklyTemplates, customTemplates: customTemplates }, cleanDate);
     out.date = cleanDate;
-    out.routine = src.routine ? normalizeRoutine(src.routine) : fallbackRoutine;
-    out.title = String(src.title || defaultTitleForRoutine(out.routine)).trim().slice(0, 120) || defaultTitleForRoutine(out.routine);
+    if (src.routine && isCustomTemplateId(src.routine)) {
+        out.routine = normalizeWeeklySlot(src.routine, customTemplates);
+        if (out.routine === "custom" && String(src.routine).trim().length > 0)
+            out.routine = String(src.routine).trim();
+    } else {
+        out.routine = src.routine ? normalizeRoutine(src.routine) : fallbackRoutine;
+    }
+    var fallbackTitle = defaultTitleForRoutine(out.routine, { customTemplates: customTemplates });
+    out.title = String(src.title || fallbackTitle).trim().slice(0, 120) || fallbackTitle;
     var evId = Number(src.plannerEventId);
     out.plannerEventId = (Number.isInteger(evId) && evId > 0) ? evId : 0;
     var defaultStart = pad2(prefs.workoutDefaultHour) + ":00";
@@ -360,6 +442,20 @@ function normalizeCheckin(raw, fallbackIndex) {
     return out;
 }
 
+function _customTemplateSlugId(label) {
+    var raw = String(label || "").trim();
+    var slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    var hasNonAscii = /[^\x00-\x7F]/.test(raw);
+    if (!slug || hasNonAscii) {
+        var hash = 5381;
+        for (var i = 0; i < raw.length; i++)
+            hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0;
+        var hhex = hash.toString(36);
+        slug = slug ? (slug + "-" + hhex) : ("tpl-" + hhex);
+    }
+    return ("custom-" + slug).slice(0, 64);
+}
+
 function createEmptyState() {
     return normalizeState({});
 }
@@ -367,23 +463,59 @@ function createEmptyState() {
 function normalizeState(raw, todayStr) {
     var src = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
     var prefs = normalizePreferences(src.preferences);
+    var maxCounter = Number(src.nextSeq) || 1;
+
+    var customTemplates = [];
+    var seenTplIds = {};
+    var rawTemplates = Array.isArray(src.customTemplates) ? src.customTemplates : [];
+    for (var ct = 0; ct < rawTemplates.length && customTemplates.length < 24; ct++) {
+        var tpl = rawTemplates[ct];
+        if (!tpl || typeof tpl !== "object")
+            continue;
+        var tplLabel = String(tpl.label || tpl.title || "").trim().slice(0, 40);
+        if (!tplLabel)
+            continue;
+        var tplId = String(tpl.id || _customTemplateSlugId(tplLabel)).slice(0, 64);
+        if (!tplId || seenTplIds[tplId])
+            continue;
+        seenTplIds[tplId] = true;
+        var rawTplEx = Array.isArray(tpl.exercises) ? tpl.exercises : [];
+        var normTplEx = [];
+        for (var te = 0; te < rawTplEx.length; te++) {
+            var ne = normalizeExercise(rawTplEx[te], te + 1, prefs.weightUnit, prefs.defaultRestSeconds);
+            if (ne) {
+                ne.completed = false;
+                ne.completedSets = 0;
+                ne.completedAt = "";
+                delete ne.setLogs;
+                normTplEx.push(ne);
+            }
+        }
+        customTemplates.push({
+            id: tplId,
+            label: tplLabel,
+            title: String(tpl.title || tplLabel).trim().slice(0, 80) || tplLabel,
+            icon: String(tpl.icon || "bookmark").trim().slice(0, 40) || "bookmark",
+            exercises: normTplEx
+        });
+    }
+
     var weekly = Object.assign({}, DEFAULT_WEEKLY_TEMPLATES);
     if (src.weeklyTemplates && typeof src.weeklyTemplates === "object") {
         for (var k in DEFAULT_WEEKLY_TEMPLATES) {
             if (src.weeklyTemplates[k])
-                weekly[k] = normalizeRoutine(src.weeklyTemplates[k]);
+                weekly[k] = normalizeWeeklySlot(src.weeklyTemplates[k], customTemplates);
         }
     }
 
     var days = {};
-    var maxCounter = Number(src.nextSeq) || 1;
     if (src.days && typeof src.days === "object" && !Array.isArray(src.days)) {
         var dateKeys = Object.keys(src.days);
         for (var i = 0; i < dateKeys.length; i++) {
             var dk = dateKeys[i];
             if (!/^\d{4}-\d{2}-\d{2}$/.test(dk))
                 continue;
-            var normDay = normalizeDay(src.days[dk], dk, prefs, weekly);
+            var normDay = normalizeDay(src.days[dk], dk, prefs, weekly, customTemplates);
             days[dk] = normDay;
             for (var j = 0; j < normDay.exercises.length; j++) {
                 var m = String(normDay.exercises[j].id).match(/^ex-(\d+)$/);
@@ -421,6 +553,7 @@ function normalizeState(raw, todayStr) {
         nextSeq: true,
         preferences: true,
         weeklyTemplates: true,
+        customTemplates: true,
         days: true,
         bodyCheckins: true,
         summary: true
@@ -438,6 +571,7 @@ function normalizeState(raw, todayStr) {
         nextSeq: maxCounter,
         preferences: prefs,
         weeklyTemplates: weekly,
+        customTemplates: customTemplates,
         days: days,
         bodyCheckins: checkins
     });
@@ -460,9 +594,15 @@ function ensureDay(state, dateStr, seedDefaultTemplate) {
     var dk = formatDateStr(dateStr);
     if (!state.days[dk]) {
         var routine = defaultRoutineForDate(state, dk);
-        var base = normalizeDay({ date: dk, routine: routine, title: defaultTitleForRoutine(routine), exercises: [] }, dk, state.preferences, state.weeklyTemplates);
+        var customTpl = findCustomTemplate(state, routine);
+        var base = normalizeDay({
+            date: dk,
+            routine: customTpl ? customTpl.id : routine,
+            title: customTpl ? (customTpl.title || customTpl.label) : defaultTitleForRoutine(routine, state),
+            exercises: []
+        }, dk, state.preferences, state.weeklyTemplates, state.customTemplates);
         if (seedDefaultTemplate) {
-            var tpl = ROUTINE_TEMPLATES[routine];
+            var tpl = customTpl || ROUTINE_TEMPLATES[routine];
             if (tpl && Array.isArray(tpl.exercises) && tpl.exercises.length > 0) {
                 base.exercises = tpl.exercises.map(function(item) {
                     var id = "ex-" + String(state.nextSeq++);
@@ -481,23 +621,27 @@ function getOrPreviewDay(state, dateStr) {
         return state.days[dk];
     var prefs = (state && state.preferences) ? state.preferences : normalizePreferences({});
     var weekly = (state && state.weeklyTemplates) ? state.weeklyTemplates : DEFAULT_WEEKLY_TEMPLATES;
+    var customTemplates = (state && state.customTemplates) ? state.customTemplates : [];
     var routine = defaultRoutineForDate(state, dk);
+    var customTpl = findCustomTemplate(state, routine);
     return normalizeDay({
         date: dk,
-        routine: routine,
-        title: defaultTitleForRoutine(routine),
+        routine: customTpl ? customTpl.id : routine,
+        title: customTpl ? (customTpl.title || customTpl.label) : defaultTitleForRoutine(routine, state),
         exercises: []
-    }, dk, prefs, weekly);
+    }, dk, prefs, weekly, customTemplates);
 }
 
 function applyRoutineTemplate(state, dateStr, routineKey, replaceExisting) {
     var next = cloneState(state);
     var dk = formatDateStr(dateStr);
-    var routine = normalizeRoutine(routineKey);
+    var rawKey = String(routineKey || "").trim();
+    var customTpl = findCustomTemplate(next, rawKey);
+    var routine = customTpl ? customTpl.id : normalizeRoutine(routineKey);
     var day = ensureDay(next, dk, false);
     day.routine = routine;
-    day.title = defaultTitleForRoutine(routine);
-    var tpl = ROUTINE_TEMPLATES[routine] || ROUTINE_TEMPLATES.custom;
+    day.title = customTpl ? (customTpl.title || customTpl.label) : defaultTitleForRoutine(routine, next);
+    var tpl = customTpl || ROUTINE_TEMPLATES[routine] || ROUTINE_TEMPLATES.custom;
     var existing = replaceExisting ? [] : day.exercises.slice();
     var existingNames = {};
     for (var i = 0; i < existing.length; i++)
@@ -514,7 +658,8 @@ function applyRoutineTemplate(state, dateStr, routineKey, replaceExisting) {
         }), next.nextSeq, next.preferences.weightUnit, next.preferences.defaultRestSeconds));
     }
     day.exercises = existing;
-    next.weeklyTemplates[String(weekdayForDateStr(dk))] = routine;
+    if (!customTpl)
+        next.weeklyTemplates[String(weekdayForDateStr(dk))] = routine;
     return next;
 }
 
@@ -560,6 +705,12 @@ function toggleExercise(state, dateStr, exerciseId, nowIso) {
             ex.completed = !ex.completed;
             ex.completedSets = ex.completed ? ex.sets : 0;
             ex.completedAt = ex.completed ? String(nowIso || new Date().toISOString()) : "";
+            if (Array.isArray(ex.setLogs) && ex.setLogs.length > 0) {
+                for (var s = 0; s < ex.setLogs.length; s++) {
+                    if (ex.setLogs[s] && typeof ex.setLogs[s] === "object")
+                        ex.setLogs[s].done = ex.completed;
+                }
+            }
             break;
         }
     }
@@ -579,6 +730,12 @@ function stepCompletedSets(state, dateStr, exerciseId, delta, nowIso) {
             ex.completedSets = targetSets;
             ex.completed = ex.sets > 0 && targetSets >= ex.sets;
             ex.completedAt = ex.completed ? String(ex.completedAt || nowIso || new Date().toISOString()) : "";
+            if (Array.isArray(ex.setLogs) && ex.setLogs.length > 0) {
+                for (var s = 0; s < ex.setLogs.length; s++) {
+                    if (ex.setLogs[s] && typeof ex.setLogs[s] === "object")
+                        ex.setLogs[s].done = s < targetSets;
+                }
+            }
             break;
         }
     }
@@ -708,12 +865,28 @@ function formatExerciseTarget(ex) {
 function exerciseVolumeKg(ex) {
     if (!ex)
         return 0;
+    var unitFactor = ex.weightUnit === "lb" ? 0.45359237 : 1.0;
+    if (Array.isArray(ex.setLogs) && ex.setLogs.length > 0) {
+        var sumKg = 0;
+        for (var i = 0; i < ex.setLogs.length; i++) {
+            var sl = ex.setLogs[i];
+            if (!sl || sl.done !== true)
+                continue;
+            var sw = Number(sl.weight) > 0 ? Number(sl.weight) : (Number(ex.weight) || 0);
+            if (sw <= 0)
+                continue;
+            var sMatch = String(sl.reps || ex.reps || "").match(/\d+/);
+            var sReps = sMatch ? Number(sMatch[0]) : 1;
+            sumKg += sReps * sw * unitFactor;
+        }
+        return Math.round(sumKg * 10) / 10;
+    }
     var doneSets = ex.completed ? ex.sets : (Number(ex.completedSets) || 0);
     if (doneSets <= 0 || Number(ex.weight) <= 0)
         return 0;
     var repsMatch = String(ex.reps || "").match(/\d+/);
     var repsNum = repsMatch ? Number(repsMatch[0]) : 1;
-    var weightKg = ex.weightUnit === "lb" ? (Number(ex.weight) * 0.45359237) : Number(ex.weight);
+    var weightKg = Number(ex.weight) * unitFactor;
     return Math.round(doneSets * repsNum * weightKg * 10) / 10;
 }
 
@@ -808,6 +981,7 @@ function computeGlobalSummary(state, todayStr) {
     }
     return {
         todayDate: cleanToday,
+        weightUnit: (state && state.preferences && state.preferences.weightUnit === "lb") ? "lb" : "kg",
         todayRoutine: todayInfo.routine,
         todayTitle: todayInfo.title,
         todayTotalExercises: todayInfo.totalExercises,
@@ -1380,12 +1554,13 @@ function buildPlannerEventPayload(state, dateStr) {
 function exportWorkoutMarkdown(state, dateStr) {
     var dk = formatDateStr(dateStr);
     var info = computeDaySummary(state, dk);
+    var unit = (state && state.preferences && state.preferences.weightUnit === "lb") ? "lb" : "kg";
     var out = [];
     out.push("# " + info.title + " (" + dk + ")");
     out.push("");
     out.push("- **Routine:** " + info.routineLabel);
     out.push("- **Completed:** " + String(info.completedExercises) + " / " + String(info.totalExercises) + " (" + String(info.completionPct) + "%)");
-    out.push("- **Volume:** " + String(info.volumeKg) + " kg");
+    out.push("- **Volume:** " + formatWeight(info.volumeKg, unit, 0));
     if (info.scheduledStart)
         out.push("- **Scheduled:** " + info.scheduledStart + " – " + info.scheduledEnd);
     out.push("- **Tags:** #workout #exercises-tracker");
@@ -1411,7 +1586,7 @@ function exportWorkoutMarkdown(state, dateStr) {
             var bc = info.bodyCheckins[c];
             var metrics = [];
             if (bc.weightKg > 0)
-                metrics.push(String(bc.weightKg) + " kg");
+                metrics.push(formatWeight(bc.weightKg, unit, 1));
             if (bc.bodyFatPct > 0)
                 metrics.push(String(bc.bodyFatPct) + "% BF");
             if (bc.note)
@@ -1435,7 +1610,7 @@ function updateWeeklyTemplate(state, weekdayKey, routineKey, todayStr) {
     var next = cloneState(state);
     var wd = String(Math.max(0, Math.min(6, Math.floor(Number(weekdayKey) || 0))));
     next.weeklyTemplates = Object.assign({}, DEFAULT_WEEKLY_TEMPLATES, next.weeklyTemplates || {});
-    next.weeklyTemplates[wd] = normalizeRoutine(routineKey);
+    next.weeklyTemplates[wd] = normalizeWeeklySlot(routineKey, next.customTemplates);
     return normalizeState(next, todayStr);
 }
 
@@ -1451,3 +1626,248 @@ function applyWeeklySplitPreset(state, presetKey, todayStr) {
     next.weeklyTemplates = Object.assign({}, chosen);
     return normalizeState(next, todayStr);
 }
+
+function _ensureExerciseSetLogs(ex) {
+    var count = Math.max(1, Math.min(30, Number(ex.sets) || 1));
+    var logs = Array.isArray(ex.setLogs) ? ex.setLogs.slice() : [];
+    if (logs.length !== count) {
+        var rebuilt = [];
+        var prevDone = ex.completed ? count : (Number(ex.completedSets) || 0);
+        for (var k = 0; k < count; k++) {
+            var old = logs[k];
+            rebuilt.push({
+                reps: old && old.reps ? String(old.reps) : String(ex.reps || "10"),
+                weight: (old && Number(old.weight) >= 0) ? Number(old.weight) : (Number(ex.weight) || 0),
+                done: old ? (old.done === true) : (k < prevDone)
+            });
+        }
+        logs = rebuilt;
+    }
+    return { count: count, logs: logs };
+}
+
+function toggleExerciseSetLog(state, dateStr, exerciseId, setIndex, nowIso) {
+    var next = cloneState(state);
+    var dk = formatDateStr(dateStr);
+    var day = next.days && next.days[dk];
+    if (!day || !Array.isArray(day.exercises))
+        return next;
+    for (var i = 0; i < day.exercises.length; i++) {
+        var ex = day.exercises[i];
+        if (ex.id !== exerciseId)
+            continue;
+        var ensured = _ensureExerciseSetLogs(ex);
+        var count = ensured.count;
+        var logs = ensured.logs;
+        var idx = Math.max(0, Math.min(count - 1, Math.trunc(Number(setIndex) || 0)));
+        logs[idx].done = !logs[idx].done;
+        var doneCount = 0;
+        for (var d = 0; d < logs.length; d++) {
+            if (logs[d].done)
+                doneCount++;
+        }
+        ex.setLogs = logs;
+        ex.completedSets = doneCount;
+        ex.completed = count > 0 && doneCount >= count;
+        ex.completedAt = ex.completed ? String(ex.completedAt || nowIso || new Date().toISOString()) : "";
+        break;
+    }
+    return next;
+}
+
+function updateExerciseSetLog(state, dateStr, exerciseId, setIndex, patch) {
+    var next = cloneState(state);
+    var dk = formatDateStr(dateStr);
+    var day = next.days && next.days[dk];
+    if (!day || !Array.isArray(day.exercises))
+        return next;
+    var p = patch || {};
+    for (var i = 0; i < day.exercises.length; i++) {
+        var ex = day.exercises[i];
+        if (ex.id !== exerciseId)
+            continue;
+        var ensured = _ensureExerciseSetLogs(ex);
+        var idx = Math.max(0, Math.min(ensured.count - 1, Math.trunc(Number(setIndex) || 0)));
+        var entry = Object.assign({}, ensured.logs[idx]);
+        if (p.weight !== undefined && p.weight !== null && String(p.weight).trim() !== "") {
+            var w = Number(p.weight);
+            if (isFinite(w) && w >= 0)
+                entry.weight = Math.round(w * 100) / 100;
+        }
+        if (p.reps !== undefined && p.reps !== null) {
+            var r = String(p.reps).trim().slice(0, 24);
+            if (r.length > 0)
+                entry.reps = r;
+        }
+        ensured.logs[idx] = entry;
+        ex.setLogs = ensured.logs;
+        break;
+    }
+    return next;
+}
+
+function saveCustomTemplate(state, label, dateStr) {
+    var cleanLabel = String(label || "").trim().slice(0, 40);
+    if (!cleanLabel)
+        return { state: cloneState(state), template: null };
+    var next = cloneState(state);
+    var dk = formatDateStr(dateStr);
+    var srcDay = getOrPreviewDay(next, dk);
+    var srcExercises = Array.isArray(srcDay.exercises) ? srcDay.exercises : [];
+    if (srcExercises.length === 0)
+        return { state: next, template: null };
+    var tplId = _customTemplateSlugId(cleanLabel);
+    var template = {
+        id: tplId,
+        label: cleanLabel,
+        title: cleanLabel,
+        icon: "bookmark",
+        exercises: srcExercises.map(function(ex) {
+            return {
+                name: ex.name,
+                category: ex.category,
+                sets: ex.sets,
+                reps: ex.reps,
+                weight: ex.weight,
+                weightUnit: ex.weightUnit || "kg",
+                durationSec: ex.durationSec || 0,
+                restSec: ex.restSec || 90,
+                equipment: ex.equipment || "",
+                nexusRelPath: ex.nexusRelPath || ""
+            };
+        })
+    };
+    var list = Array.isArray(next.customTemplates) ? next.customTemplates.slice() : [];
+    var existingIdx = list.findIndex(function(t) { return t && t.id === tplId; });
+    if (existingIdx >= 0)
+        list[existingIdx] = template;
+    else
+        list.push(template);
+    next.customTemplates = list.slice(0, 24);
+    return { state: normalizeState(next), template: template };
+}
+
+function deleteCustomTemplate(state, templateId) {
+    var next = cloneState(state);
+    var list = Array.isArray(next.customTemplates) ? next.customTemplates : [];
+    next.customTemplates = list.filter(function(t) { return t && t.id !== templateId; });
+    return normalizeState(next);
+}
+
+function estimate1RmKg(weightKg, reps) {
+    var w = Number(weightKg) || 0;
+    if (w <= 0)
+        return 0;
+    var r = Math.max(1, Math.min(30, Math.round(Number(reps) || 1)));
+    if (r <= 1)
+        return w;
+    return w * (1 + r / 30.0);
+}
+
+function computePersonalRecords(state) {
+    var days = (state && state.days && typeof state.days === "object") ? state.days : {};
+    var dates = Object.keys(days).sort();
+    var byName = {};
+    for (var i = 0; i < dates.length; i++) {
+        var dk = dates[i];
+        var day = days[dk];
+        if (!day || !Array.isArray(day.exercises))
+            continue;
+        for (var j = 0; j < day.exercises.length; j++) {
+            var ex = day.exercises[j];
+            if (!ex || (!ex.completed && (Number(ex.completedSets) || 0) <= 0))
+                continue;
+            var factor = ex.weightUnit === "lb" ? 0.45359237 : 1.0;
+            var maxW = Number(ex.weight) > 0 ? Number(ex.weight) * factor : 0;
+            var best1Rm = 0;
+            if (Array.isArray(ex.setLogs) && ex.setLogs.length > 0) {
+                for (var s = 0; s < ex.setLogs.length; s++) {
+                    var sl = ex.setLogs[s];
+                    if (!sl || !sl.done)
+                        continue;
+                    var sw = (Number(sl.weight) > 0 ? Number(sl.weight) : Number(ex.weight)) * factor;
+                    if (sw <= 0)
+                        continue;
+                    if (sw > maxW) maxW = sw;
+                    var srM = String(sl.reps || ex.reps || "").match(/\d+/);
+                    var sr = srM ? Math.max(1, Number(srM[0])) : 1;
+                    var est = estimate1RmKg(sw, sr);
+                    if (est > best1Rm) best1Rm = est;
+                }
+            } else if (maxW > 0) {
+                var rM = String(ex.reps || "").match(/\d+/);
+                var r = rM ? Math.max(1, Number(rM[0])) : 1;
+                best1Rm = estimate1RmKg(maxW, r);
+            }
+            if (maxW <= 0)
+                continue;
+            var vol = exerciseVolumeKg(ex);
+            var key = String(ex.name || "").trim().toLowerCase();
+            if (!key)
+                continue;
+            var cur = byName[key];
+            if (!cur || best1Rm > cur.bestEstimated1RmKg || (best1Rm === cur.bestEstimated1RmKg && maxW > cur.maxWeightKg)) {
+                byName[key] = {
+                    name: String(ex.name || "").trim(),
+                    category: String(ex.category || "chest"),
+                    maxWeightKg: Math.round(maxW * 10) / 10,
+                    bestEstimated1RmKg: Math.round(best1Rm * 10) / 10,
+                    bestVolumeKg: Math.max(cur ? cur.bestVolumeKg : 0, Math.round(vol * 10) / 10),
+                    date: dk
+                };
+            } else if (vol > cur.bestVolumeKg) {
+                cur.bestVolumeKg = Math.round(vol * 10) / 10;
+            }
+        }
+    }
+    var out = Object.keys(byName).map(function(k) { return byName[k]; });
+    out.sort(function(a, b) {
+        if (b.bestEstimated1RmKg !== a.bestEstimated1RmKg)
+            return b.bestEstimated1RmKg - a.bestEstimated1RmKg;
+        return b.maxWeightKg - a.maxWeightKg;
+    });
+    return out;
+}
+
+function computeWeightTrend(state, maxPoints) {
+    var cap = Math.max(2, Math.min(60, Math.round(Number(maxPoints) || 14)));
+    var list = (state && Array.isArray(state.bodyCheckins)) ? state.bodyCheckins : [];
+    var pts = [];
+    for (var i = 0; i < list.length; i++) {
+        var bc = list[i];
+        if (!bc || !(Number(bc.weightKg) > 0))
+            continue;
+        pts.push({
+            date: String(bc.date || ""),
+            weightKg: Math.round(Number(bc.weightKg) * 10) / 10,
+            bodyFatPct: Number(bc.bodyFatPct) > 0 ? Math.round(Number(bc.bodyFatPct) * 10) / 10 : 0,
+            createdAt: String(bc.createdAt || "")
+        });
+    }
+    pts.sort(function(a, b) {
+        if (a.date !== b.date)
+            return a.date.localeCompare(b.date);
+        return a.createdAt.localeCompare(b.createdAt);
+    });
+    return pts.slice(-cap);
+}
+
+function computeRecentVolumeTrend(state, todayStr, days) {
+    var n = Math.max(1, Math.min(30, Math.round(Number(days) || 7)));
+    var cleanToday = formatDateStr(todayStr || new Date());
+    var weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    var out = [];
+    for (var offset = n - 1; offset >= 0; offset--) {
+        var dk = addDaysStr(cleanToday, -offset);
+        var info = computeDaySummary(state, dk);
+        var wd = weekdays[weekdayForDateStr(dk)] || dk.slice(8, 10);
+        out.push({
+            date: dk,
+            shortLabel: wd,
+            volumeKg: info.volumeKg,
+            completedExercises: info.completedExercises
+        });
+    }
+    return out;
+}
+

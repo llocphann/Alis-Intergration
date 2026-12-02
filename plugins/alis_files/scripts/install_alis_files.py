@@ -48,7 +48,23 @@ def source_fingerprint(native_dir: Path) -> str:
     return h.hexdigest()
 
 
-def install_desktop_assets(bin_path: Path, data_home: Path, *, set_mime: bool = True) -> dict[str, str]:
+def _is_alis_managed_dbus_service(service_dst: Path) -> bool:
+    if not service_dst.exists() or service_dst.is_symlink():
+        return False
+    try:
+        text = service_dst.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return "X-Alis-Managed=true" in text or "alis-files" in text
+
+
+def install_desktop_assets(
+    bin_path: Path,
+    data_home: Path,
+    *,
+    set_mime: bool = True,
+    force_dbus: bool = False,
+) -> dict[str, object]:
     apps_dir = data_home / "applications"
     dbus_dir = data_home / "dbus-1" / "services"
     icons_dir = data_home / "icons" / "hicolor" / "scalable" / "apps"
@@ -67,8 +83,12 @@ def install_desktop_assets(bin_path: Path, data_home: Path, *, set_mime: bool = 
 
     service_src = ASSETS_DIR / "org.freedesktop.FileManager1.service"
     service_dst = dbus_dir / "org.freedesktop.FileManager1.service"
-    service_text = service_src.read_text(encoding="utf-8").replace("@ALIS_FILES_BIN@", exec_bin)
-    _atomic_write(service_dst, service_text.encode("utf-8"), 0o644)
+    dbus_skipped_third_party = False
+    if service_dst.exists() and not force_dbus and not _is_alis_managed_dbus_service(service_dst):
+        dbus_skipped_third_party = True
+    else:
+        service_text = service_src.read_text(encoding="utf-8").replace("@ALIS_FILES_BIN@", exec_bin)
+        _atomic_write(service_dst, service_text.encode("utf-8"), 0o644)
 
     icon_src = ASSETS_DIR / "org.alis.Files.svg"
     icon_dst = icons_dir / "org.alis.Files.svg"
@@ -86,6 +106,7 @@ def install_desktop_assets(bin_path: Path, data_home: Path, *, set_mime: bool = 
     return {
         "desktopFile": str(desktop_dst),
         "dbusService": str(service_dst),
+        "dbusSkippedThirdParty": dbus_skipped_third_party,
         "iconFile": str(icon_dst),
     }
 
@@ -112,6 +133,7 @@ def build_and_install(
     force: bool = False,
     assets_only: bool = False,
     set_mime: bool = True,
+    force_dbus: bool = False,
 ) -> dict:
     bin_dir.mkdir(parents=True, exist_ok=True)
     bin_path = bin_dir / "alis-files"
@@ -131,7 +153,8 @@ def build_and_install(
             cargo = shutil.which("cargo")
             if not cargo:
                 raise RuntimeError("Rust toolchain ('cargo') is required to build Alis Files")
-            target_dir = cache_home / "alis" / "alis-files-target"
+            env_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+            target_dir = Path(env_target) if env_target else (cache_home / "alis" / "cargo-target")
             target_dir.mkdir(parents=True, exist_ok=True)
             env = os.environ.copy()
             env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -139,6 +162,7 @@ def build_and_install(
                 cargo,
                 "build",
                 "--release",
+                "--locked",
                 "--manifest-path",
                 str(NATIVE_DIR / "Cargo.toml"),
             ]
@@ -150,7 +174,7 @@ def build_and_install(
             _atomic_write(stamp_path, (fp + "\n").encode("utf-8"), 0o644)
             built = True
 
-    assets = install_desktop_assets(bin_path, data_home, set_mime=set_mime)
+    assets = install_desktop_assets(bin_path, data_home, set_mime=set_mime, force_dbus=force_dbus)
     return {
         "ok": True,
         "installed": bin_path.is_file() and os.access(bin_path, os.X_OK),
@@ -163,16 +187,21 @@ def build_and_install(
 
 def uninstall(bin_dir: Path, data_home: Path) -> dict:
     removed = []
+    preserved = []
+    dbus_target = data_home / "dbus-1" / "services" / "org.freedesktop.FileManager1.service"
     for target in (
         bin_dir / "alis-files",
         data_home / "applications" / "org.alis.Files.desktop",
-        data_home / "dbus-1" / "services" / "org.freedesktop.FileManager1.service",
+        dbus_target,
         data_home / "icons" / "hicolor" / "scalable" / "apps" / "org.alis.Files.svg",
     ):
         if target.exists() and not target.is_symlink():
+            if target == dbus_target and not _is_alis_managed_dbus_service(target):
+                preserved.append(str(target))
+                continue
             target.unlink()
             removed.append(str(target))
-    return {"ok": True, "removed": removed}
+    return {"ok": True, "removed": removed, "preserved": preserved}
 
 
 def status(bin_dir: Path, data_home: Path) -> dict:
@@ -197,6 +226,7 @@ def main() -> int:
     parser.add_argument("--uninstall", action="store_true")
     parser.add_argument("--assets-only", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--force-dbus", action="store_true")
     parser.add_argument("--no-mime", action="store_true")
     args = parser.parse_args()
 
@@ -214,6 +244,7 @@ def main() -> int:
             force=args.force,
             assets_only=args.assets_only,
             set_mime=not args.no_mime,
+            force_dbus=args.force_dbus,
         )
         print(json.dumps(report))
         return 0

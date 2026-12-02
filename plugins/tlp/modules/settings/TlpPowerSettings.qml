@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
@@ -13,24 +14,38 @@ ColumnLayout {
     objectName: "alisIntergrationTlpPowerSettings"
 
     property bool _tlpDemandRefreshed: false
+    readonly property string _tlpDemandKey: "tlpPowerSettings"
+    readonly property bool _tlpUiActive: root.visible && (root.Window.window?.visible ?? true)
+
+    function _syncTlpUiDemand(active: bool): void {
+        if (typeof TlpRuntimeCapabilities?.setUiDemand === "function")
+            TlpRuntimeCapabilities.setUiDemand(root._tlpDemandKey, active)
+        if (typeof TlpSettingsService?.setUiDemand === "function")
+            TlpSettingsService.setUiDemand(root._tlpDemandKey, active)
+    }
 
     function _refreshTlpDemand(): void {
-        if (!root.visible || root._tlpDemandRefreshed)
+        if (!root._tlpUiActive || root._tlpDemandRefreshed)
             return
         root._tlpDemandRefreshed = true
         TlpRuntimeCapabilities.refresh()
         TlpSettingsService.refresh()
     }
 
-    onVisibleChanged: {
-        if (!visible) {
+    on_TlpUiActiveChanged: {
+        root._syncTlpUiDemand(root._tlpUiActive)
+        if (!root._tlpUiActive) {
             root._tlpDemandRefreshed = false
             return
         }
         root._refreshTlpDemand()
     }
 
-    Component.onCompleted: root._refreshTlpDemand()
+    Component.onCompleted: {
+        root._syncTlpUiDemand(root._tlpUiActive)
+        root._refreshTlpDemand()
+    }
+    Component.onDestruction: root._syncTlpUiDemand(false)
 
     width: parent ? parent.width : 0
     Layout.fillWidth: true
@@ -59,11 +74,17 @@ ColumnLayout {
     readonly property var cpuProfileGroupIds: [
         "TLP_ENABLE",
         "TLP_AUTO_SWITCH",
+        "TLP_PROFILE",
         "PLATFORM_PROFILE",
+        "CPU_SCALING_GOVERNOR",
         "CPU_ENERGY_PERF_POLICY",
-        "CPU_BOOST"
+        "CPU_BOOST",
+        "CPU_SCALING_FREQ"
     ]
     readonly property var deviceSavingGroupIds: [
+        "AMDGPU_ABM_LEVEL",
+        "RADEON_DPM_PERF_LEVEL",
+        "PCIE_ASPM",
         "WIFI_PWR",
         "SOUND_POWER_SAVE",
         "USB_AUTOSUSPEND"
@@ -384,21 +405,28 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
+    GridLayout {
+        id: tlpColumnsGrid
+        readonly property bool stacked: root.width < Math.round(780 * Appearance.fontSizeScale)
+        columns: stacked ? 1 : 2
+        columnSpacing: SettingsMaterialPreset.pageSpacing
+        rowSpacing: SettingsMaterialPreset.pageSpacing
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         Layout.alignment: Qt.AlignTop
-        spacing: SettingsMaterialPreset.pageSpacing
 
-        // LEFT COLUMN: Battery & Charge Care + Wireless, Audio & USB Power Saving
+        // LEFT COLUMN: Battery & Charge Care + Display, Wireless & Device Power
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.fillHeight: false
-            Layout.preferredWidth: 1
+            Layout.preferredWidth: tlpColumnsGrid.stacked ? -1 : 1
             Layout.alignment: Qt.AlignTop
             spacing: SettingsMaterialPreset.pageSpacing
 
             SettingsCardSection {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignTop
                 _preventBentoReparent: true
                 expanded: true
@@ -410,39 +438,51 @@ ColumnLayout {
                     ConfigSpinBox {
                         icon: "warning"
                         text: Translation.tr("Low warning")
-                        value: Config.options?.battery?.low ?? 0
+                        value: Config.options?.battery?.low ?? 20
                         from: 0
                         to: 100
                         stepSize: 5
-                        onValueChanged: Config.setNestedValue("battery.low", value)
+                        onValueModified: value => Config.setNestedValue("battery.low", value)
                         StyledToolTip {
-                            text: Translation.tr("Show warning notification when battery drops below this level")
+                            text: Translation.tr("Show warning notification when battery drops below this percentage (%)")
                         }
                     }
 
                     ConfigSpinBox {
                         icon: "dangerous"
                         text: Translation.tr("Critical battery warning (%)")
-                        value: Config.options?.battery?.critical ?? 0
+                        value: Config.options?.battery?.critical ?? 5
                         from: 0
                         to: 100
                         stepSize: 5
-                        onValueChanged: Config.setNestedValue("battery.critical", value)
+                        onValueModified: value => Config.setNestedValue("battery.critical", value)
                         StyledToolTip {
-                            text: Translation.tr("Show critical warning when battery drops below this level")
+                            text: Translation.tr("Show critical warning when battery drops below this percentage (%)")
+                        }
+                    }
+
+                    SettingsSwitch {
+                        buttonIcon: "battery_charging_full"
+                        text: Translation.tr("Notify when full")
+                        autoToggle: false
+                        checked: Config.options?.battery?.notifyFull ?? true
+                        onToggledByUser: nextChecked => Config.setNestedValue("battery.notifyFull", nextChecked)
+                        StyledToolTip {
+                            text: Translation.tr("Show notification when battery reaches the full warning level while charging")
                         }
                     }
 
                     ConfigSpinBox {
+                        enabled: Config.options?.battery?.notifyFull ?? true
                         icon: "charger"
                         text: Translation.tr("Full warning")
-                        value: Config.options?.battery?.full ?? 0
-                        from: 0
-                        to: 101
+                        value: Math.min(100, Math.max(50, Config.options?.battery?.full ?? 100))
+                        from: 50
+                        to: 100
                         stepSize: 5
-                        onValueChanged: Config.setNestedValue("battery.full", value)
+                        onValueModified: value => Config.setNestedValue("battery.full", Math.min(100, Math.max(50, value)))
                         StyledToolTip {
-                            text: Translation.tr("Notify when battery reaches this level while charging (101 = disabled)")
+                            text: Translation.tr("Notify when battery reaches this percentage (%) while charging")
                         }
                     }
 
@@ -452,21 +492,22 @@ ColumnLayout {
                         SettingsSwitch {
                             buttonIcon: "pause"
                             text: Translation.tr("Automatic suspend")
-                            checked: Config.options?.battery?.automaticSuspend ?? false
-                            onCheckedChanged: Config.setNestedValue("battery.automaticSuspend", checked)
+                            autoToggle: false
+                            checked: Config.options?.battery?.automaticSuspend ?? true
+                            onToggledByUser: checked => Config.setNestedValue("battery.automaticSuspend", checked)
                             StyledToolTip {
                                 text: Translation.tr("Automatically suspends the system when battery is low")
                             }
                         }
 
                         ConfigSpinBox {
-                            enabled: Config.options?.battery?.automaticSuspend ?? false
+                            enabled: Config.options?.battery?.automaticSuspend ?? true
                             text: Translation.tr("at (%)")
-                            value: Config.options?.battery?.suspend ?? 0
+                            value: Config.options?.battery?.suspend ?? 3
                             from: 0
                             to: 100
                             stepSize: 5
-                            onValueChanged: Config.setNestedValue("battery.suspend", value)
+                            onValueModified: value => Config.setNestedValue("battery.suspend", value)
                             StyledToolTip {
                                 text: Translation.tr("Percentage of battery to trigger suspend")
                             }
@@ -484,13 +525,14 @@ ColumnLayout {
             SettingsCardSection {
                 id: tlpDevicesCard
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignTop
                 _preventBentoReparent: true
                 visible: root.deviceSavingGroups.length > 0
                 expanded: true
                 collapsible: false
                 icon: "wifi"
-                title: Translation.tr("Wireless, Audio & USB Power Saving")
+                title: Translation.tr("Display, Wireless & Device Power")
 
                 SettingsGroup {
                     Repeater {
@@ -501,6 +543,7 @@ ColumnLayout {
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignTop
                             spacing: 4
                             readonly property var groupSettings: TlpSettingsService._array(devGroupBlock.modelData?.settings)
@@ -512,6 +555,8 @@ ColumnLayout {
                                 visible: !devGroupBlock.singleSettingGroup
                                     && devGroupBlock.groupTitleText.length > 0
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
                                 text: Translation.tr(devGroupBlock.groupTitleText)
                                 font.pixelSize: Appearance.font.pixelSize.small
                                 font.weight: Font.DemiBold
@@ -539,14 +584,16 @@ ColumnLayout {
         // RIGHT COLUMN: Platform & CPU Power Profiles
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.fillHeight: false
-            Layout.preferredWidth: 1
+            Layout.preferredWidth: tlpColumnsGrid.stacked ? -1 : 1
             Layout.alignment: Qt.AlignTop
             spacing: SettingsMaterialPreset.pageSpacing
 
             SettingsCardSection {
                 id: tlpTuningCard
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignTop
                 _preventBentoReparent: true
                 visible: root.cpuProfileGroups.length > 0
@@ -564,6 +611,7 @@ ColumnLayout {
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignTop
                             spacing: 4
                             readonly property var groupSettings: TlpSettingsService._array(groupBlock.modelData?.settings)
@@ -575,6 +623,8 @@ ColumnLayout {
                                 visible: !groupBlock.singleSettingGroup
                                     && groupBlock.groupTitleText.length > 0
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
                                 text: Translation.tr(groupBlock.groupTitleText)
                                 font.pixelSize: Appearance.font.pixelSize.small
                                 font.weight: Font.DemiBold

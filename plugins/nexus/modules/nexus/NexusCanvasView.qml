@@ -22,6 +22,8 @@ Rectangle {
     property bool notePickerOpen: false
     property string notePickerQuery: ""
     readonly property var pickerNotes: {
+        if (!canvasRoot.notePickerOpen)
+            return [];
         const q = String(canvasRoot.notePickerQuery ?? "").trim().toLowerCase();
         const seen = {};
         const out = [];
@@ -96,9 +98,29 @@ Rectangle {
 
     onDocChanged: reloadFromDoc()
     Component.onCompleted: reloadFromDoc()
+    Component.onDestruction: {
+        canvasAutosaveTimer.stop();
+        dotGridRepaintTimer.stop();
+        edgeRepaintTimer.stop();
+        if (dirty)
+            saveCanvas();
+    }
+
+    function saveCanvasForPath(targetPath: string): void {
+        const target = String(targetPath ?? "");
+        if (!nexus || !target.toLowerCase().endsWith(".canvas"))
+            return;
+        nexus.saveCanvasFile(target, { "nodes": canvasNodes, "edges": canvasEdges });
+        dirty = false;
+    }
 
     function reloadFromDoc(): void {
         canvasAutosaveTimer.stop();
+        const nextRel = (doc && String(doc.category ?? "") === "canvas")
+            ? String(doc.relPath ?? nexus?.currentPath ?? "")
+            : "";
+        if (dirty && loadedCanvasPath.toLowerCase().endsWith(".canvas") && loadedCanvasPath !== nextRel)
+            saveCanvasForPath(loadedCanvasPath);
         selectedNodeId = "";
         editingNodeId = "";
         linkSourceNodeId = "";
@@ -106,7 +128,7 @@ Rectangle {
             loadedCanvasPath = "";
             return;
         }
-        loadedCanvasPath = String(doc.relPath ?? nexus?.currentPath ?? "");
+        loadedCanvasPath = nextRel;
         try {
             const parsed = JSON.parse(String(doc.content || "{}"));
             canvasNodes = Array.isArray(parsed.nodes) ? parsed.nodes.map(n => Object.assign({}, n)) : [];
