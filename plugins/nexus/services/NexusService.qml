@@ -1303,15 +1303,21 @@ Item {
         const clean = String(relPath ?? "").trim();
         if (!clean || category === "external")
             return;
-        const next = [];
-        let existingPinned = false;
         const list = Array.isArray(root.openTabs) ? root.openTabs : [];
+        const next = [];
+        let existingIdx = -1;
+        let existingPinned = false;
         for (let i = 0; i < list.length; ++i) {
             const t = list[i];
             if (!t || !t.relPath)
                 continue;
-            if (String(t.relPath) === clean) {
-                existingPinned = Boolean(t.pinned);
+            const tPath = String(t.relPath);
+            if (tPath === clean) {
+                if (existingIdx === -1) {
+                    existingIdx = next.length;
+                    existingPinned = Boolean(t.pinned);
+                    next.push(t);
+                }
                 continue;
             }
             next.push(t);
@@ -1323,22 +1329,30 @@ Item {
             "category": String(category ?? "markdown"),
             "pinned": existingPinned
         };
-        if (existingPinned) {
-            next.unshift(tabObj);
+        if (existingIdx !== -1) {
+            const prev = next[existingIdx];
+            if (prev
+                    && String(prev.title ?? "") === tabObj.title
+                    && String(prev.category ?? "markdown") === tabObj.category
+                    && Boolean(prev.pinned) === tabObj.pinned
+                    && next.length === list.length) {
+                return;
+            }
+            next[existingIdx] = tabObj;
         } else {
             next.push(tabObj);
-        }
-        while (next.length > 16) {
-            let dropIdx = -1;
-            for (let i = 0; i < next.length; ++i) {
-                if (!next[i].pinned && next[i].relPath !== clean) {
-                    dropIdx = i;
-                    break;
+            while (next.length > 16) {
+                let dropIdx = -1;
+                for (let i = 0; i < next.length; ++i) {
+                    if (!next[i].pinned && next[i].relPath !== clean) {
+                        dropIdx = i;
+                        break;
+                    }
                 }
+                if (dropIdx === -1)
+                    break;
+                next.splice(dropIdx, 1);
             }
-            if (dropIdx === -1)
-                break;
-            next.splice(dropIdx, 1);
         }
         root.openTabs = next;
         root._saveWorkspacePrefs();

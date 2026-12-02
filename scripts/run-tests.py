@@ -92,6 +92,7 @@ def build_checks(tmp_root: Path, host_root: Path | None, companion_root: Path | 
         {"name": "test-nexus-places-theme-runtime.py", "group": "runtime", "cmd": py("test-nexus-places-theme-runtime.py")},
         {"name": "test-nexus-responsive-runtime.py", "group": "runtime", "cmd": py("test-nexus-responsive-runtime.py")},
         {"name": "test-nexus-round2-offscreen-runtime.py", "group": "runtime", "cmd": py("test-nexus-round2-offscreen-runtime.py")},
+        {"name": "test-nexus-tab-order.py", "group": "runtime", "cmd": py("test-nexus-tab-order.py")},
         {
             "name": "test-nexus-context-menu-runtime.py",
             "group": "runtime",

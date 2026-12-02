@@ -5558,6 +5558,8 @@ FocusScope {
                                         readonly property bool isTabHovered: tabItemMouse.containsMouse || tabCloseMouse.containsMouse
                                         height: 22
                                         width: Math.min(200, Math.max(76, tabInnerRow.implicitWidth + 14))
+                                        Layout.preferredHeight: 22
+                                        Layout.preferredWidth: Math.min(200, Math.max(76, tabInnerRow.implicitWidth + 14))
                                         radius: 6
                                         color: isCurrentTab
                                             ? settledColors.colSecondaryContainer
