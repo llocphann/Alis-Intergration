@@ -1910,10 +1910,14 @@ Item {
         const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
         if (arr.length === 0) return;
         root._sendRpc("delete_permanent", { paths: arr }, (data, err) => {
-            if (err) return;
+            if (err) {
+                root.refresh();
+                return;
+            }
             root.trashCount = Number(data.trash_count ?? root.trashCount);
             root.refresh();
-            root.showToast(String(data.message ?? "Deleted permanently"), false);
+            const hasErrors = Boolean(data.is_error) || (Array.isArray(data.errors) && data.errors.length > 0);
+            root.showToast(String(data.message ?? "Deleted permanently"), false, hasErrors);
         });
     }
 
@@ -1932,10 +1936,14 @@ Item {
 
     function emptyTrash(): void {
         root._sendRpc("empty_trash", {}, (data, err) => {
-            if (err) return;
-            root.trashCount = 0;
+            if (err) {
+                root.refresh();
+                return;
+            }
+            root.trashCount = Number(data.trash_count ?? 0);
             root.refresh();
-            root.showToast(String(data.message ?? "Trash emptied"), false);
+            const hasErrors = Boolean(data.is_error) || (Array.isArray(data.errors) && data.errors.length > 0);
+            root.showToast(String(data.message ?? "Trash emptied"), false, hasErrors);
         });
     }
 

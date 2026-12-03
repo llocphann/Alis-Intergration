@@ -4,14 +4,13 @@ use crate::config::{
     xdg_config_home,
 };
 use crate::fs_ops::{
-    ConflictPolicy, PlannedTransfer, TransferProgress, UndoAction, create_entry_yazi, create_file,
-    create_folder, create_symlink, detect_transfer_conflicts, empty_trash, estimate_transfer_bytes,
-    execute_planned_transfers, plan_transfers, remove_permanent_batch, rename_single,
-    resolve_symlink_target, restore_from_trash, trash_batch,
+    ConflictPolicy, PlannedTransfer, TransferProgress, UndoAction, cleanup_trash_info_for_deleted,
+    create_entry_yazi, create_file, create_folder, create_symlink, detect_transfer_conflicts,
+    empty_trash_partial, estimate_transfer_bytes, execute_planned_transfers, plan_transfers,
+    remove_permanent_batch_partial, rename_single, resolve_symlink_target, restore_from_trash,
+    trash_batch,
 };
-use crate::model::{
-    FileEntry, format_size, is_in_any_trash, is_trash_dir, trash_files_dir, trash_info_path_for,
-};
+use crate::model::{FileEntry, format_size, is_trash_dir, trash_files_dir};
 use crate::ui::dialogs::{
     PaletteEntry, open_bulk_rename_dialog, open_command_palette, open_compress_dialog,
     open_confirm_dialog, open_conflict_dialog, open_disk_analyzer_dialog,
@@ -2550,27 +2549,48 @@ impl AlisFilesWindow {
                 let w_ui = w.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    if let Err(err) = remove_permanent_batch(&ps) {
-                        let _ = tx.send(Err(err));
-                        return;
-                    }
-                    for p in &ps {
-                        if (in_trash || is_in_any_trash(p))
-                            && let Some(info_p) = trash_info_path_for(p)
-                        {
-                            let _ = std::fs::remove_file(info_p);
+                    match remove_permanent_batch_partial(&ps) {
+                        Ok(outcome) => {
+                            if in_trash {
+                                cleanup_trash_info_for_deleted(&outcome.deleted);
+                            } else {
+                                let in_any: Vec<PathBuf> = outcome
+                                    .deleted
+                                    .iter()
+                                    .filter(|p| crate::model::is_in_any_trash(p))
+                                    .cloned()
+                                    .collect();
+                                cleanup_trash_info_for_deleted(&in_any);
+                            }
+                            if outcome.failed.is_empty() {
+                                let _ = tx.send(Ok(format!(
+                                    "Permanently deleted {} item(s)",
+                                    outcome.deleted.len()
+                                )));
+                            } else if outcome.deleted.is_empty() {
+                                let _ = tx.send(Err(format!("Delete failed: {}", outcome.failed[0].1)));
+                            } else {
+                                let _ = tx.send(Err(format!(
+                                    "Deleted {} item(s) ({} failed: {})",
+                                    outcome.deleted.len(),
+                                    outcome.failed.len(),
+                                    outcome.failed[0].1
+                                )));
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(err));
                         }
                     }
-                    let _ = tx.send(Ok(()));
                 });
                 glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
                     match rx.try_recv() {
-                        Ok(Ok(())) => {
+                        Ok(Ok(msg)) => {
                             if in_trash {
                                 w_ui.sidebar.rebuild_places();
                             }
                             w_ui.reload_all_panes();
-                            w_ui.show_toast(&format!("Permanently deleted {n} item(s)"), false);
+                            w_ui.show_toast(&msg, false);
                             glib::ControlFlow::Break
                         }
                         Ok(Err(err)) => {
@@ -3246,21 +3266,38 @@ impl AlisFilesWindow {
                                 let w3 = w2.clone();
                                 let (tx, rx) = std::sync::mpsc::channel();
                                 std::thread::spawn(move || {
-                                    let _ = tx.send(empty_trash());
+                                    let outcome = empty_trash_partial();
+                                    if outcome.failed.is_empty() {
+                                        let _ = tx.send(Ok(format!(
+                                            "Emptied {} item(s) from Trash",
+                                            outcome.deleted
+                                        )));
+                                    } else if outcome.deleted == 0 {
+                                        let _ = tx.send(Err(format!(
+                                            "Empty Trash failed: {}",
+                                            outcome.failed[0].1
+                                        )));
+                                    } else {
+                                        let _ = tx.send(Err(format!(
+                                            "Emptied {} item(s) from Trash ({} failed: {})",
+                                            outcome.deleted,
+                                            outcome.failed.len(),
+                                            outcome.failed[0].1
+                                        )));
+                                    }
                                 });
                                 glib::timeout_add_local(
                                     std::time::Duration::from_millis(30),
                                     move || match rx.try_recv() {
-                                        Ok(Ok(n)) => {
+                                        Ok(Ok(msg)) => {
                                             w3.sidebar.rebuild_places();
                                             w3.reload_all_panes();
-                                            w3.show_toast(
-                                                &format!("Emptied {n} item(s) from Trash"),
-                                                false,
-                                            );
+                                            w3.show_toast(&msg, false);
                                             glib::ControlFlow::Break
                                         }
                                         Ok(Err(e)) => {
+                                            w3.sidebar.rebuild_places();
+                                            w3.reload_all_panes();
                                             w3.show_toast(&e, false);
                                             glib::ControlFlow::Break
                                         }

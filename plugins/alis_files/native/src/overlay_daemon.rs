@@ -4,16 +4,16 @@ use crate::config::{AppConfig, SortField, SortOrder, config_path, home_dir};
 use crate::disk_usage;
 use crate::fs_ops::{
     self, BulkRenameRule, CaseTransform, ConflictPolicy, TransferProgress, UndoAction, UndoManager,
-    batch_move_pairs, create_entry_yazi, create_file, create_folder, create_symlink,
-    detect_transfer_conflicts, empty_trash, estimate_transfer_bytes, execute_bulk_rename,
-    execute_planned_transfers, plan_transfers, preview_bulk_rename, remove_permanent_batch,
-    rename_single, resolve_symlink_target, restore_from_trash, trash_batch,
+    batch_move_pairs, cleanup_trash_info_for_deleted, create_entry_yazi, create_file,
+    create_folder, create_symlink, detect_transfer_conflicts, empty_trash_partial,
+    estimate_transfer_bytes, execute_bulk_rename, execute_planned_transfers, plan_transfers,
+    preview_bulk_rename, remove_permanent_batch_partial, rename_single, resolve_symlink_target,
+    restore_from_trash, trash_batch,
 };
 use crate::git;
 use crate::model::{
     FileEntry, FileKind, count_all_trash_items, format_permissions, format_size, format_time,
-    is_in_any_trash, is_remote_or_fuse_path, is_trash_dir, read_directory, sort_entries,
-    trash_files_dir,
+    is_remote_or_fuse_path, is_trash_dir, read_directory, sort_entries, trash_files_dir,
 };
 use crate::mounts;
 use crate::properties;
@@ -1365,26 +1365,53 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
         }
         "delete_permanent" => {
             let paths = req_paths(params, "paths")?;
-            let n = paths.len();
-            remove_permanent_batch(&paths)?;
-            for p in &paths {
-                if is_in_any_trash(p)
-                    && let Some(info_p) = crate::model::trash_info_path_for(p)
-                {
-                    let _ = fs::remove_file(info_p);
-                }
+            let outcome = remove_permanent_batch_partial(&paths)?;
+            cleanup_trash_info_for_deleted(&outcome.deleted);
+            if outcome.deleted.is_empty() && !outcome.failed.is_empty() {
+                return Err(format!("Delete failed: {}", outcome.failed[0].1));
             }
+            let errors: Vec<String> = outcome.failed.into_iter().map(|(_, msg)| msg).collect();
+            let msg = if errors.is_empty() {
+                format!("Permanently deleted {} item(s)", outcome.deleted.len())
+            } else {
+                format!(
+                    "Deleted {} item(s) ({} failed: {})",
+                    outcome.deleted.len(),
+                    errors.len(),
+                    errors[0]
+                )
+            };
             Ok(json!({
-                "deleted": n,
-                "message": format!("Permanently deleted {n} item(s)"),
+                "deleted": outcome.deleted.len(),
+                "failed": errors.len(),
+                "errors": errors,
+                "is_error": !errors.is_empty(),
+                "message": msg,
                 "trash_count": count_trash_items(),
             }))
         }
         "empty_trash" => {
-            let n = empty_trash()?;
+            let outcome = empty_trash_partial();
+            if outcome.deleted == 0 && !outcome.failed.is_empty() {
+                return Err(format!("Empty Trash failed: {}", outcome.failed[0].1));
+            }
+            let errors: Vec<String> = outcome.failed.into_iter().map(|(_, msg)| msg).collect();
+            let msg = if errors.is_empty() {
+                format!("Emptied {} item(s) from Trash", outcome.deleted)
+            } else {
+                format!(
+                    "Emptied {} item(s) from Trash ({} failed: {})",
+                    outcome.deleted,
+                    errors.len(),
+                    errors[0]
+                )
+            };
             Ok(json!({
-                "deleted": n,
-                "message": format!("Emptied {n} item(s) from Trash"),
+                "deleted": outcome.deleted,
+                "failed": errors.len(),
+                "errors": errors,
+                "is_error": !errors.is_empty(),
+                "message": msg,
                 "trash_count": count_trash_items(),
             }))
         }
@@ -3471,6 +3498,22 @@ mod tests {
         assert_eq!(st_res["splitActive"], true);
         assert_eq!(st_res["secondaryPath"], base.join("src").to_string_lossy().as_ref());
         assert_eq!(st_res["via"], "socket");
+
+        // `delete_permanent` continues past a failing/missing item and deletes remaining valid items
+        let del_valid = base.join("del_valid.txt");
+        let del_missing = base.join("del_missing.txt");
+        fs::write(&del_valid, "delete-me").unwrap();
+        let del_partial = handle_command(
+            "delete_permanent",
+            &json!({ "paths": [del_missing, del_valid] }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(del_partial["deleted"], 1);
+        assert_eq!(del_partial["failed"], 1);
+        assert_eq!(del_partial["is_error"], true);
+        assert_eq!(del_partial["errors"].as_array().unwrap().len(), 1);
+        assert!(!del_valid.exists());
 
         let _ = fs::remove_dir_all(&base);
     }

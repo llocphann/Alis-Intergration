@@ -860,6 +860,34 @@ pub fn move_path_any_fs(src: &Path, dst: &Path) -> io::Result<()> {
     move_path_any_fs_impl(src, dst, false, false, None)
 }
 
+pub fn format_delete_error_with_fs(path: &Path, err: &io::Error, fstype: Option<&str>) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.display().to_string());
+    let is_fs_corrupt = matches!(err.raw_os_error(), Some(22) | Some(5) | Some(117));
+    let is_ntfs = fstype.is_some_and(|f| matches!(f, "ntfs" | "ntfs3" | "fuse.ntfs" | "fuseblk"));
+    if is_fs_corrupt && is_ntfs {
+        format!("Cannot delete \"{name}\": NTFS metadata error ({err}). Run chkdsk /f on Windows to repair this drive")
+    } else if is_fs_corrupt {
+        format!("Cannot delete \"{name}\": filesystem error ({err})")
+    } else {
+        format!("Cannot delete \"{name}\": {err}")
+    }
+}
+
+pub fn format_delete_error(path: &Path, err: &io::Error) -> String {
+    let fstype = crate::model::fstype_for_path(path);
+    format_delete_error_with_fs(path, err, fstype.as_deref())
+}
+
+#[derive(Debug, Default)]
+pub struct BatchDeleteOutcome {
+    pub deleted: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
 pub fn remove_permanent(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
@@ -869,19 +897,38 @@ pub fn remove_permanent(path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn remove_permanent_batch(paths: &[PathBuf]) -> Result<(), String> {
+/// Permanently deletes `paths` without aborting early when individual items fail
+/// (for example due to filesystem metadata corruption), retrying owned read-only trees first.
+pub fn remove_permanent_batch_partial(paths: &[PathBuf]) -> Result<BatchDeleteOutcome, String> {
     for p in paths {
         if p.as_os_str().is_empty() || p == Path::new("/") {
             return Err("Refusing unsafe permanent delete target".into());
         }
     }
+    let mut outcome = BatchDeleteOutcome::default();
     let mut denied: Vec<&PathBuf> = Vec::new();
     for p in paths {
-        if let Err(e) = remove_permanent(p) {
-            if is_permission_error(&e) {
-                denied.push(p);
-            } else {
-                return Err(format!("Delete failed: {e}"));
+        match remove_permanent(p) {
+            Ok(()) => outcome.deleted.push(p.clone()),
+            Err(e) if is_permission_error(&e) => {
+                let is_owned_dir = fs::symlink_metadata(p)
+                    .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if is_owned_dir {
+                    make_tree_writable(p);
+                    match remove_permanent(p) {
+                        Ok(()) => outcome.deleted.push(p.clone()),
+                        Err(retry_err) if is_permission_error(&retry_err) => denied.push(p),
+                        Err(retry_err) => {
+                            outcome.failed.push((p.clone(), format_delete_error(p, &retry_err)));
+                        }
+                    }
+                } else {
+                    denied.push(p);
+                }
+            }
+            Err(e) => {
+                outcome.failed.push((p.clone(), format_delete_error(p, &e)));
             }
         }
     }
@@ -889,12 +936,49 @@ pub fn remove_permanent_batch(paths: &[PathBuf]) -> Result<(), String> {
         let mut args: Vec<OsString> = Vec::with_capacity(denied.len() + 2);
         args.push(OsString::from("-rf"));
         args.push(OsString::from("--"));
-        for p in denied {
+        for p in &denied {
             args.push(p.as_os_str().to_os_string());
         }
-        run_pkexec("rm", &args)?;
+        match run_pkexec("rm", &args) {
+            Ok(()) => {
+                for p in denied {
+                    if !path_exists_or_symlink(p) {
+                        outcome.deleted.push(p.clone());
+                    } else {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| p.display().to_string());
+                        outcome.failed.push((
+                            p.clone(),
+                            format!("Cannot delete \"{name}\": item still exists after elevated removal"),
+                        ));
+                    }
+                }
+            }
+            Err(pk_err) => {
+                for p in denied {
+                    if !path_exists_or_symlink(p) {
+                        outcome.deleted.push(p.clone());
+                    } else {
+                        outcome.failed.push((p.clone(), pk_err.clone()));
+                    }
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(outcome)
+}
+
+/// Removes `.trashinfo` sidecars for any successfully deleted paths inside an XDG/mount Trash.
+pub fn cleanup_trash_info_for_deleted(deleted: &[PathBuf]) {
+    for p in deleted {
+        if crate::model::is_in_any_trash(p)
+            && let Some(info_p) = crate::model::trash_info_path_for(p)
+        {
+            let _ = fs::remove_file(info_p);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1408,33 +1492,99 @@ pub fn restore_from_trash(trash_item: &Path) -> Result<PathBuf, String> {
     restore_trashed_record(&rec)
 }
 
-pub fn empty_trash() -> Result<usize, String> {
-    let mut total_deleted = 0usize;
+#[derive(Debug, Default)]
+pub struct EmptyTrashOutcome {
+    pub deleted: usize,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Removes orphan `.trashinfo` files in `info_dir` whose matching entry in `files_dir` is gone.
+fn cleanup_orphan_trash_info_in(
+    files_dir: &Path,
+    info_dir: &Path,
+    surviving_names: &HashSet<OsString>,
+) {
+    if !info_dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(info_dir) else {
+        return;
+    };
+    let mut orphan_infos: Vec<PathBuf> = Vec::new();
+    for entry in rd.flatten() {
+        let info_p = entry.path();
+        let fname = entry.file_name();
+        let Some(fname_str) = fname.to_str() else {
+            continue;
+        };
+        let Some(stem) = fname_str.strip_suffix(".trashinfo") else {
+            continue;
+        };
+        let stem_os = OsStr::new(stem);
+        if surviving_names.contains(stem_os) {
+            continue;
+        }
+        let item_path = files_dir.join(stem_os);
+        // Preserve `.trashinfo` if the data entry exists OR returns non-NotFound (e.g. corrupt EINVAL).
+        let is_missing = matches!(
+            fs::symlink_metadata(&item_path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        );
+        if is_missing {
+            orphan_infos.push(info_p);
+        }
+    }
+    if !orphan_infos.is_empty() {
+        let _ = remove_permanent_batch_partial(&orphan_infos);
+    }
+}
+
+/// Empties all discovered home and external-mount Trash directories, deleting valid items even
+/// if an individual item fails (e.g. corrupt NTFS MFT entry) and preserving surviving `.trashinfo`.
+pub fn empty_trash_partial() -> EmptyTrashOutcome {
+    let mut out = EmptyTrashOutcome::default();
     for (trash_root, _) in crate::model::all_trash_roots() {
         let files_dir = trash_root.join("files");
         let info_dir = trash_root.join("info");
-        let mut paths = Vec::new();
+        let mut surviving_names: HashSet<OsString> = HashSet::new();
         if files_dir.is_dir()
             && let Ok(rd) = fs::read_dir(&files_dir)
         {
-            for entry in rd.flatten() {
-                paths.push(entry.path());
-            }
+            let paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
             if !paths.is_empty() {
-                remove_permanent_batch(&paths)?;
-                total_deleted += paths.len();
+                match remove_permanent_batch_partial(&paths) {
+                    Ok(batch) => {
+                        out.deleted += batch.deleted.len();
+                        cleanup_trash_info_for_deleted(&batch.deleted);
+                        for (p, msg) in batch.failed {
+                            let raced_missing = !path_exists_or_symlink(&p)
+                                && matches!(
+                                    fs::symlink_metadata(&p),
+                                    Err(e) if e.kind() == io::ErrorKind::NotFound
+                                );
+                            if raced_missing {
+                                continue;
+                            }
+                            if let Some(name) = p.file_name() {
+                                surviving_names.insert(name.to_os_string());
+                            }
+                            out.failed.push((p, msg));
+                        }
+                    }
+                    Err(msg) => {
+                        for p in &paths {
+                            if let Some(name) = p.file_name() {
+                                surviving_names.insert(name.to_os_string());
+                            }
+                        }
+                        out.failed.push((files_dir.clone(), msg));
+                    }
+                }
             }
         }
-        if info_dir.is_dir()
-            && let Ok(rd) = fs::read_dir(&info_dir)
-        {
-            let info_paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            if !info_paths.is_empty() {
-                let _ = remove_permanent_batch(&info_paths);
-            }
-        }
+        cleanup_orphan_trash_info_in(&files_dir, &info_dir, &surviving_names);
     }
-    Ok(total_deleted)
+    out
 }
 
 pub fn create_symlink(
@@ -2253,6 +2403,69 @@ mod tests {
         let mm_res = copy_recursive_impl(&mm_src, &dst_dir.join("folder"), true, false, None);
         assert!(mm_res.is_err());
         assert_eq!(fs::read_to_string(dst_dir.join("folder/sub/keep.txt")).unwrap(), "safe");
+
+        // Partial batch delete does NOT abort on failing item and deletes valid items before & after it
+        let pdel_dir = dir.join("partial_delete");
+        fs::create_dir_all(&pdel_dir).unwrap();
+        let valid_before = pdel_dir.join("valid_before.txt");
+        let missing_mid = pdel_dir.join("missing_mid.txt");
+        let valid_after = pdel_dir.join("valid_after.txt");
+        fs::write(&valid_before, "ok1").unwrap();
+        fs::write(&valid_after, "ok2").unwrap();
+        let batch_out = remove_permanent_batch_partial(&[
+            valid_before.clone(),
+            missing_mid.clone(),
+            valid_after.clone(),
+        ])
+        .unwrap();
+        assert_eq!(batch_out.deleted, vec![valid_before.clone(), valid_after.clone()]);
+        assert_eq!(batch_out.failed.len(), 1);
+        assert_eq!(batch_out.failed[0].0, missing_mid);
+        assert!(!valid_before.exists() && !valid_after.exists());
+
+        // Owned read-only (0o555) directory is deleted without pkexec
+        let ro_del = dir.join("ro_delete");
+        fs::create_dir_all(&ro_del).unwrap();
+        fs::write(ro_del.join("inner.txt"), "data").unwrap();
+        fs::set_permissions(&ro_del, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_out = remove_permanent_batch_partial(std::slice::from_ref(&ro_del)).unwrap();
+        assert_eq!(ro_out.deleted, vec![ro_del.clone()]);
+        assert!(ro_out.failed.is_empty());
+        assert!(!ro_del.exists());
+
+        // Actionable NTFS metadata error formatting for EINVAL (os error 22)
+        let einval = io::Error::from_raw_os_error(22);
+        let ntfs_msg = format_delete_error_with_fs(
+            Path::new("/mnt/win/.Trash-1000/files/corrupt_i30"),
+            &einval,
+            Some("ntfs3"),
+        );
+        assert!(ntfs_msg.contains("corrupt_i30"));
+        assert!(ntfs_msg.contains("NTFS metadata error"));
+        assert!(ntfs_msg.contains("chkdsk /f"));
+        let ext4_msg = format_delete_error_with_fs(
+            Path::new("/tmp/bad_entry"),
+            &einval,
+            Some("ext4"),
+        );
+        assert!(ext4_msg.contains("bad_entry"));
+        assert!(ext4_msg.contains("filesystem error"));
+        assert!(!ext4_msg.contains("chkdsk"));
+
+        // Orphan trashinfo cleanup removes sidecar only when trashed data entry is gone
+        let orphan_files = fake_trash.join("files");
+        let orphan_info = fake_trash.join("info");
+        let surv_file = orphan_files.join("keep_me.txt");
+        let surv_info = orphan_info.join("keep_me.txt.trashinfo");
+        let gone_info = orphan_info.join("already_gone.txt.trashinfo");
+        fs::write(&surv_file, "keep").unwrap();
+        fs::write(&surv_info, "[Trash Info]\nPath=keep_me.txt\n").unwrap();
+        fs::write(&gone_info, "[Trash Info]\nPath=already_gone.txt\n").unwrap();
+        let mut surv_set = HashSet::new();
+        surv_set.insert(OsString::from("keep_me.txt"));
+        cleanup_orphan_trash_info_in(&orphan_files, &orphan_info, &surv_set);
+        assert!(surv_info.exists(), "surviving trash item must keep its .trashinfo");
+        assert!(!gone_info.exists(), "orphan .trashinfo must be cleaned up");
 
         let _ = fs::remove_dir_all(&dir);
     }

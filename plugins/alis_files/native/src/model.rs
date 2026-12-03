@@ -324,26 +324,41 @@ fn is_remote_or_fuse_fstype(lower: &str, path: &Path) -> bool {
     false
 }
 
+/// Selects the filesystem type (lowercased) for `path` from `(mountpoint, fstype)` pairs using longest prefix match.
+pub(crate) fn fstype_for_path_in_mounts(path: &Path, mounts: &[(PathBuf, String)]) -> Option<String> {
+    let mut best_len = 0usize;
+    let mut best_fs: Option<String> = None;
+    for (mp, fstype) in mounts {
+        if path.starts_with(mp) {
+            let len = mp.as_os_str().len();
+            if len >= best_len {
+                best_len = len;
+                best_fs = Some(fstype.to_ascii_lowercase());
+            }
+        }
+    }
+    best_fs
+}
+
+/// Returns the lowercased kernel filesystem type owning `path` (e.g. `"ext4"`, `"ntfs3"`).
+pub fn fstype_for_path(path: &Path) -> Option<String> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mounts = parse_mountinfo_entries();
+    fstype_for_path_in_mounts(&abs, &mounts)
+}
+
 /// Returns true when `path` resides on a remote, network, or slow userspace FUSE mount
 /// (e.g. sshfs, gvfsd-fuse, rclone, cifs/smb, nfs, mtp) where aggressive inotify watching
 /// or thumbnail generation should be skipped to prevent stalls.
 pub fn is_remote_or_fuse_path(path: &Path) -> bool {
-    let mounts = parse_mountinfo_entries();
-    let mut best_len = 0usize;
-    let mut best_fs: Option<String> = None;
-    for (mp, fstype) in mounts {
-        if path.starts_with(&mp) {
-            let len = mp.as_os_str().len();
-            if len >= best_len {
-                best_len = len;
-                best_fs = Some(fstype);
-            }
-        }
-    }
-    let Some(fs_type) = best_fs else {
+    let Some(fs_type) = fstype_for_path(path) else {
         return false;
     };
-    is_remote_or_fuse_fstype(&fs_type.to_ascii_lowercase(), path)
+    is_remote_or_fuse_fstype(&fs_type, path)
 }
 
 /// Bounded check for whether a folder contains at least one audio track (up to 2 levels, 128 entries).
@@ -740,5 +755,27 @@ mod tests {
         assert!(!mk(false, false, 0o644).is_executable());
         assert!(!mk(true, false, 0o755).is_executable());
         assert!(!mk(false, true, 0o755).is_executable());
+    }
+
+    #[test]
+    fn fstype_for_path_picks_longest_mountpoint_prefix() {
+        let mounts = vec![
+            (PathBuf::from("/"), "ext4".to_string()),
+            (PathBuf::from("/home"), "ext4".to_string()),
+            (PathBuf::from("/home/user/Shared_Documents"), "ntfs3".to_string()),
+        ];
+        assert_eq!(
+            fstype_for_path_in_mounts(
+                Path::new("/home/user/Shared_Documents/.Trash-1000/files/x"),
+                &mounts
+            )
+            .as_deref(),
+            Some("ntfs3")
+        );
+        assert_eq!(
+            fstype_for_path_in_mounts(Path::new("/home/user/.local/share/Trash/files/x"), &mounts)
+                .as_deref(),
+            Some("ext4")
+        );
     }
 }
