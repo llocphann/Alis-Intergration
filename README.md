@@ -1,12 +1,17 @@
 # Alis-Intergration
 
+[![Last Commit](https://img.shields.io/github/last-commit/llocphann/Alis-Intergration?style=for-the-badge&label=LAST%20COMMIT&labelColor=1e202b&color=8ad7eb&logo=git&logoColor=cad3f5)](https://github.com/llocphann/Alis-Intergration/commits)
+[![Stars](https://img.shields.io/github/stars/llocphann/Alis-Intergration?style=for-the-badge&label=STARS&labelColor=1e202b&color=86dbd7&logo=starship&logoColor=cad3f5)](https://github.com/llocphann/Alis-Intergration/stargazers)
+[![Repo Size](https://img.shields.io/github/repo-size/llocphann/Alis-Intergration?style=for-the-badge&label=SIZE&labelColor=1e202b&color=86dbce&logo=files&logoColor=cad3f5)](https://github.com/llocphann/Alis-Intergration)
+[![License](https://img.shields.io/github/license/llocphann/Alis-Intergration?style=for-the-badge&label=LICENSE&labelColor=1e202b&color=86dbc0&logo=gnu&logoColor=cad3f5)](LICENSE)
+
 Optional workspace, study, fitness, and hardware integration plugins for the [**Alis**](https://github.com/llocphann/Alis) Wayland desktop shell (`hostApi: 1`). Every plugin is optional and disabled by default until you install and enable it.
 
 ## Included Plugins
 
 ### Nexus Knowledge Workspace (`nexus`)
 
-Browse and edit your Markdown vault inside Alis with an Obsidian-style Soft Folder Tree, Tag Wrangler+ sidebar, 2D/3D Vault & Local Graph with virtual `#tag` hubs, Homepage overview, Daily Schedule, Obsidian Calendar with dual word-count & task indicators, interactive 3D Globe with smooth zoomed-in street/building Map mode & Alis auto-theming, Canvas board with inline Note Picker, Markdown editing shortcuts (`Ctrl+B`, `Ctrl+I`, `Ctrl+K`, smart list Enter) with external-edit conflict protection, persistent `alis-nexus --serve` vault & native revision-history backend, redesigned Bases decks, Quicknotes, Todo sync, native Wayland clipboard image paste, and adaptive Alis Vault theming.
+Browse and edit your Markdown vault inside Alis with stable workspace tab order & multi-tab session restoration, an Obsidian-style Soft Folder Tree, Tag Wrangler+ sidebar, 2D/3D Vault & Local Graph with virtual `#tag` hubs, Homepage overview, Daily Schedule, Obsidian Calendar with dual word-count & task indicators, interactive 3D Globe with smooth zoomed-in street/building Map mode & Alis auto-theming, Canvas board with inline Note Picker, Markdown editing shortcuts (`Ctrl+B`, `Ctrl+I`, `Ctrl+K`, smart list Enter) with external-edit conflict protection, persistent `alis-nexus --serve` vault & native revision-history backend, redesigned Bases decks, Quicknotes, Todo sync, native Wayland clipboard image paste, and adaptive Alis Vault theming.
 
 <p align="center">
   <img src="docs/screenshots/nexus-workspace.png" alt="Nexus Workspace showing file tree, Vault Mini-Graph, Homepage overview, 3D Globe, and Today timeline" width="100%" />
@@ -66,4 +71,17 @@ python3 scripts/install.py uninstall
 
 ---
 
-- **License:** GPL-3.0-or-later; optional plugin isolation preserved.
+## Star History
+
+<a href="https://www.star-history.com/#llocphann/Alis-Intergration&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=llocphann/Alis-Intergration&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=llocphann/Alis-Intergration&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=llocphann/Alis-Intergration&type=Date" />
+  </picture>
+</a>
+
+---
+
+- **Development Environment:** Developed on a ThinkPad T14 Gen 4 (Arch Linux / Niri) alongside **Alis** (`dev` / `stable`).
+- **License:** GPL-3.0-or-later; optional plugin isolation preserved. See [LICENSE](LICENSE).
