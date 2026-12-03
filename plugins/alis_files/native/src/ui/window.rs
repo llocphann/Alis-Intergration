@@ -8,7 +8,7 @@ use crate::fs_ops::{
     create_entry_yazi, create_file, create_folder, create_symlink, detect_transfer_conflicts,
     empty_trash_partial, estimate_transfer_bytes, execute_planned_transfers, plan_transfers,
     remove_permanent_batch_partial, rename_single, resolve_symlink_target, restore_from_trash,
-    trash_batch,
+    trash_batch_partial,
 };
 use crate::model::{FileEntry, format_size, is_trash_dir, trash_files_dir};
 use crate::ui::dialogs::{
@@ -93,6 +93,7 @@ pub struct AlisFilesWindow {
     canvas_card: gtk4::Box,
     tab_strip: gtk4::Box,
     window_tabs: Rc<RefCell<Vec<WindowTab>>>,
+    closed_tabs: Rc<RefCell<Vec<PathBuf>>>,
     active_tab_idx: Rc<Cell<usize>>,
     primary_pane: BrowserPane,
     secondary_pane: BrowserPane,
@@ -598,6 +599,7 @@ impl AlisFilesWindow {
                 left: TabState::new(start_dir),
                 right: None,
             }])),
+            closed_tabs: Rc::new(RefCell::new(Vec::new())),
             active_tab_idx: Rc::new(Cell::new(0)),
             primary_pane,
             secondary_pane,
@@ -1184,9 +1186,41 @@ impl AlisFilesWindow {
         }
     }
 
+    fn push_closed_tab(&self, path: PathBuf) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let mut stack = self.closed_tabs.borrow_mut();
+        stack.push(path);
+        if stack.len() > 20 {
+            let excess = stack.len() - 20;
+            stack.drain(0..excess);
+        }
+    }
+
+    fn reopen_closed_tab(&self) {
+        let target = {
+            let mut stack = self.closed_tabs.borrow_mut();
+            let mut found = None;
+            while let Some(p) = stack.pop() {
+                if p.is_dir() || is_trash_dir(&p) {
+                    found = Some(p);
+                    break;
+                }
+            }
+            found
+        };
+        if let Some(dir) = target {
+            self.open_new_tab(dir);
+        } else {
+            self.show_toast("No recently closed tabs", false);
+        }
+    }
+
     fn close_window_tab_side(&self, idx: usize, close_right: Option<bool>) {
         self.sync_active_window_tab_from_panes();
         let mut focus_sec = false;
+        let mut closed_paths: Vec<PathBuf> = Vec::new();
         let changed = {
             let mut tabs = self.window_tabs.borrow_mut();
             if idx >= tabs.len() {
@@ -1197,12 +1231,19 @@ impl AlisFilesWindow {
                 } else {
                     let right = tabs[idx].right.take().unwrap();
                     if !right_side {
+                        closed_paths.push(tabs[idx].left.path.clone());
                         tabs[idx].left = right;
+                    } else {
+                        closed_paths.push(right.path.clone());
                     }
                     true
                 }
             } else if tabs.len() > 1 {
-                tabs.remove(idx);
+                let removed = tabs.remove(idx);
+                if let Some(right) = removed.right {
+                    closed_paths.push(right.path);
+                }
+                closed_paths.push(removed.left.path);
                 let cur = self.active_tab_idx.get();
                 let next = if idx < cur {
                     cur - 1
@@ -1216,6 +1257,9 @@ impl AlisFilesWindow {
                 false
             }
         };
+        for p in closed_paths {
+            self.push_closed_tab(p);
+        }
         if changed {
             self.apply_active_window_tab(focus_sec);
         }
@@ -2499,31 +2543,46 @@ impl AlisFilesWindow {
         let w = self.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(trash_batch(&paths));
+            let _ = tx.send(trash_batch_partial(&paths));
         });
         glib::timeout_add_local(std::time::Duration::from_millis(30), move || match rx.try_recv() {
-            Ok(Ok(records)) => {
-                if !records.is_empty() {
-                    let n = records.len();
-                    let undo_items: Vec<_> = records
-                        .into_iter()
-                        .filter(|r| !r.trash_file.as_os_str().is_empty())
-                        .collect();
-                    let can_undo_trash = !undo_items.is_empty();
-                    if can_undo_trash {
-                        let un = undo_items.len();
-                        w.state.borrow().push_undo(UndoAction::Trashed {
-                            label: format!("Trash {un} item(s)"),
-                            items: undo_items,
-                        });
+            Ok(Ok(outcome)) => {
+                let n = outcome.trashed.len();
+                let undo_items: Vec<_> = outcome
+                    .trashed
+                    .into_iter()
+                    .filter(|r| !r.trash_file.as_os_str().is_empty())
+                    .collect();
+                let can_undo_trash = !undo_items.is_empty();
+                if can_undo_trash {
+                    let un = undo_items.len();
+                    w.state.borrow().push_undo(UndoAction::Trashed {
+                        label: format!("Trash {un} item(s)"),
+                        items: undo_items,
+                    });
+                }
+                w.sidebar.rebuild_places();
+                w.reload_all_panes();
+                if outcome.failed.is_empty() {
+                    if n > 0 {
+                        w.show_toast(&format!("Moved {n} item(s) to Trash"), can_undo_trash);
                     }
-                    w.sidebar.rebuild_places();
-                    w.reload_all_panes();
-                    w.show_toast(&format!("Moved {n} item(s) to Trash"), can_undo_trash);
+                } else if n == 0 {
+                    w.show_toast(&format!("Trash failed: {}", outcome.failed[0].1), false);
+                } else {
+                    w.show_toast(
+                        &format!(
+                            "Moved {n} item(s) to Trash ({} failed: {})",
+                            outcome.failed.len(),
+                            outcome.failed[0].1
+                        ),
+                        can_undo_trash,
+                    );
                 }
                 glib::ControlFlow::Break
             }
             Ok(Err(err)) => {
+                w.sidebar.rebuild_places();
                 w.reload_all_panes();
                 w.show_toast(&err, false);
                 glib::ControlFlow::Break
@@ -3963,6 +4022,10 @@ impl AlisFilesWindow {
         }
         {
             let w = w.clone();
+            add_cmd("Reopen Closed Tab", "Restore the most recently closed folder tab (Ctrl+Shift+T)", "tab-new-symbolic", Rc::new(move || w.reopen_closed_tab()));
+        }
+        {
+            let w = w.clone();
             add_cmd("Undo Last File Operation", "Revert move, rename, copy, or trash (Ctrl+Z)", "edit-undo-symbolic", Rc::new(move || w.perform_undo()));
         }
 
@@ -4137,6 +4200,7 @@ impl AlisFilesWindow {
                 self.open_new_tab(cur);
             }
             KeyCommand::CloseTab => self.close_active_tab_or_half(),
+            KeyCommand::ReopenClosedTab => self.reopen_closed_tab(),
             KeyCommand::PrevTab => self.prev_window_tab(),
             KeyCommand::NextTab => self.next_window_tab(),
             KeyCommand::SwitchTab(idx) => self.switch_to_window_tab(idx, false),

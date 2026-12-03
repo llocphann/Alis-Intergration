@@ -1482,11 +1482,39 @@ Item {
             root.switchTab((root.activeTab - 1 + root.tabs.length) % root.tabs.length, false);
     }
 
+    property var closedTabs: []
+
+    function _pushClosedTab(path: string): void {
+        const clean = String(path ?? "").trim();
+        if (!clean)
+            return;
+        const next = Array.isArray(root.closedTabs) ? root.closedTabs.slice() : [];
+        next.push(clean);
+        if (next.length > 20)
+            next.splice(0, next.length - 20);
+        root.closedTabs = next;
+    }
+
+    function reopenClosedTab(): bool {
+        const stack = Array.isArray(root.closedTabs) ? root.closedTabs.slice() : [];
+        if (stack.length === 0) {
+            root.showToast("No recently closed tabs", false);
+            return false;
+        }
+        const path = String(stack.pop() ?? "").trim();
+        root.closedTabs = stack;
+        if (!path)
+            return false;
+        root.newTab(path);
+        return true;
+    }
+
     function closeTabHalf(idx: int, side: string): void {
         const t = root.tabs.slice();
         if (idx < 0 || idx >= t.length || !t[idx].split)
             return;
         const slot = t[idx];
+        root._pushClosedTab(side === "left" ? String(slot.path ?? "") : String(slot.split?.path ?? ""));
         if (side === "left") {
             const rightNode = slot.split;
             t[idx] = Object.assign({}, rightNode, { split: null });
@@ -1512,6 +1540,10 @@ Item {
         if (root.tabs.length <= 1)
             return;
         const t = root.tabs.slice();
+        const removed = t[idx];
+        if (removed?.split?.path)
+            root._pushClosedTab(String(removed.split.path));
+        root._pushClosedTab(String(removed?.path ?? ""));
         t.splice(idx, 1);
         const curActive = root.activeTab;
         const nextIdx = Math.max(0, Math.min(idx < curActive ? curActive - 1 : curActive, t.length - 1));
@@ -1892,6 +1924,7 @@ Item {
         if (arr.length === 0) return;
         root._sendRpc("trash", { paths: arr }, (data, err) => {
             if (err) {
+                root.refresh();
                 if (typeof onDone === "function")
                     onDone(null, err);
                 return;
@@ -1900,7 +1933,8 @@ Item {
             root.canUndo = Boolean(data.can_undo);
             root.canRedo = Boolean(data.can_redo);
             root.refresh();
-            root.showToast(String(data.message ?? "Moved to Trash"), root.canUndo);
+            const hasErrors = Boolean(data.is_error) || (Array.isArray(data.errors) && data.errors.length > 0);
+            root.showToast(String(data.message ?? "Moved to Trash"), root.canUndo, hasErrors);
             if (typeof onDone === "function")
                 onDone(data, null);
         });
@@ -1925,7 +1959,10 @@ Item {
         const arr = Array.isArray(paths) ? paths : root.activeSelectedPaths;
         if (arr.length === 0) return;
         root._sendRpc("restore", { paths: arr }, (data, err) => {
-            if (err) return;
+            if (err) {
+                root.refresh();
+                return;
+            }
             root.trashCount = Number(data.trash_count ?? root.trashCount);
             root.canUndo = Boolean(data.can_undo);
             root.canRedo = Boolean(data.can_redo);

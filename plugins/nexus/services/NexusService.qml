@@ -85,6 +85,7 @@ Item {
     property bool _usingTemporaryOverlayMode: false
     property string activeView: "homepage" // "homepage" | "document" | "graph" | "collection" | "canvas" | "database"
     property var openTabs: [] // [{ relPath, title, category, pinned }]
+    property var closedTabs: [] // [relPath] (capped at 20, LIFO)
     property string secondaryPath: ""
     property var secondaryDoc: null
     property bool splitPaneOpen: false
@@ -298,6 +299,7 @@ Item {
         { "id": "toggleWindowMode", "obsidianId": "workspaces:save-and-load", "obsidianCommand": "workspaces:save-and-load", "title": "Toggle Overlay / Window Mode", "category": "Workspace", "defaultKey": "Alt+P", "description": "Switch between bottom Screen Edge overlay and floating window" },
         { "id": "resetWorkspaceLayout", "obsidianId": "workspaces:open-modal", "obsidianCommand": "workspaces:open-modal", "title": "Reset Workspace Layout", "category": "Workspace", "defaultKey": "Alt+Shift+P", "description": "Reset sidebar widths and card positions to defaults" },
         { "id": "closeNexus", "obsidianId": "workspace:close", "obsidianCommand": "workspace:close", "title": "Close Note / Close Nexus", "category": "Workspace", "defaultKey": "Alt+W", "description": "Return to Homepage from note, or close Nexus" },
+        { "id": "reopenClosedTab", "obsidianId": "workspace:undo-close-pane", "obsidianCommand": "workspace:undo-close-pane", "title": "Reopen Closed Tab", "category": "Workspace", "defaultKey": "Ctrl+Shift+T", "description": "Reopen the most recently closed note tab" },
         { "id": "openSettings", "obsidianId": "app:open-settings", "obsidianCommand": "app:open-settings", "title": "Open Nexus Settings", "category": "Workspace", "defaultKey": "Alt+,", "description": "Open Alis Settings on the Integrations → Nexus page" },
         { "id": "newNote", "obsidianId": "workspace:new-tab", "obsidianCommand": "workspace:new-tab", "title": "Create New Note", "category": "Notes", "defaultKey": "Ctrl+T", "description": "Create a new Markdown note (also Alt+Shift+N)" },
         { "id": "newZettelkasten", "obsidianId": "zk-prefixer", "obsidianCommand": "zk-prefixer", "title": "New Zettelkasten Note", "category": "Notes", "defaultKey": "Ctrl+N", "description": "Create a timestamped Zettelkasten note" },
@@ -1369,12 +1371,48 @@ Item {
         root.openFile(clean, true);
     }
 
+    function _pushClosedTab(relPath: string): void {
+        const clean = String(relPath ?? "").trim();
+        if (!clean)
+            return;
+        const next = Array.isArray(root.closedTabs) ? root.closedTabs.slice() : [];
+        next.push(clean);
+        if (next.length > 20)
+            next.splice(0, next.length - 20);
+        root.closedTabs = next;
+    }
+
+    function reopenClosedTab(): bool {
+        const stack = Array.isArray(root.closedTabs) ? root.closedTabs.slice() : [];
+        const files = Array.isArray(root.flatFiles) ? root.flatFiles : [];
+        const hasIndex = files.length > 0;
+        let target = "";
+        while (stack.length > 0) {
+            const candidate = String(stack.pop() ?? "").trim();
+            if (!candidate)
+                continue;
+            if (hasIndex && !files.some(f => String(f?.relPath ?? "") === candidate))
+                continue;
+            target = candidate;
+            break;
+        }
+        root.closedTabs = stack;
+        if (!target) {
+            root.vimStatusMessage = "No recently closed tabs";
+            return false;
+        }
+        root.openFile(target, true);
+        root.vimStatusMessage = "Reopened: " + target;
+        return true;
+    }
+
     function closeTab(relPath: string): void {
         const clean = String(relPath ?? "").trim();
         const list = Array.isArray(root.openTabs) ? root.openTabs : [];
         const idx = list.findIndex(t => String(t?.relPath ?? "") === clean);
         if (idx === -1)
             return;
+        root._pushClosedTab(String(list[idx]?.relPath ?? clean));
         const next = list.slice();
         next.splice(idx, 1);
         root.openTabs = next;
@@ -4838,6 +4876,7 @@ Item {
         root.flatFiles = (Array.isArray(root.flatFiles) ? root.flatFiles : []).filter(f => !isMatch(f?.relPath));
         root.recentNotes = (Array.isArray(root.recentNotes) ? root.recentNotes : []).filter(f => !isMatch(f?.relPath));
         root.historyBack = (Array.isArray(root.historyBack) ? root.historyBack : []).filter(m => !isMatch(m));
+        root.closedTabs = (Array.isArray(root.closedTabs) ? root.closedTabs : []).filter(p => !isMatch(p));
         const prevCols = root.collections ?? ({});
         const nextCols = {};
         const colKeys = Object.keys(prevCols);
@@ -5226,6 +5265,8 @@ Item {
                 root.close();
             }
             return true;
+        case "reopenClosedTab":
+            return root.reopenClosedTab();
         case "openSettings":
             HostServices.SettingsNavigation.openSection("alis-intergration", "Alis Nexus", "");
             return true;

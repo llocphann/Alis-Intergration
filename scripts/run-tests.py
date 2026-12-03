@@ -78,6 +78,7 @@ def build_checks(tmp_root: Path, host_root: Path | None, companion_root: Path | 
         {"name": "test-local-music-lean-qml.py", "group": "fast", "cmd": py("test-local-music-lean-qml.py")},
         {"name": "test-parity-and-hygiene.py", "group": "fast", "cmd": py("test-parity-and-hygiene.py")},
         {"name": "test-wave-l-integration.py", "group": "fast", "cmd": py("test-wave-l-integration.py")},
+        {"name": "test-boost-qol-tabs-and-music.py", "group": "fast", "cmd": py("test-boost-qol-tabs-and-music.py")},
         {"name": "test-qml.py", "group": "fast", "cmd": py("test-qml.py")},
         # Quickshell / Wayland runtime suites
         {"name": "test-zettelkasten-failure-runtime.py", "group": "runtime", "cmd": py("test-zettelkasten-failure-runtime.py")},

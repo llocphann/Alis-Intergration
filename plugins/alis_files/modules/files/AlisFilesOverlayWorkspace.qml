@@ -1403,6 +1403,7 @@ FocusScope {
             if (ps.length > 0) root.files.pinToDesktop(ps);
             else if (root.files) root.files.showToast(Translation.tr("Select item(s) to pin to Desktop"), false);
         });
+        add("cmd", "history", Translation.tr("Reopen Closed Tab (Ctrl+Shift+T)"), Translation.tr("Restore recently closed folder tab"), () => root.files.reopenClosedTab());
         add("cmd", "vertical_split", Translation.tr("Toggle Split View (F3)"), Translation.tr("Side-by-side dual panes"), () => root.files.toggleSplitView());
         add("cmd", "right_panel_open", Translation.tr("Toggle Inspector (Ctrl+I)"), Translation.tr("Preview & live properties"), () => root.files.toggleInspector());
         add("cmd", "visibility", Translation.tr("Toggle Hidden Files (Ctrl+H)"), Translation.tr("Show or hide dotfiles"), () => root.files.toggleHidden());
@@ -2052,6 +2053,7 @@ FocusScope {
                 Qt.callLater(() => { if (!root._destroyed && filterField) filterField.forceActiveFocus(); });
                 return true;
             }
+            if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }
             if (key === Qt.Key_T) { root.files.newTab(""); return true; }
             if (key === Qt.Key_W) { root.files.closeTab(root.files.activeTabIndex); return true; }
             if (key === Qt.Key_Backtab) { root.files.prevTab(); return true; }
@@ -2095,6 +2097,7 @@ FocusScope {
                 }
             }
             if (key === Qt.Key_Return || key === Qt.Key_Enter) { root.openPropertiesForSelection(); return true; }
+            if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }
             if (key === Qt.Key_T) { root.files.newTab(""); return true; }
             if (key === Qt.Key_W) { root.files.closeTab(root.files.activeTabIndex); return true; }
             if (key >= Qt.Key_1 && key <= Qt.Key_9) {

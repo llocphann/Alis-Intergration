@@ -50,6 +50,7 @@ pub enum KeyCommand {
     OpenCommandPalette,
     NewTab,
     CloseTab,
+    ReopenClosedTab,
     PrevTab,
     NextTab,
     SwitchTab(usize),
@@ -126,6 +127,7 @@ impl VimKeyState {
                 }
                 gdk::Key::l | gdk::Key::L => return Some(KeyCommand::FocusPathBar),
                 gdk::Key::f | gdk::Key::F => return Some(KeyCommand::FocusFilter),
+                gdk::Key::t | gdk::Key::T if shift => return Some(KeyCommand::ReopenClosedTab),
                 gdk::Key::t | gdk::Key::T => return Some(KeyCommand::NewTab),
                 gdk::Key::w | gdk::Key::W => return Some(KeyCommand::CloseTab),
                 gdk::Key::h | gdk::Key::H => return Some(KeyCommand::ToggleHidden),
@@ -171,6 +173,7 @@ impl VimKeyState {
                 gdk::Key::j | gdk::Key::J => Some(KeyCommand::FocusPaneDown),
                 gdk::Key::k | gdk::Key::K => Some(KeyCommand::FocusPaneUp),
                 gdk::Key::l | gdk::Key::L => Some(KeyCommand::FocusPaneRight),
+                gdk::Key::t | gdk::Key::T if shift => Some(KeyCommand::ReopenClosedTab),
                 gdk::Key::t | gdk::Key::T => Some(KeyCommand::NewTab),
                 gdk::Key::w | gdk::Key::W => Some(KeyCommand::CloseTab),
                 gdk::Key::_1 | gdk::Key::KP_1 => Some(KeyCommand::SwitchTab(0)),
@@ -577,6 +580,21 @@ mod tests {
         assert_eq!(
             st.interpret(gdk::Key::_9, gdk::ModifierType::empty(), true, false, false),
             Some(KeyCommand::SwitchTab(8))
+        );
+        // Ctrl+T opens a new tab; Ctrl+Shift+T reopens the most recently closed tab
+        assert_eq!(
+            st.interpret(gdk::Key::t, gdk::ModifierType::CONTROL_MASK, true, false, false),
+            Some(KeyCommand::NewTab)
+        );
+        assert_eq!(
+            st.interpret(
+                gdk::Key::T,
+                gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+                true,
+                true,
+                false
+            ),
+            Some(KeyCommand::ReopenClosedTab)
         );
     }
 }

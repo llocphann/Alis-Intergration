@@ -1175,29 +1175,64 @@ fn allocate_trash_slot(abs: &Path) -> io::Result<(PathBuf, PathBuf)> {
     }
 }
 
-pub fn trash_batch(paths: &[PathBuf]) -> Result<Vec<TrashedRecord>, String> {
-    let mut records = Vec::new();
-    let mut denied = Vec::new();
+#[derive(Debug, Default)]
+pub struct BatchTrashOutcome {
+    pub trashed: Vec<TrashedRecord>,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+fn reconcile_pkexec_trash_failure(
+    pending: Vec<TrashedRecord>,
+    err: &str,
+    outcome: &mut BatchTrashOutcome,
+) {
+    // Keep `.trashinfo` and record Undo for items moved into Trash before pkexec failed;
+    // clean up orphan `.trashinfo` for items that were NOT moved.
+    for rec in pending {
+        if path_exists_or_symlink(&rec.trash_file) {
+            outcome.trashed.push(rec);
+        } else {
+            let _ = fs::remove_file(&rec.trash_info);
+            outcome.failed.push((rec.original, err.to_string()));
+        }
+    }
+}
+
+/// Moves `paths` to Trash without aborting early when individual items fail,
+/// preserving every trashed record (including items moved before a `pkexec` failure)
+/// so Undo history stays intact and callers can refresh UI cleanly.
+pub fn trash_batch_partial(paths: &[PathBuf]) -> Result<BatchTrashOutcome, String> {
+    let mut outcome = BatchTrashOutcome::default();
+    let mut denied: Vec<PathBuf> = Vec::new();
     for p in paths {
         match trash_path(p) {
-            Ok(rec) => records.push(rec),
+            Ok(rec) => outcome.trashed.push(rec),
             Err(e) if is_permission_error(&e) => denied.push(p.clone()),
-            Err(e) => return Err(format!("Trash failed: {e}")),
+            Err(e) => outcome.failed.push((p.clone(), format_delete_error(p, &e))),
         }
     }
     if !denied.is_empty() {
         let trash_files = crate::model::trash_files_dir();
         let trash_info = crate::model::trash_info_dir();
-        fs::create_dir_all(&trash_files).map_err(|e| format!("Trash failed: {e}"))?;
-        fs::create_dir_all(&trash_info).map_err(|e| format!("Trash failed: {e}"))?;
+        if let Err(e) = fs::create_dir_all(&trash_files).and_then(|_| fs::create_dir_all(&trash_info)) {
+            let msg = format!("Trash failed: {e}");
+            for p in denied {
+                outcome.failed.push((p, msg.clone()));
+            }
+            return Ok(outcome);
+        }
         let mut pending: Vec<TrashedRecord> = Vec::with_capacity(denied.len());
         for p in &denied {
             let abs = if p.is_absolute() {
                 p.clone()
             } else {
-                std::env::current_dir()
-                    .map_err(|e| format!("Trash failed: {e}"))?
-                    .join(p)
+                match std::env::current_dir() {
+                    Ok(cwd) => cwd.join(p),
+                    Err(e) => {
+                        outcome.failed.push((p.clone(), format!("Trash failed: {e}")));
+                        continue;
+                    }
+                }
             };
             match allocate_trash_slot(&abs) {
                 Ok((df, di)) => pending.push(TrashedRecord {
@@ -1206,50 +1241,50 @@ pub fn trash_batch(paths: &[PathBuf]) -> Result<Vec<TrashedRecord>, String> {
                     trash_info: di,
                 }),
                 Err(e) => {
-                    for rec in &pending {
-                        let _ = fs::remove_file(&rec.trash_info);
-                    }
-                    return Err(format!("Trash failed: {e}"));
+                    outcome.failed.push((p.clone(), format!("Trash failed: {e}")));
                 }
             }
         }
-        let exec_res = if pending.len() == 1 {
-            let rec = &pending[0];
-            run_pkexec(
-                "mv",
-                &[
-                    OsStr::new("-T"),
-                    OsStr::new("--"),
-                    rec.original.as_os_str(),
-                    rec.trash_file.as_os_str(),
-                ],
-            )
-        } else {
-            let mut args: Vec<OsString> = Vec::with_capacity(pending.len() * 2 + 3);
-            args.push(OsString::from("-c"));
-            args.push(OsString::from(
-                "while [ $# -ge 2 ]; do mv -T -- \"$1\" \"$2\" || exit $?; shift 2; done",
-            ));
-            args.push(OsString::from("--"));
-            for rec in &pending {
-                args.push(rec.original.as_os_str().to_os_string());
-                args.push(rec.trash_file.as_os_str().to_os_string());
-            }
-            run_pkexec("sh", &args)
-        };
-        if let Err(err) = exec_res {
-            // Only remove `.trashinfo` for items that were NOT moved into Trash;
-            // keep `.trashinfo` intact for any item that succeeded before the failure!
-            for rec in &pending {
-                if !path_exists_or_symlink(&rec.trash_file) {
-                    let _ = fs::remove_file(&rec.trash_info);
+        if !pending.is_empty() {
+            let exec_res = if pending.len() == 1 {
+                let rec = &pending[0];
+                run_pkexec(
+                    "mv",
+                    &[
+                        OsStr::new("-T"),
+                        OsStr::new("--"),
+                        rec.original.as_os_str(),
+                        rec.trash_file.as_os_str(),
+                    ],
+                )
+            } else {
+                let mut args: Vec<OsString> = Vec::with_capacity(pending.len() * 2 + 3);
+                args.push(OsString::from("-c"));
+                args.push(OsString::from(
+                    "while [ $# -ge 2 ]; do mv -T -- \"$1\" \"$2\" || exit $?; shift 2; done",
+                ));
+                args.push(OsString::from("--"));
+                for rec in &pending {
+                    args.push(rec.original.as_os_str().to_os_string());
+                    args.push(rec.trash_file.as_os_str().to_os_string());
                 }
+                run_pkexec("sh", &args)
+            };
+            match exec_res {
+                Ok(()) => outcome.trashed.extend(pending),
+                Err(err) => reconcile_pkexec_trash_failure(pending, &err, &mut outcome),
             }
-            return Err(err);
         }
-        records.extend(pending);
     }
-    Ok(records)
+    Ok(outcome)
+}
+
+pub fn trash_batch(paths: &[PathBuf]) -> Result<Vec<TrashedRecord>, String> {
+    let outcome = trash_batch_partial(paths)?;
+    if let Some((_, err)) = outcome.failed.first() {
+        return Err(format!("Trash failed: {err}"));
+    }
+    Ok(outcome.trashed)
 }
 
 /// Move a file or directory to XDG Trash (`$XDG_DATA_HOME/Trash` on same device,
@@ -2466,6 +2501,63 @@ mod tests {
         cleanup_orphan_trash_info_in(&orphan_files, &orphan_info, &surv_set);
         assert!(surv_info.exists(), "surviving trash item must keep its .trashinfo");
         assert!(!gone_info.exists(), "orphan .trashinfo must be cleaned up");
+
+        // Partial batch trash keeps Undo records for items before & after a missing entry
+        let ptrash_dir = dir.join("partial_trash");
+        fs::create_dir_all(&ptrash_dir).unwrap();
+        let t_before = ptrash_dir.join("trash_before.txt");
+        let t_missing = ptrash_dir.join("trash_missing.txt");
+        let t_after = ptrash_dir.join("trash_after.txt");
+        fs::write(&t_before, "tb1").unwrap();
+        fs::write(&t_after, "tb2").unwrap();
+        let t_out = trash_batch_partial(&[
+            t_before.clone(),
+            t_missing.clone(),
+            t_after.clone(),
+        ])
+        .unwrap();
+        assert_eq!(t_out.trashed.len(), 2);
+        assert_eq!(t_out.failed.len(), 1);
+        assert_eq!(t_out.failed[0].0, t_missing);
+        assert!(!t_before.exists() && !t_after.exists());
+        // Undo restoring the partial trashed records works cleanly
+        for rec in &t_out.trashed {
+            restore_trashed_record(rec).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&t_before).unwrap(), "tb1");
+        assert_eq!(fs::read_to_string(&t_after).unwrap(), "tb2");
+
+        // Simulated pkexec mid-batch failure retains moved items for Undo and cleans unmoved `.trashinfo`
+        let pk_moved_file = orphan_files.join("pk_moved.txt");
+        let pk_moved_info = orphan_info.join("pk_moved.txt.trashinfo");
+        let pk_unmoved_file = orphan_files.join("pk_unmoved.txt");
+        let pk_unmoved_info = orphan_info.join("pk_unmoved.txt.trashinfo");
+        fs::write(&pk_moved_file, "moved").unwrap();
+        fs::write(&pk_moved_info, "[Trash Info]\nPath=pk_moved.txt\n").unwrap();
+        fs::write(&pk_unmoved_info, "[Trash Info]\nPath=pk_unmoved.txt\n").unwrap();
+        let mut pk_outcome = BatchTrashOutcome::default();
+        reconcile_pkexec_trash_failure(
+            vec![
+                TrashedRecord {
+                    original: ptrash_dir.join("pk_moved.txt"),
+                    trash_file: pk_moved_file.clone(),
+                    trash_info: pk_moved_info.clone(),
+                },
+                TrashedRecord {
+                    original: ptrash_dir.join("pk_unmoved.txt"),
+                    trash_file: pk_unmoved_file,
+                    trash_info: pk_unmoved_info.clone(),
+                },
+            ],
+            "pkexec aborted mid-batch",
+            &mut pk_outcome,
+        );
+        assert_eq!(pk_outcome.trashed.len(), 1);
+        assert_eq!(pk_outcome.trashed[0].trash_file, pk_moved_file);
+        assert!(pk_moved_info.exists());
+        assert_eq!(pk_outcome.failed.len(), 1);
+        assert_eq!(pk_outcome.failed[0].0, ptrash_dir.join("pk_unmoved.txt"));
+        assert!(!pk_unmoved_info.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

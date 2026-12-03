@@ -8,7 +8,7 @@ use crate::fs_ops::{
     create_folder, create_symlink, detect_transfer_conflicts, empty_trash_partial,
     estimate_transfer_bytes, execute_bulk_rename, execute_planned_transfers, plan_transfers,
     preview_bulk_rename, remove_permanent_batch_partial, rename_single, resolve_symlink_target,
-    restore_from_trash, trash_batch,
+    restore_from_trash, trash_batch_partial,
 };
 use crate::git;
 use crate::model::{
@@ -2132,9 +2132,10 @@ fn cmd_transfer(is_move: bool, params: &Value, state: &SharedDaemon) -> Result<V
 
 fn cmd_trash(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     let paths = req_paths(params, "paths")?;
-    let records = trash_batch(&paths)?;
-    let n = records.len();
-    let undo_items: Vec<_> = records
+    let outcome = trash_batch_partial(&paths)?;
+    let n = outcome.trashed.len();
+    let undo_items: Vec<_> = outcome
+        .trashed
         .into_iter()
         .filter(|r| !r.trash_file.as_os_str().is_empty())
         .collect();
@@ -2148,10 +2149,26 @@ fn cmd_trash(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
             },
         );
     }
+    if n == 0 && !outcome.failed.is_empty() {
+        return Err(format!("Trash failed: {}", outcome.failed[0].1));
+    }
+    let errors: Vec<String> = outcome.failed.into_iter().map(|(_, msg)| msg).collect();
+    let msg = if errors.is_empty() {
+        format!("Moved {n} item(s) to Trash")
+    } else {
+        format!(
+            "Moved {n} item(s) to Trash ({} failed: {})",
+            errors.len(),
+            errors[0]
+        )
+    };
     let (can_undo, can_redo) = undo_flags(state);
     Ok(json!({
         "count": n,
-        "message": format!("Moved {n} item(s) to Trash"),
+        "failed": errors.len(),
+        "errors": errors,
+        "is_error": !errors.is_empty(),
+        "message": msg,
         "trash_count": count_trash_items(),
         "can_undo": can_undo,
         "can_redo": can_redo,
@@ -3514,6 +3531,25 @@ mod tests {
         assert_eq!(del_partial["is_error"], true);
         assert_eq!(del_partial["errors"].as_array().unwrap().len(), 1);
         assert!(!del_valid.exists());
+
+        // `trash` continues past a failing/missing item, retains Undo for succeeded items, and reports errors
+        let tr_valid = base.join("trash_valid.txt");
+        let tr_missing = base.join("trash_missing.txt");
+        fs::write(&tr_valid, "trash-and-undo").unwrap();
+        let tr_partial = handle_command(
+            "trash",
+            &json!({ "paths": [tr_missing, tr_valid] }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(tr_partial["count"], 1);
+        assert_eq!(tr_partial["failed"], 1);
+        assert_eq!(tr_partial["is_error"], true);
+        assert_eq!(tr_partial["can_undo"], true);
+        assert!(!tr_valid.exists());
+        let undo_res = handle_command("undo", &json!({}), &state).unwrap();
+        assert!(undo_res["message"].as_str().unwrap_or("").contains("Undid"));
+        assert_eq!(fs::read_to_string(&tr_valid).unwrap(), "trash-and-undo");
 
         let _ = fs::remove_dir_all(&base);
     }

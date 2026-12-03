@@ -143,7 +143,7 @@ ShellRoot {
    }
    check(Config.options.dashboard.music.showScrollbars===false,"old config missing scrollbar flag must default OFF")
    check(findChild(dashboard,"dashboardMusic")===null,"Music unexpectedly allocated before its first visit on a fresh configuration")
-   Config.setNestedValues({"performance.reduceAnimations":true,"dashboard.music.enable":true,"dashboard.music.showScrollbars":true,"dashboard.showHeader":true,"dashboard.canvas.widgets":[]})
+   Config.setNestedValues({"performance.reduceAnimations":true,"dashboard.music.enable":true,"dashboard.music.showScrollbars":true,"dashboard.showHeader":true,"dashboard.canvas.widgets":[],"dashboard.defaultTabId":"music"})
    GlobalStates.dashboardPage=1
    tryVerify(()=>findChild(dashboard,"dashboardMusic")!==null,4000)
    const music=findChild(dashboard,"dashboardMusic")

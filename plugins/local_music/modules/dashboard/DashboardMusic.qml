@@ -132,10 +132,49 @@ FocusScope {
     Keys.onPressed: event => {
         if (!root.presentationActive || !root.visible || root.playlistDialogVisible)
             return;
+        const ctrl = Boolean(event.modifiers & Qt.ControlModifier);
+        const shift = Boolean(event.modifiers & Qt.ShiftModifier);
+        const alt = Boolean(event.modifiers & Qt.AltModifier);
+        if (ctrl && !alt && !shift && event.key === Qt.Key_F) {
+            searchField.forceActiveFocus();
+            searchField.selectAll();
+            event.accepted = true;
+            return;
+        }
         const fi = root.Window.activeFocusItem;
         if (searchField.activeFocus || fi instanceof TextInput || fi instanceof TextEdit)
             return;
-        if (event.modifiers !== Qt.NoModifier)
+        if (ctrl || alt)
+            return;
+        const onSlider = (fi instanceof Slider)
+            || (fi && typeof fi.value === "number" && typeof fi.from === "number" && typeof fi.to === "number");
+        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+            if (onSlider)
+                return;
+            if (root.currentDuration > 0 || Boolean(root.backend?.hasCurrentTrack)) {
+                const delta = (event.key === Qt.Key_Right ? 1 : -1) * (shift ? 15 : 5);
+                const maxDur = root.currentDuration > 0
+                    ? root.currentDuration
+                    : Math.max(0, root.currentPosition + Math.abs(delta));
+                const nextPos = Math.max(0, Math.min(maxDur, root.currentPosition + delta));
+                root._safeSeek(nextPos);
+                event.accepted = true;
+            }
+            return;
+        }
+        if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
+            const curVol = Number(root.backend?.volume ?? 1);
+            root._safeSetVolume(Math.max(0, Math.round((curVol - 0.05) * 100) / 100));
+            event.accepted = true;
+            return;
+        }
+        if (event.key === Qt.Key_Equal || event.key === Qt.Key_Plus) {
+            const curVol = Number(root.backend?.volume ?? 1);
+            root._safeSetVolume(Math.min(1, Math.round((curVol + 0.05) * 100) / 100));
+            event.accepted = true;
+            return;
+        }
+        if (shift)
             return;
         if (event.key === Qt.Key_Space) {
             root._safeTogglePlaying();
@@ -148,6 +187,12 @@ FocusScope {
             event.accepted = true;
         } else if (event.key === Qt.Key_P) {
             root._safePrevious();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_S) {
+            root._safeToggleShuffle();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_R) {
+            root._safeCycleRepeat();
             event.accepted = true;
         } else if (event.key === Qt.Key_M) {
             const curVol = Number(root.backend?.volume ?? 1);
