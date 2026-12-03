@@ -1483,6 +1483,7 @@ Item {
     }
 
     property var closedTabs: []
+    property bool _reopenTabInFlight: false
 
     function _pushClosedTab(path: string): void {
         const clean = String(path ?? "").trim();
@@ -1496,10 +1497,39 @@ Item {
     }
 
     function reopenClosedTab(): bool {
+        if (root._reopenTabInFlight)
+            return true;
         const stack = Array.isArray(root.closedTabs) ? root.closedTabs.slice() : [];
         if (stack.length === 0) {
             root.showToast("No recently closed tabs", false);
             return false;
+        }
+        if (root.daemonReady) {
+            // Validate candidates in the daemon so deleted folders are skipped (parity with GTK4 window).
+            root._reopenTabInFlight = true;
+            root.closedTabs = [];
+            root._sendRpc("resolve_reopen_tab", { paths: stack }, (data, err) => {
+                root._reopenTabInFlight = false;
+                if (err || !data) {
+                    const fallback = stack.slice();
+                    const p = String(fallback.pop() ?? "").trim();
+                    root.closedTabs = fallback.concat(Array.isArray(root.closedTabs) ? root.closedTabs : []).slice(-20);
+                    if (p)
+                        root.newTab(p);
+                    else
+                        root.showToast("No recently closed tabs", false);
+                    return;
+                }
+                const rem = Array.isArray(data.remaining) ? data.remaining.map(x => String(x)) : [];
+                const newer = Array.isArray(root.closedTabs) ? root.closedTabs : [];
+                root.closedTabs = rem.concat(newer).slice(-20);
+                const resolved = String(data.path ?? "").trim();
+                if (resolved)
+                    root.newTab(resolved);
+                else
+                    root.showToast("No recently closed tabs", false);
+            }, { silentError: true });
+            return true;
         }
         const path = String(stack.pop() ?? "").trim();
         root.closedTabs = stack;

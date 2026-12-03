@@ -5266,7 +5266,8 @@ Item {
             }
             return true;
         case "reopenClosedTab":
-            return root.reopenClosedTab();
+            root.reopenClosedTab();
+            return true;
         case "openSettings":
             HostServices.SettingsNavigation.openSection("alis-intergration", "Alis Nexus", "");
             return true;

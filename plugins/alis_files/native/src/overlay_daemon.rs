@@ -932,6 +932,31 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 "watching": dir.map(|p| p.to_string_lossy().to_string()),
             }))
         }
+        "resolve_reopen_tab" => {
+            let mut stack: Vec<String> = params
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut found = String::new();
+            while let Some(candidate) = stack.pop() {
+                let p = expand_path(&candidate);
+                if p.is_dir() || is_trash_dir(&p) {
+                    found = p.to_string_lossy().to_string();
+                    break;
+                }
+            }
+            Ok(json!({
+                "path": found,
+                "remaining": stack,
+            }))
+        }
         "cancel_transfer" => {
             let job_id = params.get("job_id").and_then(|v| v.as_u64());
             let mut cancelled = 0usize;
@@ -3550,6 +3575,29 @@ mod tests {
         let undo_res = handle_command("undo", &json!({}), &state).unwrap();
         assert!(undo_res["message"].as_str().unwrap_or("").contains("Undid"));
         assert_eq!(fs::read_to_string(&tr_valid).unwrap(), "trash-and-undo");
+
+        // `resolve_reopen_tab` skips deleted directories from the top of the LIFO stack
+        let keep_dir = base.join("reopen_keep");
+        let gone_dir = base.join("reopen_gone");
+        fs::create_dir_all(&keep_dir).unwrap();
+        let resolved = handle_command(
+            "resolve_reopen_tab",
+            &json!({ "paths": [base.to_string_lossy(), keep_dir.to_string_lossy(), gone_dir.to_string_lossy()] }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(resolved["path"], keep_dir.to_string_lossy().as_ref());
+        let rem = resolved["remaining"].as_array().unwrap();
+        assert_eq!(rem.len(), 1);
+        assert_eq!(rem[0], base.to_string_lossy().as_ref());
+        let empty_resolved = handle_command(
+            "resolve_reopen_tab",
+            &json!({ "paths": [gone_dir.to_string_lossy()] }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(empty_resolved["path"], "");
+        assert_eq!(empty_resolved["remaining"].as_array().unwrap().len(), 0);
 
         let _ = fs::remove_dir_all(&base);
     }

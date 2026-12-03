@@ -135,7 +135,7 @@ FocusScope {
         const ctrl = Boolean(event.modifiers & Qt.ControlModifier);
         const shift = Boolean(event.modifiers & Qt.ShiftModifier);
         const alt = Boolean(event.modifiers & Qt.AltModifier);
-        if (ctrl && !alt && !shift && event.key === Qt.Key_F) {
+        if (ctrl && !alt && !shift && event.key === Qt.Key_F && !root.ambientOpen) {
             searchField.forceActiveFocus();
             searchField.selectAll();
             event.accepted = true;
@@ -179,7 +179,7 @@ FocusScope {
         if (event.key === Qt.Key_Space) {
             root._safeTogglePlaying();
             event.accepted = true;
-        } else if (event.key === Qt.Key_Slash) {
+        } else if (event.key === Qt.Key_Slash && !root.ambientOpen) {
             searchField.forceActiveFocus();
             event.accepted = true;
         } else if (event.key === Qt.Key_N) {

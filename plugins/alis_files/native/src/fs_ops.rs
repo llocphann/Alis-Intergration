@@ -1186,13 +1186,18 @@ fn reconcile_pkexec_trash_failure(
     err: &str,
     outcome: &mut BatchTrashOutcome,
 ) {
-    // Keep `.trashinfo` and record Undo for items moved into Trash before pkexec failed;
-    // clean up orphan `.trashinfo` for items that were NOT moved.
+    // Keep `.trashinfo` and record Undo only for items that completed moving into Trash
+    // (target exists and original is gone). Clean up orphan `.trashinfo` for unmoved items,
+    // and treat partial cross-device copies (original still exists) as failed.
     for rec in pending {
-        if path_exists_or_symlink(&rec.trash_file) {
+        let in_trash = path_exists_or_symlink(&rec.trash_file);
+        let orig_gone = !path_exists_or_symlink(&rec.original);
+        if in_trash && orig_gone {
             outcome.trashed.push(rec);
         } else {
-            let _ = fs::remove_file(&rec.trash_info);
+            if !in_trash {
+                let _ = fs::remove_file(&rec.trash_info);
+            }
             outcome.failed.push((rec.original, err.to_string()));
         }
     }
@@ -1215,7 +1220,7 @@ pub fn trash_batch_partial(paths: &[PathBuf]) -> Result<BatchTrashOutcome, Strin
         let trash_files = crate::model::trash_files_dir();
         let trash_info = crate::model::trash_info_dir();
         if let Err(e) = fs::create_dir_all(&trash_files).and_then(|_| fs::create_dir_all(&trash_info)) {
-            let msg = format!("Trash failed: {e}");
+            let msg = e.to_string();
             for p in denied {
                 outcome.failed.push((p, msg.clone()));
             }
@@ -1229,7 +1234,7 @@ pub fn trash_batch_partial(paths: &[PathBuf]) -> Result<BatchTrashOutcome, Strin
                 match std::env::current_dir() {
                     Ok(cwd) => cwd.join(p),
                     Err(e) => {
-                        outcome.failed.push((p.clone(), format!("Trash failed: {e}")));
+                        outcome.failed.push((p.clone(), e.to_string()));
                         continue;
                     }
                 }
@@ -1241,7 +1246,7 @@ pub fn trash_batch_partial(paths: &[PathBuf]) -> Result<BatchTrashOutcome, Strin
                     trash_info: di,
                 }),
                 Err(e) => {
-                    outcome.failed.push((p.clone(), format!("Trash failed: {e}")));
+                    outcome.failed.push((p.clone(), e.to_string()));
                 }
             }
         }
@@ -2527,14 +2532,21 @@ mod tests {
         assert_eq!(fs::read_to_string(&t_before).unwrap(), "tb1");
         assert_eq!(fs::read_to_string(&t_after).unwrap(), "tb2");
 
-        // Simulated pkexec mid-batch failure retains moved items for Undo and cleans unmoved `.trashinfo`
+        // Simulated pkexec mid-batch failure retains moved items for Undo, cleans unmoved `.trashinfo`,
+        // and rejects partial cross-device copies where original still exists.
         let pk_moved_file = orphan_files.join("pk_moved.txt");
         let pk_moved_info = orphan_info.join("pk_moved.txt.trashinfo");
         let pk_unmoved_file = orphan_files.join("pk_unmoved.txt");
         let pk_unmoved_info = orphan_info.join("pk_unmoved.txt.trashinfo");
+        let pk_partial_orig = ptrash_dir.join("pk_partial.txt");
+        let pk_partial_file = orphan_files.join("pk_partial.txt");
+        let pk_partial_info = orphan_info.join("pk_partial.txt.trashinfo");
         fs::write(&pk_moved_file, "moved").unwrap();
         fs::write(&pk_moved_info, "[Trash Info]\nPath=pk_moved.txt\n").unwrap();
         fs::write(&pk_unmoved_info, "[Trash Info]\nPath=pk_unmoved.txt\n").unwrap();
+        fs::write(&pk_partial_orig, "still-here").unwrap();
+        fs::write(&pk_partial_file, "half-copied").unwrap();
+        fs::write(&pk_partial_info, "[Trash Info]\nPath=pk_partial.txt\n").unwrap();
         let mut pk_outcome = BatchTrashOutcome::default();
         reconcile_pkexec_trash_failure(
             vec![
@@ -2548,6 +2560,11 @@ mod tests {
                     trash_file: pk_unmoved_file,
                     trash_info: pk_unmoved_info.clone(),
                 },
+                TrashedRecord {
+                    original: pk_partial_orig.clone(),
+                    trash_file: pk_partial_file,
+                    trash_info: pk_partial_info,
+                },
             ],
             "pkexec aborted mid-batch",
             &mut pk_outcome,
@@ -2555,8 +2572,9 @@ mod tests {
         assert_eq!(pk_outcome.trashed.len(), 1);
         assert_eq!(pk_outcome.trashed[0].trash_file, pk_moved_file);
         assert!(pk_moved_info.exists());
-        assert_eq!(pk_outcome.failed.len(), 1);
+        assert_eq!(pk_outcome.failed.len(), 2);
         assert_eq!(pk_outcome.failed[0].0, ptrash_dir.join("pk_unmoved.txt"));
+        assert_eq!(pk_outcome.failed[1].0, pk_partial_orig);
         assert!(!pk_unmoved_info.exists());
 
         let _ = fs::remove_dir_all(&dir);

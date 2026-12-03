@@ -26,6 +26,7 @@ from integration_test_host import resolve_host_root  # noqa: E402
 def test_source_contracts() -> None:
     svc = (ROOT / "plugins/alis_files/services/AlisFilesService.qml").read_text(encoding="utf-8")
     assert "function reopenClosedTab(): bool" in svc
+    assert '"resolve_reopen_tab"' in svc
     assert "next.length > 20" in svc
     ws = (ROOT / "plugins/alis_files/modules/files/AlisFilesOverlayWorkspace.qml").read_text(encoding="utf-8")
     assert "if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }" in ws
@@ -153,6 +154,7 @@ ShellRoot {
                 try {
                     tryCompare(Config, "ready", true, 5000);
                     // 1. Alis Files Overlay ReopenClosedTab LIFO + cap 20 + Ctrl+Shift+T + palette
+                    filesSvc.daemonReady = false;
                     filesSvc.tabs = [
                         filesSvc._makeTabSlot("/tmp/dir0", ""),
                         filesSvc._makeTabSlot("/tmp/dir1", ""),
@@ -204,6 +206,11 @@ ShellRoot {
                         root.fail("Second Nexus reopenClosedTab did not restore notes/a.md: " + nexusSvc.vimStatusMessage);
                     if (nexusSvc.reopenClosedTab())
                         root.fail("Nexus reopenClosedTab should return false when empty");
+                    // Empty stack Ctrl+Shift+T must still consume the shortcut via handleKeyEvent (not leak)
+                    nexusSvc.vimStatusMessage = "";
+                    const handledEmpty = nexusSvc.handleKeyEvent({ key: Qt.Key_T, modifiers: Qt.ControlModifier | Qt.ShiftModifier, text: "T" });
+                    if (!handledEmpty || nexusSvc.vimStatusMessage !== "No recently closed tabs")
+                        root.fail("Nexus Ctrl+Shift+T on empty stack leaked event or missed status: handled=" + handledEmpty + " msg=" + nexusSvc.vimStatusMessage);
                     for (let j = 0; j < 25; ++j)
                         nexusSvc._pushClosedTab("notes/n" + j + ".md");
                     if (nexusSvc.closedTabs.length !== 20 || nexusSvc.closedTabs[0] !== "notes/n5.md")
@@ -258,8 +265,49 @@ ShellRoot {
                     wait(20);
                     const seekBeforeSlider = fakeMusic.lastSeek;
                     keyClick(Qt.Key_Right);
+                    keyClick(Qt.Key_Right, Qt.ShiftModifier);
                     if (fakeMusic.lastSeek !== seekBeforeSlider)
-                        root.fail("DashboardMusic stole Left/Right from focused volume Slider: before=" + seekBeforeSlider + " after=" + fakeMusic.lastSeek);
+                        root.fail("DashboardMusic stole Left/Right or Shift+Right from focused volume Slider: before=" + seekBeforeSlider + " after=" + fakeMusic.lastSeek);
+
+                    // Seek clamping boundaries (0 and duration) and volume clamping (0 and 1)
+                    volSlider.focus = false;
+                    musicView.forceActiveFocus();
+                    wait(20);
+                    fakeMusic.currentPosition = 3;
+                    keyClick(Qt.Key_Left, Qt.ShiftModifier);
+                    if (fakeMusic.lastSeek !== 0)
+                        root.fail("Shift+Left near start did not clamp seek to 0: " + fakeMusic.lastSeek);
+                    fakeMusic.currentPosition = 115;
+                    keyClick(Qt.Key_Right, Qt.ShiftModifier);
+                    if (fakeMusic.lastSeek !== 120)
+                        root.fail("Shift+Right near end did not clamp seek to duration 120: " + fakeMusic.lastSeek);
+                    fakeMusic.volume = 0.02;
+                    keyClick(Qt.Key_Minus);
+                    if (fakeMusic.volume !== 0)
+                        root.fail("Minus near 0 did not clamp volume to 0: " + fakeMusic.volume);
+                    fakeMusic.volume = 0.98;
+                    keyClick(Qt.Key_Equal);
+                    if (fakeMusic.volume !== 1)
+                        root.fail("Equal near 1 did not clamp volume to 1: " + fakeMusic.volume);
+
+                    // Ctrl+F / Slash must NOT focus obscured searchField while ambientOpen is true
+                    musicView.ambientOpen = true;
+                    musicView.forceActiveFocus();
+                    wait(20);
+                    keyClick(Qt.Key_F, Qt.ControlModifier);
+                    keyClick(Qt.Key_Slash);
+                    wait(20);
+                    const fiAmb = musicView.Window.activeFocusItem;
+                    if (fiAmb && fiAmb.objectName === "musicSearch")
+                        root.fail("Ctrl+F or Slash stole focus into obscured musicSearch while ambientOpen=true");
+                    const playBeforeAmb = fakeMusic.playing;
+                    keyClick(Qt.Key_Space);
+                    wait(20);
+                    if (fakeMusic.playing === playBeforeAmb)
+                        root.fail("Space stopped working in ambientOpen after Ctrl+F");
+                    musicView.ambientOpen = false;
+                    musicView.forceActiveFocus();
+                    wait(20);
 
                     // Ctrl+F focuses searchField even when a TextInput already has focus
                     keyClick(Qt.Key_F, Qt.ControlModifier);
