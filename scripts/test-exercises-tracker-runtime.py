@@ -246,9 +246,22 @@ ShellRoot {
                 inspectArea.clicked(null)
                 tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
                 tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
-                check(findChild(view, "exercisesDetailStepsCard")?.visible === true, "Detail steps card missing")
-                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail body map missing")
-                check(findChild(view, "exercisesDetailPreviewImage")?.visible === true, "Detail preview image missing")
+                check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
+                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail 3D body map missing")
+                const demoStage = findChild(view, "exercisesDetailDemoStage")
+                const demoCanvas = findChild(demoStage, "exerciseDemoCanvas")
+                check(demoStage?.visible === true && demoCanvas !== null, "Detail interactive Demo Stage missing")
+                check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
+                tryVerify(() => Boolean(demoStage._lastHitResult && demoStage._lastHitResult.pinHitZones && demoStage._lastHitResult.pinHitZones.length >= 2), 2000)
+                const secondPin = demoStage._lastHitResult.pinHitZones[1]
+                test.mouseMove(demoCanvas, secondPin.x, secondPin.y)
+                tryVerify(() => demoStage.activeStepIndex === secondPin.index, 1500)
+                if (demoStage.hasVaultMedia) {
+                    demoStage.sourceModeSelected("vault")
+                    check(svc.preferences.demoMode === "vault", "Demo mode preference failed to persist vault")
+                    demoStage.sourceModeSelected("clean")
+                    check(svc.preferences.demoMode === "clean", "Demo mode preference failed to restore clean")
+                }
                 const backBtn = findChild(view, "exercisesDetailBackButton")
                 check(backBtn !== null && backBtn.visible === true, "exercisesDetailBackButton missing")
                 backBtn.clicked()
@@ -305,6 +318,64 @@ ShellRoot {
                 const compareBtn = findChild(view, "bodyViewCompareButton")
                 compareBtn.clicked()
                 check(view.bodyGalleryMode === "compare", "Compare mode did not activate")
+                const body3dBtn = findChild(view, "bodyViewBody3dButton")
+                check(body3dBtn !== null, "bodyViewBody3dButton missing")
+                svc.updateBodyProfile({ birthYear: 1995, gender: "male", heightCm: 175, bmiStandard: "asian" })
+                check(svc.updateBodyCheckin(bc1Id, { waistCm: 83.0, neckCm: 38.0 }) === true, "updateBodyCheckin(bc1) failed")
+                check(svc.updateBodyCheckin(bc2.id, { waistCm: 80.5, neckCm: 38.0 }) === true, "updateBodyCheckin(bc2) failed")
+                body3dBtn.clicked()
+                check(view.bodyGalleryMode === "body3d", "Body 3D mode did not activate")
+                tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                const man3d = findChild(view, "body3dMannequinCanvas")
+                tryVerify(() => Boolean(man3d._lastHitResult && man3d._lastHitResult.ringZones && man3d._lastHitResult.ringZones.length >= 4), 2000)
+                const initYaw = man3d.yawDeg
+                const dragTarget = man3d
+                test.mousePress(dragTarget, dragTarget.width * 0.5, dragTarget.height * 0.5, Qt.LeftButton)
+                test.mouseMove(dragTarget, dragTarget.width * 0.5 + 36, dragTarget.height * 0.5, 20)
+                test.mouseRelease(dragTarget, dragTarget.width * 0.5 + 36, dragTarget.height * 0.5, Qt.LeftButton)
+                tryVerify(() => Math.abs(man3d.yawDeg - initYaw) > 5, 1500)
+                const waistZone = man3d._lastHitResult.ringZones.find(r => r.zone === "waistCm")
+                check(!!waistZone, "waistCm ringZone missing on 3D mannequin")
+                test.mouseClick(dragTarget, waistZone.x + waistZone.w * 0.5, waistZone.y + waistZone.h * 0.5, Qt.LeftButton)
+                tryVerify(() => view.showMeasurementsDrawer === true, 1500)
+
+                // Invalid height & invalid circumference validation feedback
+                const profToggle = findChild(view, "body3dToggleProfileButton")
+                if (profToggle && findChild(view, "body3dHeightField")?.visible !== true)
+                    profToggle.clicked()
+                const hField = findChild(view, "body3dHeightField")
+                hField.text = "10"
+                hField.commitHeight()
+                tryVerify(() => findChild(view, "body3dProfileInputError")?.visible === true, 1500)
+                hField.text = "175"
+                hField.commitHeight()
+                const wField = findChild(view, "bodyWaistField")
+                const saveBodyBtn = findChild(view, "bodySaveCheckinButton")
+                const preErrCnt = svc.bodyCheckins.length
+                wField.text = "15"
+                saveBodyBtn.clicked()
+                check(svc.errorMessage.length > 0 && svc.bodyCheckins.length === preErrCnt,
+                    "Out-of-range waist=15 should fail validation with errorMessage instead of silent drop")
+                wField.text = ""
+                svc.errorMessage = ""
+
+                check((svc.latestBodyMetrics?.bmi ?? 0) > 20 && (svc.latestBodyMetrics?.whtr ?? 0) > 0.4 && (svc.latestBodyMetrics?.bfp ?? 0) > 5 && (svc.latestBodyMetrics?.ffmiDisplay ?? 0) > 15,
+                    "Expected live BMI/WHtR/BFP/FFMI metrics after height+waist+neck profile")
+                check(svc.bodyTrendMatrix?.available === true && svc.bodyTrendMatrix?.key === "effective_fat_loss",
+                    "Expected 9-state trend matrix effective_fat_loss, got " + JSON.stringify(svc.bodyTrendMatrix))
+                const bmiLbl = findChild(view, "body3dBmiValue")
+                const bfpLbl = findChild(view, "body3dBfpValue")
+                check(bmiLbl !== null && bmiLbl.text !== "—" && bfpLbl !== null && bfpLbl.text.includes("%"),
+                    "Body3D KPI tiles did not populate")
+                const prevRest = svc.restTotalSec
+                findChild(view, "exercisesRestMinus15Button").clicked()
+                check(svc.restTotalSec === Math.max(5, prevRest - 15), "Rest timer -15s button failed: " + svc.restTotalSec)
+                findChild(view, "exercisesRestPlus15Button").clicked()
+                check(svc.restTotalSec === prevRest, "Rest timer +15s button failed: " + svc.restTotalSec)
+                const preFirstId = svc.dayPlan.exercises[0].id
+                const preSecondId = svc.dayPlan.exercises[1].id
+                svc.moveExercise(preSecondId, -1)
+                check(svc.dayPlan.exercises[0].id === preSecondId && svc.dayPlan.exercises[1].id === preFirstId, "moveExercise reorder failed")
                 findChild(view, "bodyViewTimelineButton").clicked()
 
                 view.previewCheckin = bc2
@@ -359,6 +430,27 @@ ShellRoot {
                     "exercisesBodyTrackerCard should have border.width === 0")
                 check(openSettingsBtn !== null && openSettingsBtn.visible === true,
                     "exercisesOpenSettingsButton missing from Exercises Tracker header")
+                const origWinW = win.width
+                for (const testW of [600, 768, 880, 1382, 1728]) {
+                    win.width = testW
+                    wait(25)
+                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewTimelineButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
+                        const tb = findChild(view, tabBtnName)
+                        check(tb !== null && tb.visible === true, tabBtnName + " missing at width " + testW)
+                        const pt = tb.mapToItem(bodyCard, 0, 0)
+                        check(pt.x >= -1 && (pt.x + tb.width) <= (bodyCard.width + 2),
+                            tabBtnName + " overflowed bodyCard at width " + testW + ": x=" + pt.x + " w=" + tb.width + " cardW=" + bodyCard.width)
+                    }
+                    const exNameCheck = findChild(view, "exerciseNameField")
+                    const exSubCheck = findChild(view, "exerciseSubmitButton")
+                    check(exNameCheck !== null && exNameCheck.width >= 150,
+                        "exerciseNameField crushed at width " + testW + ": w=" + (exNameCheck?.width ?? 0))
+                    const exSubPt = exSubCheck.mapToItem(workoutCard, 0, 0)
+                    check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
+                        "exerciseSubmitButton overflowed workoutCard at width " + testW)
+                }
+                win.width = origWinW
+                wait(20)
                 const settingsSrc = AlisIntergration.settingsSource("exercisesTracker")
                 check(settingsSrc.endsWith("/modules/settings/DashboardExercisesTrackerSettings.qml"),
                     "exercisesTracker settingsSource not registered: " + settingsSrc)
@@ -439,7 +531,21 @@ ShellRoot {
                 svc.selectDate(origDate)
                 verifyNexusExport(svc)
                 svc.flushSave()
+                tryVerify(() => !(AlisIntergration.nexus?.docBusy ?? false), 4000)
                 wait(250)
+                check(String(AlisIntergration.nexus?.todayJournalInfo?.weight ?? "") === "71.4",
+                    "Expected todayJournalInfo.weight === 71.4, got info=" + JSON.stringify(AlisIntergration.nexus?.todayJournalInfo) + " aqua=" + Persistent.states?.aquaCheckIn?.weight)
+                // Reverse sync: updating Journal weight in Nexus -> syncs back into ExercisesTracker bodyCheckins
+                AlisIntergration.nexus._syncJournalToCompanion(svc.todayStr, undefined, undefined, "72.8")
+                tryVerify(() => svc.bodyCheckins.some(bc => bc && bc.journalSync === true && Math.abs(Number(bc.weightKg) - 72.8) < 0.05), 4000)
+                const syncedEntry = svc.bodyCheckins.find(bc => bc && bc.journalSync === true)
+                check(!!syncedEntry, "Expected journalSync bodyCheckin after reverse journal weight update")
+                check(svc.deleteBodyCheckin(syncedEntry.id) === true && svc.bodyCheckins.length === 1,
+                    "Failed cleaning temporary journalSync test entry")
+                AlisIntergration.nexus._syncJournalToCompanion(svc.todayStr, undefined, undefined, "71.4")
+                wait(50)
+                svc.flushSave()
+                wait(150)
                 console.info("ET_RUNTIME_INITIAL_PASS", checks)
             } catch (err) {
                 console.error("ET_RUNTIME_FAIL", err.message, err.stack)
@@ -523,10 +629,10 @@ ShellRoot {
                 tryCompare(Events, "ready", true, 5000)
                 tryCompare(AlisIntergration, "available", true, 5000)
                 tryVerify(() => AlisIntergration.exercisesTrackerEnabled === true, 4000)
+                tryCompare(trackerLoader, "status", Loader.Ready, 4000)
                 tryVerify(() => AlisIntergration.exercisesTracker !== null, 4000)
                 const svc = AlisIntergration.exercisesTracker
                 tryCompare(svc, "ready", true, 4000)
-                tryCompare(trackerLoader, "status", Loader.Ready, 4000)
 
                 check(header.pageLabel("exercisesTracker") === "Exercises Tracker",
                     "DashboardHeader.pageLabel('exercisesTracker') mismatch")
@@ -614,9 +720,10 @@ ShellRoot {
                 inspectArea.clicked(null)
                 tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
                 tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
-                check(findChild(view, "exercisesDetailStepsCard")?.visible === true, "Detail steps card missing")
-                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail body map missing")
-                check(findChild(view, "exercisesDetailPreviewImage")?.visible === true, "Detail preview image missing")
+                check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
+                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail 3D body map missing")
+                check(findChild(view, "exercisesDetailDemoStage")?.visible === true, "Detail interactive Demo Stage missing")
+                check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
                 check(view.handleEscape() === true, "handleEscape() did not dismiss detail inspector")
                 tryVerify(() => {
                     const panel = findChild(view, "exercisesDetailPanel")
@@ -669,6 +776,11 @@ ShellRoot {
 
                 findChild(view, "bodyViewCompareButton").clicked()
                 check(view.bodyGalleryMode === "compare", "Compare mode did not activate")
+                const b3dBtn = findChild(view, "bodyViewBody3dButton")
+                check(b3dBtn !== null, "bodyViewBody3dButton missing")
+                b3dBtn.clicked()
+                check(view.bodyGalleryMode === "body3d", "Body 3D mode did not activate")
+                tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
                 findChild(view, "bodyViewTimelineButton").clicked()
 
                 view.previewCheckin = bc2
@@ -712,6 +824,27 @@ ShellRoot {
                     "exercisesBodyTrackerCard should have border.width === 0")
                 check(openSettingsBtn !== null && openSettingsBtn.visible === true,
                     "exercisesOpenSettingsButton missing from Exercises Tracker header")
+                const origWinW = win.width
+                for (const testW of [600, 768, 880, 1382, 1728]) {
+                    win.width = testW
+                    wait(25)
+                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewTimelineButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
+                        const tb = findChild(view, tabBtnName)
+                        check(tb !== null && tb.visible === true, tabBtnName + " missing at width " + testW)
+                        const pt = tb.mapToItem(bodyCard, 0, 0)
+                        check(pt.x >= -1 && (pt.x + tb.width) <= (bodyCard.width + 2),
+                            tabBtnName + " overflowed bodyCard at width " + testW + ": x=" + pt.x + " w=" + tb.width + " cardW=" + bodyCard.width)
+                    }
+                    const exNameCheck = findChild(view, "exerciseNameField")
+                    const exSubCheck = findChild(view, "exerciseSubmitButton")
+                    check(exNameCheck !== null && exNameCheck.width >= 150,
+                        "exerciseNameField crushed at width " + testW + ": w=" + (exNameCheck?.width ?? 0))
+                    const exSubPt = exSubCheck.mapToItem(workoutCard, 0, 0)
+                    check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
+                        "exerciseSubmitButton overflowed workoutCard at width " + testW)
+                }
+                win.width = origWinW
+                wait(20)
                 check(Math.abs(view.colBorder.a - 0.07) < 0.015,
                     "Exercises Tracker colBorder alpha does not match Spaced Repetition (0.07): " + view.colBorder.a)
 
@@ -1012,8 +1145,11 @@ def main() -> None:
             if use_virtual_wayland:
                 notes = list(vault.rglob("*.md"))
                 workouts = [note for note in notes if "Workout" in note.name]
-                assert len(notes) == 3 and len(workouts) == 1, notes
+                journals = [note for note in notes if "01_Journal" in str(note)]
+                assert len(notes) == 4 and len(workouts) == 1 and len(journals) == 1, notes
                 assert "Weighted Dips" in workouts[0].read_text(encoding="utf-8")
+                jtxt = journals[0].read_text(encoding="utf-8")
+                assert "71.4" in jtxt, f"Expected weight 71.4 in journal note, got:\n{jtxt}"
                 assert (vault / "Blocked").read_text(encoding="utf-8") == "fixture sentinel"
 
             vault_photos = list((vault / "90_System/95_Attachments/Body_Tracker").glob("*.png"))

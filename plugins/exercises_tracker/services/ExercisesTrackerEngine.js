@@ -300,8 +300,26 @@ function normalizePreferences(raw) {
     out.workoutReminderMinutes = Number.isFinite(rem) ? Math.max(0, Math.min(1440, rem)) : 15;
     out.bodyPhotosStorageMode = src.bodyPhotosStorageMode === "custom" ? "custom" : "auto";
     out.bodyPhotosCustomDir = String(src.bodyPhotosCustomDir || "").trim().slice(0, 500);
-    out.defaultGalleryMode = src.defaultGalleryMode === "compare" ? "compare" : "timeline";
+    out.defaultGalleryMode = (src.defaultGalleryMode === "compare" || src.defaultGalleryMode === "progress" || src.defaultGalleryMode === "body3d")
+        ? src.defaultGalleryMode
+        : "timeline";
     out.showBodyMetrics = src.showBodyMetrics !== false;
+    out.demoMode = src.demoMode === "vault" ? "vault" : "clean";
+    out.syncWeightWithJournal = src.syncWeightWithJournal !== false;
+    return out;
+}
+
+function normalizeBodyProfile(raw) {
+    var src = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+    var out = Object.assign({}, src);
+    var by = Math.round(Number(src.birthYear !== undefined ? src.birthYear : src.birth_year));
+    var currentYr = new Date().getFullYear();
+    out.birthYear = (Number.isFinite(by) && by >= 1900 && by <= currentYr) ? by : 0;
+    out.gender = String(src.gender || "").trim().toLowerCase() === "female" ? "female" : "male";
+    var h = Number(src.heightCm !== undefined ? src.heightCm : src.height_cm);
+    out.heightCm = (Number.isFinite(h) && h >= 50 && h <= 250) ? Math.round(h * 10) / 10 : 0;
+    var std = String(src.bmiStandard || "").trim().toLowerCase();
+    out.bmiStandard = (std === "who" || std === "international") ? "who" : "asian";
     return out;
 }
 
@@ -417,6 +435,53 @@ function normalizeDay(raw, dateStr, prefs, weeklyTemplates, customTemplates) {
     return out;
 }
 
+function _normCircum(val, minV, maxV) {
+    var n = Number(val);
+    if (!Number.isFinite(n) || n <= 0)
+        return 0;
+    if (n < minV || n > maxV)
+        return 0;
+    return Math.round(n * 10) / 10;
+}
+
+var CHECKIN_FIELD_BOUNDS = {
+    weightKg: { label: "Weight", min: 20, max: 300, unit: "kg" },
+    bodyFatPct: { label: "Body fat", min: 2, max: 60, unit: "%" },
+    waistCm: { label: "Waist", min: 30, max: 200, unit: "cm" },
+    neckCm: { label: "Neck", min: 20, max: 80, unit: "cm" },
+    hipCm: { label: "Hip", min: 40, max: 200, unit: "cm" },
+    chestCm: { label: "Chest", min: 40, max: 200, unit: "cm" },
+    shouldersCm: { label: "Shoulders", min: 60, max: 220, unit: "cm" },
+    armCm: { label: "Arm", min: 15, max: 80, unit: "cm" },
+    thighCm: { label: "Thigh", min: 25, max: 120, unit: "cm" },
+    calfCm: { label: "Calf", min: 15, max: 80, unit: "cm" }
+};
+
+function validateBodyCheckinInput(spec) {
+    var s = (spec && typeof spec === "object") ? spec : {};
+    var keys = Object.keys(CHECKIN_FIELD_BOUNDS);
+    for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var val = s[key];
+        if (val === undefined || val === null || val === "")
+            continue;
+        var n = Number(val);
+        if (!Number.isFinite(n))
+            return { valid: false, field: key, error: CHECKIN_FIELD_BOUNDS[key].label + " must be a valid number" };
+        if (n === 0)
+            continue;
+        var b = CHECKIN_FIELD_BOUNDS[key];
+        if (n < b.min || n > b.max) {
+            return {
+                valid: false,
+                field: key,
+                error: b.label + " must be between " + b.min + " and " + b.max + " " + b.unit
+            };
+        }
+    }
+    return { valid: true, field: "", error: "" };
+}
+
 function normalizeCheckin(raw, fallbackIndex) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
         return null;
@@ -426,7 +491,17 @@ function normalizeCheckin(raw, fallbackIndex) {
     var bf = Number(raw.bodyFatPct);
     var hasWeight = Number.isFinite(w) && w > 0;
     var hasBf = Number.isFinite(bf) && bf > 0;
-    if (!photoPath && !note && !hasWeight && !hasBf)
+    var waistCm = _normCircum(raw.waistCm !== undefined ? raw.waistCm : raw.waist_cm, 30, 200);
+    var neckCm = _normCircum(raw.neckCm !== undefined ? raw.neckCm : raw.neck_cm, 20, 80);
+    var hipCm = _normCircum(raw.hipCm !== undefined ? raw.hipCm : raw.hip_cm, 40, 200);
+    var chestCm = _normCircum(raw.chestCm !== undefined ? raw.chestCm : raw.chest_cm, 40, 200);
+    var shouldersCm = _normCircum(raw.shouldersCm !== undefined ? raw.shouldersCm : raw.shoulders_cm, 60, 220);
+    var armCm = _normCircum(raw.armCm !== undefined ? raw.armCm : raw.arm_cm, 15, 80);
+    var thighCm = _normCircum(raw.thighCm !== undefined ? raw.thighCm : raw.thigh_cm, 25, 120);
+    var calfCm = _normCircum(raw.calfCm !== undefined ? raw.calfCm : raw.calf_cm, 15, 80);
+    var hasCirc = waistCm > 0 || neckCm > 0 || hipCm > 0 || chestCm > 0
+        || shouldersCm > 0 || armCm > 0 || thighCm > 0 || calfCm > 0;
+    if (!photoPath && !note && !hasWeight && !hasBf && !hasCirc)
         return null;
     var out = Object.assign({}, raw);
     out.id = String(raw.id || ("bc-" + String(fallbackIndex || 1)));
@@ -437,6 +512,14 @@ function normalizeCheckin(raw, fallbackIndex) {
     out.photoVaultRel = String(raw.photoVaultRel || "").trim().slice(0, 500);
     out.weightKg = hasWeight ? Math.round(w * 100) / 100 : 0;
     out.bodyFatPct = hasBf ? Math.round(bf * 100) / 100 : 0;
+    out.waistCm = waistCm;
+    out.neckCm = neckCm;
+    out.hipCm = hipCm;
+    out.chestCm = chestCm;
+    out.shouldersCm = shouldersCm;
+    out.armCm = armCm;
+    out.thighCm = thighCm;
+    out.calfCm = calfCm;
     out.routine = normalizeRoutine(raw.routine || "custom");
     out.note = note.slice(0, 600);
     return out;
@@ -546,12 +629,15 @@ function normalizeState(raw, todayStr) {
         return String(b.createdAt).localeCompare(String(a.createdAt));
     });
 
+    var bodyProfile = normalizeBodyProfile(src.bodyProfile);
+
     var retained = {};
     var knownKeys = {
         schemaVersion: true,
         updatedAt: true,
         nextSeq: true,
         preferences: true,
+        bodyProfile: true,
         weeklyTemplates: true,
         customTemplates: true,
         days: true,
@@ -570,6 +656,7 @@ function normalizeState(raw, todayStr) {
         updatedAt: String(src.updatedAt || new Date().toISOString()),
         nextSeq: maxCounter,
         preferences: prefs,
+        bodyProfile: bodyProfile,
         weeklyTemplates: weekly,
         customTemplates: customTemplates,
         days: days,
@@ -845,6 +932,40 @@ function removeBodyCheckin(state, checkinId) {
         return true;
     });
     return { state: next, removed: removed };
+}
+
+function updateBodyCheckin(state, checkinId, patch) {
+    var next = cloneState(state);
+    var updated = null;
+    var cid = String(checkinId || "").trim();
+    if (!cid || !patch || typeof patch !== "object")
+        return { state: next, checkin: null };
+    for (var i = 0; i < next.bodyCheckins.length; i++) {
+        if (next.bodyCheckins[i].id === cid) {
+            var merged = Object.assign({}, next.bodyCheckins[i], patch, { id: cid });
+            var norm = normalizeCheckin(merged, i + 1);
+            if (norm) {
+                next.bodyCheckins[i] = norm;
+                updated = norm;
+            }
+            break;
+        }
+    }
+    if (updated) {
+        next.bodyCheckins.sort(function(a, b) {
+            if (a.date !== b.date)
+                return b.date.localeCompare(a.date);
+            return String(b.createdAt).localeCompare(String(a.createdAt));
+        });
+    }
+    return { state: next, checkin: updated };
+}
+
+function updateBodyProfile(state, patch) {
+    var next = cloneState(state);
+    var cur = normalizeBodyProfile(next.bodyProfile);
+    next.bodyProfile = normalizeBodyProfile(Object.assign({}, cur, patch || {}));
+    return next;
 }
 
 function formatExerciseTarget(ex) {
@@ -1217,6 +1338,49 @@ function _exerciseLookupVariants(name) {
     return out;
 }
 
+var EXERCISE_SYNONYM_ALIASES = {
+    "barbell bench press": ["barbell bench press medium grip", "barbell bench press"],
+    "bench press": ["barbell bench press medium grip", "barbell bench press"],
+    "overhead barbell press": ["standing military press", "barbell shoulder press", "overhead barbell press"],
+    "overhead press": ["standing military press", "barbell shoulder press", "dumbbell shoulder press"],
+    "incline dumbbell press": ["incline dumbbell press"],
+    "cable triceps pushdown": ["triceps pushdown", "triceps pushdown rope attachment", "cable triceps pushdown"],
+    "triceps pushdown": ["triceps pushdown", "triceps pushdown rope attachment"],
+    "pull ups lat pulldown": ["pullups", "wide grip lat pulldown", "close grip front lat pulldown"],
+    "pull ups": ["pullups", "wide grip rear pull up", "weighted pull ups"],
+    "pull up": ["pullups"],
+    "lat pulldown": ["wide grip lat pulldown", "close grip front lat pulldown"],
+    "barbell bent over row": ["bent over barbell row"],
+    "bent over row": ["bent over barbell row", "bent over two dumbbell row"],
+    "face pulls": ["face pull"],
+    "incline dumbbell curl": ["incline dumbbell curl", "alternate incline dumbbell curl"],
+    "barbell back squat": ["barbell squat", "barbell full squat", "barbell back squat"],
+    "back squat": ["barbell squat", "barbell full squat"],
+    "romanian deadlift": ["romanian deadlift"],
+    "walking dumbbell lunges": ["dumbbell lunges", "bodyweight walking lunge", "barbell walking lunge"],
+    "standing calf raise": ["standing calf raises", "calf raise on a dumbbell", "rocking standing calf raise"],
+    "hanging leg raise": ["hanging leg raise"],
+    "plank hold": ["plank"],
+    "forearm plank": ["plank"],
+    "cable woodchopper": ["cable woodchopper", "standing cable wood chop"],
+    "ab wheel rollout": ["ab roller", "barbell ab rollout"],
+    "zone 2 run cycling": ["zone 2 cycling", "bicycling", "running treadmill", "jogging treadmill"],
+    "rowing intervals": ["rowing stationary"],
+    "jump rope finisher": ["rope jumping"],
+    "jump rope": ["rope jumping"],
+    "goblet squat": ["goblet squat"],
+    "push ups": ["pushups", "push ups close and wide hand positions"],
+    "pushup": ["pushups"],
+    "single arm dumbbell row": ["one arm dumbbell row"],
+    "thoracic spine mobility": ["thoracic spine mobility"],
+    "hip flexor hamstring stretch": ["kneeling hip flexor", "hamstring stretch", "standing hip flexors"],
+    "deadlift": ["barbell deadlift"],
+    "bicep curl": ["dumbbell bicep curl", "barbell curl"],
+    "skull crusher": ["ez bar skullcrusher", "lying triceps press"],
+    "kettlebell swing": ["one arm kettlebell swings"],
+    "dips": ["dips chest version", "dips triceps version", "parallel bar dip"]
+};
+
 function matchNexusExercise(exercise, nexusLibrary) {
     if (!exercise || !Array.isArray(nexusLibrary) || nexusLibrary.length === 0)
         return null;
@@ -1239,18 +1403,42 @@ function matchNexusExercise(exercise, nexusLibrary) {
                 segments.push(trimmed);
         }
     }
-    var exVariants = {};
+    // Pass 1: Direct / depluralized / compact matches on the raw name and slash-separated segments ONLY
+    var directVariants = {};
     for (var sg = 0; sg < segments.length; sg++) {
         var vars = _exerciseLookupVariants(segments[sg]);
         for (var v = 0; v < vars.length; v++)
-            exVariants[vars[v]] = true;
+            directVariants[vars[v]] = true;
     }
     for (var j = 0; j < nexusLibrary.length; j++) {
         var item = nexusLibrary[j];
         var itemVars = _exerciseLookupVariants(item?.title || item?.name || "");
         for (var k = 0; k < itemVars.length; k++) {
-            if (exVariants[itemVars[k]])
+            if (directVariants[itemVars[k]])
                 return item;
+        }
+    }
+    // Pass 2: Ordered synonym preference per segment (preserves explicit canonical choice)
+    for (var sIdx = 0; sIdx < segments.length; sIdx++) {
+        var segKey = normalizeExerciseLookupKey(segments[sIdx]);
+        var orderedAliases = EXERCISE_SYNONYM_ALIASES[segKey] || [];
+        for (var oa = 0; oa < orderedAliases.length; oa++) {
+            var aliasVars = _exerciseLookupVariants(orderedAliases[oa]);
+            for (var nj = 0; nj < nexusLibrary.length; nj++) {
+                var libVars = _exerciseLookupVariants(nexusLibrary[nj]?.title || nexusLibrary[nj]?.name || "");
+                for (var av = 0; av < aliasVars.length; av++) {
+                    if (libVars.indexOf(aliasVars[av]) !== -1)
+                        return nexusLibrary[nj];
+                }
+            }
+            var aliasNorm = normalizeExerciseLookupKey(orderedAliases[oa]);
+            if (aliasNorm.length > 0) {
+                for (var nj2 = 0; nj2 < nexusLibrary.length; nj2++) {
+                    var libNorm = normalizeExerciseLookupKey(nexusLibrary[nj2]?.title || nexusLibrary[nj2]?.name || "");
+                    if (libNorm.indexOf(aliasNorm) === 0)
+                        return nexusLibrary[nj2];
+                }
+            }
         }
     }
     var tokens = normalizeExerciseLookupKey(exName).split(" ").filter(function(w) { return w.length >= 3; });
@@ -1272,6 +1460,12 @@ function matchNexusExercise(exercise, nexusLibrary) {
         }
         if (matches.length === 1)
             return matches[0];
+        if (matches.length > 1) {
+            matches.sort(function(x, y) {
+                return String(x.title || x.name || "").length - String(y.title || y.name || "").length;
+            });
+            return matches[0];
+        }
     }
     return null;
 }
@@ -1389,6 +1583,34 @@ function searchExercisesCatalog(query, nexusLibrary, state, maxResults) {
         });
     }
 
+    var MODERN_EXERCISES_PRESETS = [
+        { name: "Bulgarian Split Squat", category: "legs", primaryMuscles: ["quadriceps", "glutes"], secondaryMuscles: ["hamstrings"], equipment: "dumbbell", level: "intermediate", sets: 3, reps: "10", weight: 20, restSec: 75 },
+        { name: "Nordic Hamstring Curl", category: "legs", primaryMuscles: ["hamstrings"], secondaryMuscles: ["calves", "glutes"], equipment: "body only", level: "expert", sets: 3, reps: "6", weight: 0, restSec: 90 },
+        { name: "Cable Woodchopper", category: "core", primaryMuscles: ["abdominals"], secondaryMuscles: ["shoulders"], equipment: "cable", level: "intermediate", sets: 3, reps: "12", weight: 15, restSec: 60 },
+        { name: "Thoracic Spine Mobility", category: "mobility", primaryMuscles: ["middle back", "shoulders"], secondaryMuscles: ["lower back"], equipment: "body only", level: "beginner", sets: 2, reps: "10", weight: 0, restSec: 30 },
+        { name: "Wall Sit", category: "legs", primaryMuscles: ["quadriceps"], secondaryMuscles: ["glutes"], equipment: "body only", level: "beginner", sets: 3, reps: "1", weight: 0, durationSec: 45, restSec: 45 },
+        { name: "Burpee", category: "cardio", primaryMuscles: ["quadriceps", "chest"], secondaryMuscles: ["abdominals", "shoulders"], equipment: "body only", level: "intermediate", sets: 3, reps: "12", weight: 0, restSec: 60 },
+        { name: "Bayesian Cable Curl", category: "arms", primaryMuscles: ["biceps"], secondaryMuscles: ["forearms"], equipment: "cable", level: "intermediate", sets: 3, reps: "12", weight: 12, restSec: 60 },
+        { name: "Cable Lateral Raise", category: "shoulders", primaryMuscles: ["shoulders"], secondaryMuscles: ["traps"], equipment: "cable", level: "beginner", sets: 3, reps: "15", weight: 7, restSec: 45 },
+        { name: "Incline Dumbbell Y-Raise", category: "shoulders", primaryMuscles: ["shoulders", "middle back"], secondaryMuscles: ["traps"], equipment: "dumbbell", level: "intermediate", sets: 3, reps: "12", weight: 6, restSec: 45 },
+        { name: "Pendlay Row", category: "back", primaryMuscles: ["middle back", "lats"], secondaryMuscles: ["biceps", "lower back"], equipment: "barbell", level: "intermediate", sets: 4, reps: "6", weight: 65, restSec: 90 },
+        { name: "Chest-Supported Dumbbell Row", category: "back", primaryMuscles: ["middle back", "lats"], secondaryMuscles: ["biceps", "shoulders"], equipment: "dumbbell", level: "beginner", sets: 3, reps: "10", weight: 22, restSec: 75 },
+        { name: "Pec Deck Fly", category: "chest", primaryMuscles: ["chest"], secondaryMuscles: ["shoulders"], equipment: "machine", level: "beginner", sets: 3, reps: "12", weight: 40, restSec: 60 },
+        { name: "Reverse Pec Deck Fly", category: "shoulders", primaryMuscles: ["shoulders", "middle back"], secondaryMuscles: ["traps"], equipment: "machine", level: "beginner", sets: 3, reps: "15", weight: 30, restSec: 60 },
+        { name: "Copenhagen Plank", category: "core", primaryMuscles: ["adductors", "abdominals"], secondaryMuscles: ["glutes"], equipment: "body only", level: "intermediate", sets: 3, reps: "1", weight: 0, durationSec: 30, restSec: 45 },
+        { name: "Hollow Body Hold", category: "core", primaryMuscles: ["abdominals"], secondaryMuscles: ["lower back"], equipment: "body only", level: "intermediate", sets: 3, reps: "1", weight: 0, durationSec: 40, restSec: 45 },
+        { name: "Cossack Squat", category: "legs", primaryMuscles: ["adductors", "quadriceps"], secondaryMuscles: ["glutes", "hamstrings"], equipment: "body only", level: "intermediate", sets: 3, reps: "10", weight: 0, restSec: 60 },
+        { name: "Zone 2 Cycling", category: "cardio", primaryMuscles: ["quadriceps", "calves"], secondaryMuscles: ["glutes", "hamstrings"], equipment: "machine", level: "beginner", sets: 1, reps: "1", weight: 0, durationSec: 1800, restSec: 60 },
+        { name: "Dragon Flag", category: "core", primaryMuscles: ["abdominals"], secondaryMuscles: ["lats", "lower back"], equipment: "body only", level: "expert", sets: 3, reps: "6", weight: 0, restSec: 90 },
+        { name: "Landmine Press", category: "shoulders", primaryMuscles: ["shoulders", "chest"], secondaryMuscles: ["triceps", "abdominals"], equipment: "barbell", level: "intermediate", sets: 3, reps: "10", weight: 25, restSec: 75 },
+        { name: "Meadows Row", category: "back", primaryMuscles: ["lats", "middle back"], secondaryMuscles: ["biceps", "forearms"], equipment: "barbell", level: "intermediate", sets: 3, reps: "10", weight: 30, restSec: 75 },
+        { name: "Dead Hang", category: "back", primaryMuscles: ["forearms", "lats"], secondaryMuscles: ["shoulders"], equipment: "body only", level: "beginner", sets: 3, reps: "1", weight: 0, durationSec: 45, restSec: 60 },
+        { name: "Scapular Wall Slide", category: "mobility", primaryMuscles: ["shoulders", "middle back"], secondaryMuscles: ["traps"], equipment: "body only", level: "beginner", sets: 2, reps: "12", weight: 0, restSec: 30 },
+        { name: "90-90 Hip Switch", category: "mobility", primaryMuscles: ["glutes", "adductors"], secondaryMuscles: ["abductors"], equipment: "body only", level: "beginner", sets: 2, reps: "10", weight: 0, restSec: 30 },
+        { name: "Bird Dog", category: "core", primaryMuscles: ["lower back", "glutes"], secondaryMuscles: ["abdominals"], equipment: "body only", level: "beginner", sets: 3, reps: "12", weight: 0, restSec: 45 },
+        { name: "Pigeon Stretch", category: "mobility", primaryMuscles: ["glutes"], secondaryMuscles: ["hamstrings", "adductors"], equipment: "body only", level: "beginner", sets: 2, reps: "1", weight: 0, durationSec: 60, restSec: 30 }
+    ];
+
     var tplKeys = Object.keys(ROUTINE_TEMPLATES);
     for (var tk = 0; tk < tplKeys.length; tk++) {
         var tplExList = ROUTINE_TEMPLATES[tplKeys[tk]].exercises || [];
@@ -1422,6 +1644,37 @@ function searchExercisesCatalog(query, nexusLibrary, state, maxResults) {
                 durationSec: tex.durationSec || 0
             });
         }
+    }
+
+    for (var mp = 0; mp < MODERN_EXERCISES_PRESETS.length; mp++) {
+        var mex = MODERN_EXERCISES_PRESETS[mp];
+        var mKey = normalizeExerciseLookupKey(mex.name);
+        if (!mKey || seenKeys[mKey])
+            continue;
+        seenKeys[mKey] = true;
+        var mCat = normalizeCategory(mex.category);
+        catalog.push({
+            id: "modern:" + mKey,
+            source: "template",
+            sourceLabel: "Library",
+            title: mex.name,
+            relPath: "",
+            category: mCat,
+            primaryMuscles: mex.primaryMuscles.slice(),
+            secondaryMuscles: mex.secondaryMuscles.slice(),
+            equipment: mex.equipment || "",
+            level: mex.level || "intermediate",
+            force: "",
+            mechanic: "",
+            previewUrl: "",
+            animationUrl: "",
+            usedRecently: false,
+            sets: mex.sets || 3,
+            reps: String(mex.reps || "10"),
+            weight: mex.weight || 0,
+            restSec: mex.restSec || 75,
+            durationSec: mex.durationSec || 0
+        });
     }
 
     var qNorm = normalizeExerciseLookupKey(query);
@@ -1870,4 +2123,72 @@ function computeRecentVolumeTrend(state, todayStr, days) {
     }
     return out;
 }
+
+function findLastExercisePerformance(state, exerciseName, beforeDateStr) {
+    var key = normalizeExerciseLookupKey(exerciseName);
+    if (!key || !state || !state.days || typeof state.days !== "object")
+        return null;
+    var cutoff = beforeDateStr ? formatDateStr(beforeDateStr) : "9999-99-99";
+    var dayKeys = Object.keys(state.days).sort().reverse();
+    for (var i = 0; i < dayKeys.length; i++) {
+        var dk = dayKeys[i];
+        if (dk >= cutoff)
+            continue;
+        var day = state.days[dk];
+        var list = (day && Array.isArray(day.exercises)) ? day.exercises : [];
+        for (var j = 0; j < list.length; j++) {
+            var ex = list[j];
+            if (normalizeExerciseLookupKey(ex.name) !== key)
+                continue;
+            var hasLogged = ex.completed || Number(ex.completedSets) > 0 || Number(ex.weight) > 0;
+            if (!hasLogged)
+                continue;
+            return {
+                date: dk,
+                weight: Number(ex.weight) || 0,
+                weightUnit: String(ex.weightUnit || "kg"),
+                sets: Number(ex.sets) || 0,
+                completedSets: Number(ex.completedSets) || 0,
+                reps: String(ex.reps || ""),
+                durationSec: Number(ex.durationSec) || 0
+            };
+        }
+    }
+    return null;
+}
+
+function computeCircumferenceTrend(state, maxPoints) {
+    var cap = Math.max(2, Math.min(60, Math.round(Number(maxPoints) || 14)));
+    var list = (state && Array.isArray(state.bodyCheckins)) ? state.bodyCheckins : [];
+    var pts = [];
+    for (var i = 0; i < list.length; i++) {
+        var bc = list[i];
+        if (!bc)
+            continue;
+        var hasData = Number(bc.waistCm) > 0 || Number(bc.neckCm) > 0 || Number(bc.hipCm) > 0
+            || Number(bc.chestCm) > 0 || Number(bc.shouldersCm) > 0 || Number(bc.armCm) > 0
+            || Number(bc.thighCm) > 0 || Number(bc.calfCm) > 0;
+        if (!hasData)
+            continue;
+        pts.push({
+            date: String(bc.date || ""),
+            createdAt: String(bc.createdAt || ""),
+            waistCm: Number(bc.waistCm) || 0,
+            neckCm: Number(bc.neckCm) || 0,
+            hipCm: Number(bc.hipCm) || 0,
+            chestCm: Number(bc.chestCm) || 0,
+            shouldersCm: Number(bc.shouldersCm) || 0,
+            armCm: Number(bc.armCm) || 0,
+            thighCm: Number(bc.thighCm) || 0,
+            calfCm: Number(bc.calfCm) || 0
+        });
+    }
+    pts.sort(function(a, b) {
+        if (a.date !== b.date)
+            return a.date.localeCompare(b.date);
+        return a.createdAt.localeCompare(b.createdAt);
+    });
+    return pts.slice(-cap);
+}
+
 

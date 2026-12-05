@@ -42,7 +42,15 @@ SettingsCardSection {
         bodyPhotosStorageMode: "auto",
         bodyPhotosCustomDir: "",
         defaultGalleryMode: "timeline",
-        showBodyMetrics: true
+        showBodyMetrics: true,
+        demoMode: "clean",
+        syncWeightWithJournal: true
+    })
+    readonly property var profile: tracker?.bodyProfile ?? ({
+        birthYear: 0,
+        gender: "male",
+        heightCm: 0,
+        bmiStandard: "asian"
     })
 
     SettingsNativeDialogGuard { dialog: bodyPhotosFolderPicker; dialogKey: "exercisesBodyPhotosPicker" }
@@ -74,6 +82,16 @@ SettingsCardSection {
         const patch = {}
         patch[key] = value
         root.tracker.updatePreferences(patch)
+    }
+
+    function setProfile(key: string, value): void {
+        if (!root.tracker || typeof root.tracker.updateBodyProfile !== "function")
+            return
+        if (root.profile?.[key] === value)
+            return
+        const patch = {}
+        patch[key] = value
+        root.tracker.updateBodyProfile(patch)
     }
 
     SettingsGroup {
@@ -321,6 +339,89 @@ SettingsCardSection {
         }
 
         ContentSubsection {
+            title: Translation.tr("Adult Body Profile & Exercise Demo")
+
+            ConfigSelectionArray {
+                objectName: "exercisesSettingsGenderSelector"
+                currentValue: String(root.profile.gender ?? "male")
+                onSelected: value => root.setProfile("gender", value)
+                options: [
+                    { displayName: Translation.tr("Male"), icon: "male", value: "male" },
+                    { displayName: Translation.tr("Female"), icon: "female", value: "female" }
+                ]
+            }
+
+            ConfigSelectionArray {
+                objectName: "exercisesSettingsBmiStandardSelector"
+                currentValue: String(root.profile.bmiStandard ?? "asian")
+                onSelected: value => root.setProfile("bmiStandard", value)
+                options: [
+                    { displayName: Translation.tr("Asian (IDI & WPRO)"), icon: "public", value: "asian" },
+                    { displayName: Translation.tr("International (WHO)"), icon: "language", value: "who" }
+                ]
+            }
+
+            ConfigRow {
+                uniform: true
+
+                ConfigSpinBox {
+                    objectName: "exercisesSettingsHeightSpin"
+                    Layout.fillWidth: true
+                    icon: "height"
+                    text: Translation.tr("Height (cm)")
+                    value: Math.round(Number(root.profile.heightCm) || 170)
+                    from: 50
+                    to: 250
+                    stepSize: 1
+                    onValueModified: value => root.setProfile("heightCm", value)
+                }
+
+                ConfigSpinBox {
+                    objectName: "exercisesSettingsBirthYearSpin"
+                    Layout.fillWidth: true
+                    icon: "cake"
+                    text: Translation.tr("Birth year")
+                    value: Number(root.profile.birthYear) > 0 ? Number(root.profile.birthYear) : 1995
+                    from: 1920
+                    to: new Date().getFullYear()
+                    stepSize: 1
+                    onValueModified: value => root.setProfile("birthYear", value)
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                StyledText {
+                    text: Translation.tr("Exercise demo stage mode")
+                    color: Appearance.colors.colOnSurfaceVariant
+                    font.pixelSize: Appearance.font.pixelSize.small
+                }
+
+                ConfigSelectionArray {
+                    objectName: "exercisesSettingsDemoModeSelector"
+                    currentValue: String(root.prefs.demoMode ?? "clean")
+                    onSelected: value => root.setPref("demoMode", value)
+                    options: [
+                        { displayName: Translation.tr("Clean Interactive Cues"), icon: "accessibility_new", value: "clean" },
+                        { displayName: Translation.tr("Vault Media"), icon: "gif_box", value: "vault" }
+                    ]
+                }
+            }
+
+            SettingsSwitch {
+                objectName: "exercisesSettingsSyncJournalWeightSwitch"
+                Layout.fillWidth: true
+                buttonIcon: "sync_alt"
+                text: Translation.tr("Sync daily weight with Nexus Daily Journal")
+                autoToggle: false
+                checked: root.prefs.syncWeightWithJournal !== false
+                onToggledByUser: checked => root.setPref("syncWeightWithJournal", checked)
+            }
+        }
+
+        ContentSubsection {
             title: Translation.tr("Post-workout Body Tracker")
 
             ConfigSelectionArray {
@@ -328,8 +429,10 @@ SettingsCardSection {
                 currentValue: String(root.prefs.defaultGalleryMode ?? "timeline")
                 onSelected: value => root.setPref("defaultGalleryMode", value)
                 options: [
+                    { displayName: Translation.tr("Body 3D"), icon: "accessibility_new", value: "body3d" },
                     { displayName: Translation.tr("Timeline"), icon: "view_agenda", value: "timeline" },
-                    { displayName: Translation.tr("Before / After Compare"), icon: "compare", value: "compare" }
+                    { displayName: Translation.tr("Compare"), icon: "compare", value: "compare" },
+                    { displayName: Translation.tr("Progress"), icon: "monitoring", value: "progress" }
                 ]
             }
 
@@ -368,12 +471,17 @@ SettingsCardSection {
                     spacing: 6
                     visible: String(root.prefs.bodyPhotosStorageMode ?? "auto") === "custom"
 
-                    MaterialTextField {
+                    TextField {
                         id: customPhotoDirField
                         objectName: "exercisesSettingsCustomPhotoDirField"
                         Layout.fillWidth: true
                         wrapMode: TextInput.NoWrap
                         placeholderText: Translation.tr("Absolute path or vault-relative folder (e.g. 90_System/95_Attachments/Body)")
+                        placeholderTextColor: Appearance.colors.colSubtext
+                        leftPadding: 10
+                        rightPadding: 10
+                        topPadding: 8
+                        bottomPadding: 8
                         font.pixelSize: Appearance.font.pixelSize.small
                         font.family: Appearance.font.family.monospace
                         color: Appearance.colors.colOnSurface

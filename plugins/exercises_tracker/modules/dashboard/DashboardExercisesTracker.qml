@@ -13,6 +13,7 @@ import qs.modules.common.widgets
 import "components" as ExComp
 import qs.modules.abyss.looks
 import "ExerciseAnatomyData.js" as ExerciseAnatomyData
+import "components/BodyMannequin3DEngine.js" as Mannequin3D
 
 Item {
     id: root
@@ -176,13 +177,103 @@ Item {
     // Inspected exercise detail state (replaces right-hand Body Tracker temporarily)
     property string inspectedExerciseId: ""
     property bool detailDemoPlaying: true
+    property var expandedDemoMeta: null
+    property string activeMuscleFilter: ""
 
     property string stagedPhotoPath: ""
     property bool showPhotoPathInput: false
-    property string bodyGalleryMode: root.backend?.preferences?.defaultGalleryMode ?? "timeline" // "timeline" | "compare" | "progress"
+    property bool showMeasurementsDrawer: false
+    property string editingCheckinId: ""
+    property string bodyGalleryMode: root.backend?.preferences?.defaultGalleryMode ?? "timeline" // "body3d" | "timeline" | "compare" | "progress"
     property bool showSaveTemplateBar: false
     property string confirmDeleteCheckinId: ""
     property var previewCheckin: null
+
+    readonly property var filteredDayExercises: {
+        const list = root.dayPlan?.exercises ?? []
+        const f = Mannequin3D.canonicalMuscle(root.activeMuscleFilter)
+        if (!f)
+            return list
+        return list.filter(ex => {
+            const meta = root.backend?.resolveExerciseMetadata ? root.backend.resolveExerciseMetadata(ex) : null
+            const combined = (meta?.primaryMuscles ?? []).concat(meta?.secondaryMuscles ?? [])
+            for (let i = 0; i < combined.length; i++) {
+                if (Mannequin3D.canonicalMuscle(combined[i]) === f)
+                    return true
+            }
+            return Mannequin3D.canonicalMuscle(ex.category) === f
+        })
+    }
+
+    function toggleMuscleFilter(muscleKey: string): void {
+        const clean = Mannequin3D.canonicalMuscle(muscleKey)
+        if (!clean)
+            return
+        root.activeMuscleFilter = (root.activeMuscleFilter === clean) ? "" : clean
+    }
+
+    function openMeasurementsForZone(zoneKey: string): void {
+        if (!root.showBodyMetricsInputs) {
+            if (root.backend)
+                root.backend.statusMessage = Translation.tr("Enable Body Metrics in Settings to edit measurements")
+            return
+        }
+        root.showMeasurementsDrawer = true
+        if (zoneKey === "waistCm")
+            bodyWaistField.forceActiveFocus()
+        else if (zoneKey === "neckCm")
+            bodyNeckField.forceActiveFocus()
+        else if (zoneKey === "hipCm") {
+            if ((root.backend?.bodyProfile?.gender ?? "male") === "female")
+                bodyHipField.forceActiveFocus()
+            else if (root.backend)
+                root.backend.statusMessage = Translation.tr("Hip measurement applies when Female profile is active")
+        } else if (zoneKey === "chestCm")
+            bodyChestField.forceActiveFocus()
+        else if (zoneKey === "shouldersCm")
+            bodyShouldersField.forceActiveFocus()
+        else if (zoneKey === "armCm")
+            bodyArmField.forceActiveFocus()
+        else if (zoneKey === "thighCm")
+            bodyThighField.forceActiveFocus()
+        else if (zoneKey === "calfCm")
+            bodyCalfField.forceActiveFocus()
+    }
+
+    function beginEditBodyCheckin(bc): void {
+        if (!bc)
+            return
+        root.editingCheckinId = String(bc.id || "")
+        bodyWeightField.text = Number(bc.weightKg) > 0 ? String(root.kgToDisplayWeight(bc.weightKg, 1)) : ""
+        bodyFatField.text = Number(bc.bodyFatPct) > 0 ? String(bc.bodyFatPct) : ""
+        bodyWaistField.text = Number(bc.waistCm) > 0 ? String(bc.waistCm) : ""
+        bodyNeckField.text = Number(bc.neckCm) > 0 ? String(bc.neckCm) : ""
+        bodyHipField.text = Number(bc.hipCm) > 0 ? String(bc.hipCm) : ""
+        bodyChestField.text = Number(bc.chestCm) > 0 ? String(bc.chestCm) : ""
+        bodyShouldersField.text = Number(bc.shouldersCm) > 0 ? String(bc.shouldersCm) : ""
+        bodyArmField.text = Number(bc.armCm) > 0 ? String(bc.armCm) : ""
+        bodyThighField.text = Number(bc.thighCm) > 0 ? String(bc.thighCm) : ""
+        bodyCalfField.text = Number(bc.calfCm) > 0 ? String(bc.calfCm) : ""
+        bodyNoteField.text = String(bc.note || "")
+        if (Number(bc.neckCm) > 0 || Number(bc.hipCm) > 0 || Number(bc.chestCm) > 0
+                || Number(bc.shouldersCm) > 0 || Number(bc.armCm) > 0 || Number(bc.thighCm) > 0 || Number(bc.calfCm) > 0)
+            root.showMeasurementsDrawer = true
+    }
+
+    function cancelEditBodyCheckin(): void {
+        root.editingCheckinId = ""
+        bodyWeightField.text = ""
+        bodyFatField.text = ""
+        bodyWaistField.text = ""
+        bodyNeckField.text = ""
+        bodyHipField.text = ""
+        bodyChestField.text = ""
+        bodyShouldersField.text = ""
+        bodyArmField.text = ""
+        bodyThighField.text = ""
+        bodyCalfField.text = ""
+        bodyNoteField.text = ""
+    }
 
     readonly property var dayPlan: root.backend?.dayPlan ?? ({
         date: "",
@@ -262,6 +353,11 @@ Item {
     }
 
     function syncBackendActive(): void {
+        if (root.presentationActive && root.visible
+                && HostServices.AlisIntergration
+                && typeof HostServices.AlisIntergration.demandExercisesTracker === "function") {
+            HostServices.AlisIntergration.demandExercisesTracker()
+        }
         if (root.backend && root.backend.presentationActive !== (root.presentationActive && root.visible))
             root.backend.presentationActive = root.presentationActive && root.visible
     }
@@ -400,20 +496,67 @@ Item {
         root.resetExerciseDraft()
     }
 
+    function _parseOptMetricField(rawText: string, label: string): var {
+        const s = String(rawText ?? "").trim()
+        if (!s.length)
+            return { ok: true, value: 0 }
+        const n = Number(s.replace(",", "."))
+        if (!Number.isFinite(n) || n < 0)
+            return { ok: false, error: Translation.tr("%1 must be a valid positive number").arg(label) }
+        return { ok: true, value: n }
+    }
+
     function submitBodyCheckin(): void {
         if (!root.backend)
             return
         const chosenPath = root.stagedPhotoPath.trim() || root.trimFileUrl(bodyPhotoPathField.text)
-        const weightKgVal = root.displayInputToKg(Number(bodyWeightField.text) || 0)
-        const bfVal = Number(bodyFatField.text) || 0
+        const wParsed = root._parseOptMetricField(bodyWeightField.text, Translation.tr("Weight"))
+        if (!wParsed.ok) {
+            root.backend.errorMessage = wParsed.error
+            return
+        }
+        const bfParsed = root._parseOptMetricField(bodyFatField.text, Translation.tr("Body fat"))
+        if (!bfParsed.ok) {
+            root.backend.errorMessage = bfParsed.error
+            return
+        }
+        const fieldSpecs = [
+            { key: "waistCm", field: bodyWaistField, label: Translation.tr("Waist") },
+            { key: "neckCm", field: bodyNeckField, label: Translation.tr("Neck") },
+            { key: "hipCm", field: bodyHipField, label: Translation.tr("Hip") },
+            { key: "chestCm", field: bodyChestField, label: Translation.tr("Chest") },
+            { key: "shouldersCm", field: bodyShouldersField, label: Translation.tr("Shoulders") },
+            { key: "armCm", field: bodyArmField, label: Translation.tr("Arm") },
+            { key: "thighCm", field: bodyThighField, label: Translation.tr("Thigh") },
+            { key: "calfCm", field: bodyCalfField, label: Translation.tr("Calf") }
+        ]
+        const extraCirc = ({})
+        for (let i = 0; i < fieldSpecs.length; i++) {
+            const p = root._parseOptMetricField(fieldSpecs[i].field.text, fieldSpecs[i].label)
+            if (!p.ok) {
+                root.backend.errorMessage = p.error
+                return
+            }
+            extraCirc[fieldSpecs[i].key] = p.value
+        }
+        const weightKgVal = root.displayInputToKg(wParsed.value)
+        const bfVal = bfParsed.value
         const noteVal = bodyNoteField.text.trim()
-        if (root.backend.addBodyCheckin(chosenPath, weightKgVal, bfVal, noteVal, root.backend.selectedDate)) {
+        if (root.editingCheckinId.length > 0) {
+            if (root.backend.updateBodyCheckin(root.editingCheckinId, Object.assign({}, extraCirc, {
+                weightKg: weightKgVal,
+                bodyFatPct: bfVal,
+                note: noteVal
+            }))) {
+                root.cancelEditBodyCheckin()
+            }
+            return
+        }
+        if (root.backend.addBodyCheckin(chosenPath, weightKgVal, bfVal, noteVal, root.backend.selectedDate, extraCirc)) {
             root.stagedPhotoPath = ""
             bodyPhotoPathField.text = ""
             root.showPhotoPathInput = false
-            bodyWeightField.text = ""
-            bodyFatField.text = ""
-            bodyNoteField.text = ""
+            root.cancelEditBodyCheckin()
         }
     }
 
@@ -422,6 +565,10 @@ Item {
     }
 
     function handleEscape(): bool {
+        if (root.expandedDemoMeta !== null) {
+            root.expandedDemoMeta = null
+            return true
+        }
         if (root.previewCheckin !== null) {
             root.previewCheckin = null
             return true
@@ -437,6 +584,10 @@ Item {
         }
         if (root.editingExerciseId.length > 0) {
             root.resetExerciseDraft()
+            return true
+        }
+        if (root.editingCheckinId.length > 0) {
+            root.cancelEditBodyCheckin()
             return true
         }
         if (root.confirmDeleteCheckinId.length > 0) {
@@ -659,16 +810,58 @@ Item {
                                 color: root.colAccent
                             }
 
+                            RippleButton {
+                                objectName: "exercisesRestMinus15Button"
+                                anchors.verticalCenter: parent.verticalCenter
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                buttonRadius: 11
+                                colBackground: "transparent"
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.backend?.adjustRestTimer(-15)
+                                contentItem: StyledText {
+                                    anchors.centerIn: parent
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: "-15"
+                                    font.family: Appearance.font.family.monospace
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: root.colSubtext
+                                }
+                                StyledToolTip { text: Translation.tr("Subtract 15s from rest timer") }
+                            }
+
                             StyledText {
                                 objectName: "exercisesRestTimerText"
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: (root.backend?.restRemainingSec ?? 0) > 0
                                     ? root.formatSecondsClock(root.backend.restRemainingSec)
-                                    : Translation.tr("Rest 01:30")
+                                    : (Translation.tr("Rest") + " " + root.formatSecondsClock(root.backend?.restTotalSec ?? 90))
                                 font.family: Appearance.font.family.monospace
                                 font.pixelSize: Appearance.font.pixelSize.smallest
                                 font.weight: Font.DemiBold
                                 color: root.colText
+                            }
+
+                            RippleButton {
+                                objectName: "exercisesRestPlus15Button"
+                                anchors.verticalCenter: parent.verticalCenter
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                buttonRadius: 11
+                                colBackground: "transparent"
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.backend?.adjustRestTimer(15)
+                                contentItem: StyledText {
+                                    anchors.centerIn: parent
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: "+15"
+                                    font.family: Appearance.font.family.monospace
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: root.colAccent
+                                }
+                                StyledToolTip { text: Translation.tr("Add 15s to rest timer") }
                             }
 
                             RippleButton {
@@ -1001,158 +1194,182 @@ Item {
                             anchors.margins: 8
                             spacing: 6
 
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                spacing: 6
+                                columns: composerCol.width >= 620 ? 2 : 1
+                                columnSpacing: 6
+                                rowSpacing: 6
 
-                                TrackerTextField {
-                                    id: exerciseNameField
-                                    objectName: "exerciseNameField"
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    Layout.preferredHeight: 34
-                                    placeholderText: Translation.tr("Search Nexus exercises or type new…")
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    onActiveFocusChanged: {
-                                        if (activeFocus) {
+                                    Layout.minimumWidth: composerCol.width >= 620 ? 180 : 0
+                                    spacing: 6
+
+                                    TrackerTextField {
+                                        id: exerciseNameField
+                                        objectName: "exerciseNameField"
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.preferredHeight: 34
+                                        placeholderText: Translation.tr("Search Nexus exercises or type new…")
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) {
+                                                searchCloseTimer.stop()
+                                                root.exerciseSearchOpen = true
+                                            } else {
+                                                searchCloseTimer.restart()
+                                            }
+                                        }
+                                        onTextEdited: {
                                             searchCloseTimer.stop()
-                                            root.exerciseSearchOpen = true
-                                        } else {
-                                            searchCloseTimer.restart()
-                                        }
-                                    }
-                                    onTextEdited: {
-                                        searchCloseTimer.stop()
-                                        root.draftNameQuery = text
-                                        root.exerciseSearchOpen = true
-                                        root.exerciseSearchIndex = -1
-                                        if (root.draftNexusMeta && text.trim() !== String(root.draftNexusMeta.title || "")) {
-                                            root.draftNexusRelPath = ""
-                                            root.draftNexusMeta = null
-                                        }
-                                    }
-                                    onTextChanged: {
-                                        if (root.draftNameQuery !== text)
                                             root.draftNameQuery = text
-                                    }
-                                    Keys.onDownPressed: event => {
-                                        const count = root.exerciseSearchResults.length
-                                        if (count > 0) {
                                             root.exerciseSearchOpen = true
-                                            root.exerciseSearchIndex = (root.exerciseSearchIndex + 1) % count
-                                            event.accepted = true
+                                            root.exerciseSearchIndex = -1
+                                            if (root.draftNexusMeta && text.trim() !== String(root.draftNexusMeta.title || "")) {
+                                                root.draftNexusRelPath = ""
+                                                root.draftNexusMeta = null
+                                            }
+                                        }
+                                        onTextChanged: {
+                                            if (root.draftNameQuery !== text)
+                                                root.draftNameQuery = text
+                                        }
+                                        Keys.onDownPressed: event => {
+                                            const count = root.exerciseSearchResults.length
+                                            if (count > 0) {
+                                                root.exerciseSearchOpen = true
+                                                root.exerciseSearchIndex = (root.exerciseSearchIndex + 1) % count
+                                                event.accepted = true
+                                            }
+                                        }
+                                        Keys.onUpPressed: event => {
+                                            const count = root.exerciseSearchResults.length
+                                            if (count > 0) {
+                                                root.exerciseSearchOpen = true
+                                                root.exerciseSearchIndex = root.exerciseSearchIndex <= 0 ? (count - 1) : (root.exerciseSearchIndex - 1)
+                                                event.accepted = true
+                                            }
+                                        }
+                                        Keys.onReturnPressed: event => {
+                                            if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
+                                                    && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
+                                                root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
+                                                event.accepted = true
+                                            } else {
+                                                root.submitExerciseDraft()
+                                                event.accepted = true
+                                            }
+                                        }
+                                        Keys.onEnterPressed: event => {
+                                            if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
+                                                    && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
+                                                root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
+                                                event.accepted = true
+                                            } else {
+                                                root.submitExerciseDraft()
+                                                event.accepted = true
+                                            }
                                         }
                                     }
-                                    Keys.onUpPressed: event => {
-                                        const count = root.exerciseSearchResults.length
-                                        if (count > 0) {
-                                            root.exerciseSearchOpen = true
-                                            root.exerciseSearchIndex = root.exerciseSearchIndex <= 0 ? (count - 1) : (root.exerciseSearchIndex - 1)
-                                            event.accepted = true
+
+                                    PillButton {
+                                        id: exerciseSearchToggleBtn
+                                        objectName: "exerciseSearchToggleButton"
+                                        iconName: root.exerciseSearchOpen ? "expand_less" : "search"
+                                        toggled: root.exerciseSearchOpen
+                                        onClicked: {
+                                            searchCloseTimer.stop()
+                                            root.exerciseSearchOpen = !root.exerciseSearchOpen
+                                            if (root.exerciseSearchOpen) {
+                                                root.draftNameQuery = exerciseNameField.text
+                                                exerciseNameField.forceActiveFocus()
+                                            }
                                         }
-                                    }
-                                    Keys.onReturnPressed: event => {
-                                        if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
-                                                && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
-                                            root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
-                                            event.accepted = true
-                                        } else {
-                                            root.submitExerciseDraft()
-                                            event.accepted = true
-                                        }
-                                    }
-                                    Keys.onEnterPressed: event => {
-                                        if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
-                                                && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
-                                            root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
-                                            event.accepted = true
-                                        } else {
-                                            root.submitExerciseDraft()
-                                            event.accepted = true
-                                        }
+                                        StyledToolTip { text: Translation.tr("Search existing exercises") }
                                     }
                                 }
 
-                                PillButton {
-                                    id: exerciseSearchToggleBtn
-                                    objectName: "exerciseSearchToggleButton"
-                                    iconName: root.exerciseSearchOpen ? "expand_less" : "search"
-                                    toggled: root.exerciseSearchOpen
-                                    onClicked: {
-                                        searchCloseTimer.stop()
-                                        root.exerciseSearchOpen = !root.exerciseSearchOpen
-                                        if (root.exerciseSearchOpen) {
-                                            root.draftNameQuery = exerciseNameField.text
-                                            exerciseNameField.forceActiveFocus()
-                                        }
+                                RowLayout {
+                                    Layout.fillWidth: composerCol.width < 620
+                                    Layout.minimumWidth: 0
+                                    spacing: 6
+
+                                    TrackerTextField {
+                                        id: setsSpinField
+                                        objectName: "exerciseSetsField"
+                                        Layout.preferredWidth: 50
+                                        Layout.minimumWidth: 42
+                                        Layout.preferredHeight: 34
+                                        placeholderText: Translation.tr("Sets")
+                                        text: String(root.draftSets)
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onAccepted: root.submitExerciseDraft()
                                     }
-                                    StyledToolTip { text: Translation.tr("Search existing exercises") }
-                                }
 
-                                TrackerTextField {
-                                    id: setsSpinField
-                                    objectName: "exerciseSetsField"
-                                    Layout.preferredWidth: 52
-                                    Layout.preferredHeight: 34
-                                    placeholderText: Translation.tr("Sets")
-                                    text: String(root.draftSets)
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    onAccepted: root.submitExerciseDraft()
-                                }
+                                    StyledText {
+                                        text: "×"
+                                        color: root.colSubtext
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                    }
 
-                                StyledText {
-                                    text: "×"
-                                    color: root.colSubtext
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                }
+                                    TrackerTextField {
+                                        id: repsTextField
+                                        objectName: "exerciseRepsField"
+                                        Layout.preferredWidth: 54
+                                        Layout.minimumWidth: 44
+                                        Layout.preferredHeight: 34
+                                        placeholderText: Translation.tr("Reps")
+                                        text: root.draftReps
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onAccepted: root.submitExerciseDraft()
+                                    }
 
-                                TrackerTextField {
-                                    id: repsTextField
-                                    objectName: "exerciseRepsField"
-                                    Layout.preferredWidth: 58
-                                    Layout.preferredHeight: 34
-                                    placeholderText: Translation.tr("Reps")
-                                    text: root.draftReps
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    onAccepted: root.submitExerciseDraft()
-                                }
+                                    TrackerTextField {
+                                        id: weightTextField
+                                        objectName: "exerciseWeightField"
+                                        Layout.preferredWidth: 62
+                                        Layout.minimumWidth: 48
+                                        Layout.preferredHeight: 34
+                                        placeholderText: root.preferredWeightUnit
+                                        text: root.draftWeight
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onAccepted: root.submitExerciseDraft()
+                                    }
 
-                                TrackerTextField {
-                                    id: weightTextField
-                                    objectName: "exerciseWeightField"
-                                    Layout.preferredWidth: 66
-                                    Layout.preferredHeight: 34
-                                    placeholderText: root.preferredWeightUnit
-                                    text: root.draftWeight
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    onAccepted: root.submitExerciseDraft()
-                                }
+                                    TrackerTextField {
+                                        id: restTextField
+                                        objectName: "exerciseRestField"
+                                        visible: root.width >= 720 && composerCol.width >= 390
+                                        Layout.preferredWidth: 54
+                                        Layout.minimumWidth: 44
+                                        Layout.preferredHeight: 34
+                                        placeholderText: "90s"
+                                        text: String(root.draftRestSec)
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onAccepted: root.submitExerciseDraft()
+                                    }
 
-                                TrackerTextField {
-                                    id: restTextField
-                                    objectName: "exerciseRestField"
-                                    visible: root.width >= 720
-                                    Layout.preferredWidth: 58
-                                    Layout.preferredHeight: 34
-                                    placeholderText: "90s"
-                                    text: String(root.draftRestSec)
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    onAccepted: root.submitExerciseDraft()
-                                }
+                                    Item {
+                                        visible: composerCol.width < 620
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                    }
 
-                                PillButton {
-                                    objectName: "exerciseSubmitButton"
-                                    accentFill: true
-                                    iconName: root.editingExerciseId.length > 0 ? "check" : "add"
-                                    label: root.editingExerciseId.length > 0 ? Translation.tr("Save") : Translation.tr("Add")
-                                    onClicked: root.submitExerciseDraft()
-                                }
+                                    PillButton {
+                                        objectName: "exerciseSubmitButton"
+                                        accentFill: true
+                                        iconName: root.editingExerciseId.length > 0 ? "check" : "add"
+                                        label: root.editingExerciseId.length > 0 ? Translation.tr("Save") : Translation.tr("Add")
+                                        onClicked: root.submitExerciseDraft()
+                                    }
 
-                                PillButton {
-                                    visible: root.editingExerciseId.length > 0
-                                    iconName: "close"
-                                    onClicked: root.resetExerciseDraft()
+                                    PillButton {
+                                        visible: root.editingExerciseId.length > 0
+                                        iconName: "close"
+                                        onClicked: root.resetExerciseDraft()
+                                    }
                                 }
                             }
 
@@ -1385,6 +1602,56 @@ Item {
                         }
                     }
 
+                    // Active Muscle Filter Bar (toggled from 3D Muscle Map)
+                    Rectangle {
+                        objectName: "exercisesMuscleFilterBanner"
+                        visible: root.activeMuscleFilter.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        radius: 8
+                        color: root.colBannerBg
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 6
+                            spacing: 6
+
+                            MaterialSymbol {
+                                text: "filter_alt"
+                                iconSize: 14
+                                color: root.colOnBanner
+                            }
+
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: Translation.tr("Muscle filter:") + " " + root.activeMuscleFilter
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                font.weight: Font.DemiBold
+                                color: root.colOnBanner
+                                elide: Text.ElideRight
+                            }
+
+                            RippleButton {
+                                implicitHeight: 20
+                                implicitWidth: clearFilterLbl.implicitWidth + 10
+                                buttonRadius: 6
+                                colBackground: root.colInputBg
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.activeMuscleFilter = ""
+                                contentItem: StyledText {
+                                    id: clearFilterLbl
+                                    anchors.centerIn: parent
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: Translation.tr("Clear")
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    color: root.colText
+                                }
+                            }
+                        }
+                    }
+
                     // Exercise Checklist ListView
                     ListView {
                         id: checklistView
@@ -1395,7 +1662,7 @@ Item {
                         clip: true
                         spacing: 6
                         boundsBehavior: Flickable.StopAtBounds
-                        model: root.dayPlan.exercises ?? []
+                        model: root.filteredDayExercises
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -1414,7 +1681,9 @@ Item {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WordWrap
-                                text: Translation.tr("No exercises scheduled for this day.")
+                                text: root.activeMuscleFilter.length > 0
+                                    ? Translation.tr("No exercises target \"%1\" today.").arg(root.activeMuscleFilter)
+                                    : Translation.tr("No exercises scheduled for this day.")
                                 font.pixelSize: Appearance.font.pixelSize.small
                                 color: root.colSubtext
                             }
@@ -1423,9 +1692,16 @@ Item {
                                 objectName: "exercisesSeedRoutineButton"
                                 Layout.alignment: Qt.AlignHCenter
                                 accentFill: true
-                                iconName: "bolt"
-                                label: Translation.tr("Load Routine Template")
-                                onClicked: root.backend?.applyTemplate(root.dayPlan.routine, true)
+                                iconName: root.activeMuscleFilter.length > 0 ? "filter_alt_off" : "bolt"
+                                label: root.activeMuscleFilter.length > 0
+                                    ? Translation.tr("Clear Muscle Filter")
+                                    : Translation.tr("Load Routine Template")
+                                onClicked: {
+                                    if (root.activeMuscleFilter.length > 0)
+                                        root.activeMuscleFilter = ""
+                                    else
+                                        root.backend?.applyTemplate(root.dayPlan.routine, true)
+                                }
                             }
                         }
 
@@ -1515,7 +1791,7 @@ Item {
                                             }
                                         }
 
-                                        StyledText {
+                                         StyledText {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                             text: String(exRow.modelData.category).toUpperCase()
@@ -1523,6 +1799,27 @@ Item {
                                                 + " · " + Translation.tr("Rest") + " " + exRow.modelData.restSec + "s"
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             color: root.colSubtext
+                                            elide: Text.ElideRight
+                                        }
+
+                                        StyledText {
+                                            readonly property var lastPerf: root.backend?.findLastExercisePerformance
+                                                ? root.backend.findLastExercisePerformance(exRow.modelData.name, root.backend.selectedDate)
+                                                : null
+                                            visible: lastPerf !== null
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            text: {
+                                                if (!lastPerf)
+                                                    return ""
+                                                const wTxt = lastPerf.weight > 0
+                                                    ? (root.formatWeightDisplay(lastPerf.weightUnit === "lb" ? lastPerf.weight * 0.45359237 : lastPerf.weight, 1) + " × ")
+                                                    : ""
+                                                return Translation.tr("Last (%1):").arg(lastPerf.date.slice(5))
+                                                    + " " + lastPerf.sets + " × " + (wTxt + lastPerf.reps)
+                                            }
+                                            font.pixelSize: 10
+                                            color: root.colAccent
                                             elide: Text.ElideRight
                                         }
                                     }
@@ -1610,6 +1907,50 @@ Item {
                                         }
                                     }
                                     StyledToolTip { text: Translation.tr("Start rest timer") }
+                                }
+
+                                RippleButton {
+                                    objectName: "exerciseMoveUp_" + exRow.modelData.id
+                                    visible: root.activeMuscleFilter.length === 0 && checklistView.count > 1
+                                    enabled: exRow.index > 0
+                                    opacity: enabled ? 1.0 : 0.32
+                                    implicitWidth: 24
+                                    implicitHeight: 28
+                                    buttonRadius: 12
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: root.backend?.moveExercise(exRow.modelData.id, -1)
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            text: "keyboard_arrow_up"
+                                            iconSize: 16
+                                            color: root.colSubtext
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Move exercise up") }
+                                }
+
+                                RippleButton {
+                                    objectName: "exerciseMoveDown_" + exRow.modelData.id
+                                    visible: root.activeMuscleFilter.length === 0 && checklistView.count > 1
+                                    enabled: exRow.index < checklistView.count - 1
+                                    opacity: enabled ? 1.0 : 0.32
+                                    implicitWidth: 24
+                                    implicitHeight: 28
+                                    buttonRadius: 12
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: root.backend?.moveExercise(exRow.modelData.id, 1)
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            text: "keyboard_arrow_down"
+                                            iconSize: 16
+                                            color: root.colSubtext
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Move exercise down") }
                                 }
 
                                 RippleButton {
@@ -1898,12 +2239,30 @@ Item {
                                 Layout.minimumWidth: 0
                                 text: root.summary.latestWeightKg > 0
                                     ? (Translation.tr("Latest:") + " " + root.formatWeightDisplay(root.summary.latestWeightKg, 1)
-                                        + (root.summary.latestBodyFatPct > 0 ? (" · " + root.summary.latestBodyFatPct + "% BF") : ""))
-                                    : Translation.tr("Post-workout photo & body check-ins")
+                                        + ((root.backend?.latestBodyMetrics?.bfp ?? 0) > 0
+                                            ? (" · " + root.backend.latestBodyMetrics.bfp + "% BF")
+                                            : (root.summary.latestBodyFatPct > 0 ? (" · " + root.summary.latestBodyFatPct + "% BF") : "")))
+                                    : Translation.tr("Post-workout photo, 3D map & check-ins")
                                 font.pixelSize: Appearance.font.pixelSize.smallest
                                 color: root.colSubtext
                                 elide: Text.ElideRight
                             }
+                        }
+                    }
+
+                    // Full-width responsive 4-Tab Bar (prevents tab clipping at narrow widths)
+                    Flow {
+                        objectName: "bodyTrackerTabBar"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 6
+
+                        PillButton {
+                            objectName: "bodyViewBody3dButton"
+                            iconName: "accessibility_new"
+                            label: Translation.tr("Body 3D")
+                            toggled: root.bodyGalleryMode === "body3d"
+                            onClicked: root.bodyGalleryMode = "body3d"
                         }
 
                         PillButton {
@@ -1947,9 +2306,8 @@ Item {
                             anchors.margins: 8
                             spacing: 6
 
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
                                 spacing: 6
 
                                 PillButton {
@@ -1970,14 +2328,25 @@ Item {
                                 }
 
                                 PillButton {
+                                    objectName: "bodyToggleMeasurementsButton"
+                                    iconName: "straighten"
+                                    toggled: root.showMeasurementsDrawer
+                                    label: Translation.tr("Tape")
+                                    onClicked: root.showMeasurementsDrawer = !root.showMeasurementsDrawer
+                                    StyledToolTip { text: Translation.tr("Neck, hip, chest, arms & leg circumferences (cm)") }
+                                }
+
+                                PillButton {
                                     visible: root.stagedPhotoPath.length > 0
                                     iconName: "close"
                                     onClicked: root.stagedPhotoPath = ""
                                 }
 
-                                Item {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
+                                PillButton {
+                                    visible: root.editingCheckinId.length > 0
+                                    iconName: "close"
+                                    label: Translation.tr("Cancel")
+                                    onClicked: root.cancelEditBodyCheckin()
                                 }
 
                                 PillButton {
@@ -1987,7 +2356,7 @@ Item {
                                     iconName: "check"
                                     label: (root.backend?.photoImportBusy ?? false)
                                         ? Translation.tr("Saving…")
-                                        : Translation.tr("Save Check-in")
+                                        : (root.editingCheckinId.length > 0 ? Translation.tr("Update") : Translation.tr("Save Check-in"))
                                     onClicked: root.submitBodyCheckin()
                                 }
                             }
@@ -2039,29 +2408,44 @@ Item {
                                 }
                             }
 
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
                                 spacing: 6
 
                                 TrackerTextField {
                                     id: bodyWeightField
                                     objectName: "bodyWeightField"
                                     visible: root.showBodyMetricsInputs
-                                    Layout.preferredWidth: 86
-                                    Layout.preferredHeight: 32
+                                    width: 86
+                                    height: 32
                                     placeholderText: Translation.tr("Weight") + " " + root.preferredWeightUnit
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     onAccepted: root.submitBodyCheckin()
                                 }
 
                                 TrackerTextField {
+                                    id: bodyWaistField
+                                    objectName: "bodyWaistField"
+                                    visible: root.showBodyMetricsInputs
+                                    width: 82
+                                    height: 32
+                                    placeholderText: Translation.tr("Waist cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                    StyledToolTip {
+                                        text: (root.backend?.bodyProfile?.gender === "female")
+                                            ? Translation.tr("Female U.S. Navy: narrowest waist above navel · WHtR: rib-to-hip midpoint")
+                                            : Translation.tr("Male U.S. Navy: across navel · WHtR: rib-to-hip midpoint")
+                                    }
+                                }
+
+                                TrackerTextField {
                                     id: bodyFatField
                                     objectName: "bodyFatField"
                                     visible: root.showBodyMetricsInputs
-                                    Layout.preferredWidth: 82
-                                    Layout.preferredHeight: 32
-                                    placeholderText: Translation.tr("Body fat %")
+                                    width: 72
+                                    height: 32
+                                    placeholderText: Translation.tr("BF %")
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     onAccepted: root.submitBodyCheckin()
                                 }
@@ -2069,10 +2453,106 @@ Item {
                                 TrackerTextField {
                                     id: bodyNoteField
                                     objectName: "bodyNoteField"
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    Layout.preferredHeight: 32
+                                    width: {
+                                        const rem = bodyComposerCol.width - (root.showBodyMetricsInputs ? 258 : 0)
+                                        return rem >= 130 ? rem : bodyComposerCol.width
+                                    }
+                                    height: 32
                                     placeholderText: Translation.tr("Post-workout note…")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                }
+                            }
+
+                            StyledText {
+                                objectName: "bodyWaistPlacementHint"
+                                visible: root.showBodyMetricsInputs && (bodyWaistField.activeFocus || root.showMeasurementsDrawer)
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.WordWrap
+                                text: (root.backend?.bodyProfile?.gender ?? "male") === "female"
+                                    ? Translation.tr("Waist guide (Female): narrowest point above navel (U.S. Navy) or rib-to-hip midpoint (WHtR). Measure fasted every 2–4 wks.")
+                                    : Translation.tr("Waist guide (Male): horizontal across navel (U.S. Navy) or rib-to-hip midpoint (WHtR). Measure fasted every 2–4 wks.")
+                                font.pixelSize: 10
+                                color: root.colSubtext
+                            }
+
+                            // Expandable Body Circumference Drawer (Neck, Hip, Chest, Shoulders, Arm, Thigh, Calf)
+                            Flow {
+                                id: circDrawerFlow
+                                visible: root.showBodyMetricsInputs && root.showMeasurementsDrawer
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                TrackerTextField {
+                                    id: bodyNeckField
+                                    objectName: "bodyNeckField"
+                                    width: 76
+                                    height: 30
+                                    placeholderText: Translation.tr("Neck cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                    StyledToolTip { text: Translation.tr("Below larynx (20-80 cm)") }
+                                }
+
+                                TrackerTextField {
+                                    id: bodyHipField
+                                    objectName: "bodyHipField"
+                                    visible: (root.backend?.bodyProfile?.gender ?? "male") === "female"
+                                    width: 84
+                                    height: 30
+                                    placeholderText: Translation.tr("Hip cm *")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                    StyledToolTip { text: Translation.tr("Widest hip circumference (required for female Navy BFP)") }
+                                }
+
+                                TrackerTextField {
+                                    id: bodyChestField
+                                    objectName: "bodyChestField"
+                                    width: 78
+                                    height: 30
+                                    placeholderText: Translation.tr("Chest cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                }
+
+                                TrackerTextField {
+                                    id: bodyShouldersField
+                                    objectName: "bodyShouldersField"
+                                    width: 90
+                                    height: 30
+                                    placeholderText: Translation.tr("Shoulders cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                }
+
+                                TrackerTextField {
+                                    id: bodyArmField
+                                    objectName: "bodyArmField"
+                                    width: 72
+                                    height: 30
+                                    placeholderText: Translation.tr("Arm cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                }
+
+                                TrackerTextField {
+                                    id: bodyThighField
+                                    objectName: "bodyThighField"
+                                    width: 78
+                                    height: 30
+                                    placeholderText: Translation.tr("Thigh cm")
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    onAccepted: root.submitBodyCheckin()
+                                }
+
+                                TrackerTextField {
+                                    id: bodyCalfField
+                                    objectName: "bodyCalfField"
+                                    width: 72
+                                    height: 30
+                                    placeholderText: Translation.tr("Calf cm")
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     onAccepted: root.submitBodyCheckin()
                                 }
@@ -2196,6 +2676,20 @@ Item {
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             color: root.colSubtext
                                         }
+
+                                        StyledText {
+                                            visible: (bcCard.modelData.waistCm ?? 0) > 0
+                                            text: Translation.tr("Waist") + " " + bcCard.modelData.waistCm + " cm"
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
+
+                                        StyledText {
+                                            visible: (bcCard.modelData.hipCm ?? 0) > 0
+                                            text: Translation.tr("Hip") + " " + bcCard.modelData.hipCm + " cm"
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
                                     }
 
                                     StyledText {
@@ -2209,6 +2703,14 @@ Item {
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
                                     }
+                                }
+
+                                PillButton {
+                                    objectName: "bodyEditCheckin_" + bcCard.modelData.id
+                                    iconName: "edit"
+                                    implicitHeight: 28
+                                    onClicked: root.beginEditBodyCheckin(bcCard.modelData)
+                                    StyledToolTip { text: Translation.tr("Edit metrics or note") }
                                 }
 
                                 PillButton {
@@ -2230,6 +2732,25 @@ Item {
                                 }
                             }
                         }
+                    }
+
+                    // Mode 0: Externalized 3D Body Map, Composition & 9-State Trend Matrix
+                    Loader {
+                        id: body3dMetricsPanelLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 180
+                        active: root.inspectedExercise === null && root.bodyGalleryMode === "body3d"
+                        visible: active
+                        asynchronous: false
+                        function _syncSource(): void {
+                            if (active && status === Loader.Null)
+                                setSource(Qt.resolvedUrl("components/Body3DMetricsPanel.qml"), { hostRoot: root });
+                            else if (!active)
+                                source = "";
+                        }
+                        onActiveChanged: _syncSource()
+                        Component.onCompleted: _syncSource()
                     }
 
                     // Mode B: Externalized Before / After Side-by-Side Comparison
@@ -2370,6 +2891,87 @@ Item {
                     text: root.previewCheckin?.note ?? ""
                     font.pixelSize: Appearance.font.pixelSize.small
                     color: root.colSubtext
+                }
+            }
+        }
+    }
+
+    // ── Expanded Exercise Demo Stage Modal ──
+    Rectangle {
+        objectName: "expandedExerciseDemoModal"
+        anchors.fill: parent
+        z: 252
+        visible: root.expandedDemoMeta !== null
+        color: Qt.rgba(0, 0, 0, 0.72)
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.expandedDemoMeta = null
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 36, 680)
+            height: Math.min(parent.height - 36, 520)
+            radius: Appearance.rounding.large
+            color: root.colCard
+            border.width: 1
+            border.color: root.colBorder
+            clip: true
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {}
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    StyledText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: String(root.expandedDemoMeta?.name ?? "")
+                        font.pixelSize: Appearance.font.pixelSize.normal
+                        font.weight: Font.Bold
+                        color: root.colText
+                        elide: Text.ElideRight
+                    }
+                    PillButton {
+                        iconName: "close"
+                        onClicked: root.expandedDemoMeta = null
+                    }
+                }
+
+                ExComp.ExerciseDemoStage {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: root.expandedDemoMeta !== null
+                    exerciseMeta: root.expandedDemoMeta?.exerciseMeta ?? null
+                    steps: root.expandedDemoMeta?.steps ?? []
+                    previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
+                    animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
+                    demoMode: String(root.backend?.preferences?.demoMode ?? "clean")
+                    playing: root.expandedDemoMeta !== null && root.detailDemoPlaying
+                    allowExpand: false
+                    stageBgColor: root.colSurfaceBase
+                    surfaceCardColor: root.colCardElevated
+                    pillBgColor: root.colInputBg
+                    pillHoverColor: root.colCardHover
+                    pillToggledColor: root.colToggledBg
+                    pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                    textColor: root.colText
+                    mutedColor: root.colSubtext
+                    accentColor: root.colAccent
+                    toggledTextColor: root.colOnToggled
+                    activePinColor: root.colErrorText
+                    borderColor: root.colBorder
+                    onPlayingChanged: root.detailDemoPlaying = playing
+                    onSourceModeSelected: mode => root.backend?.updatePreferences({ demoMode: mode })
                 }
             }
         }

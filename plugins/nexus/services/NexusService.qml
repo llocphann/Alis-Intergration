@@ -469,7 +469,7 @@ Item {
     property bool _cacheHydrating: false
     readonly property bool _scanActive: scanProc.running || root._scanServeInFlight
     readonly property bool scanBusy: root._scanActive || root._cacheHydrating
-    readonly property bool docBusy: docProc.running || preWriteProbeProc.running || root._activeDocServeId > 0
+    readonly property bool docBusy: docProc.running || preWriteProbeProc.running || root._activeDocServeId > 0 || root._docQueue.length > 0
     readonly property bool busy: root.scanBusy || root.docBusy || calendarProc.running || root._calendarServeInFlight || searchProc.running || root._searchServeInFlight
     property bool vaultLoaded: false
     property bool fullIndexLoaded: false
@@ -915,7 +915,8 @@ Item {
         if (!hasMood && !hasEnergy && !hasWeight)
             return false;
         const tj = root.todayJournalInfo ?? ({});
-        if (Boolean(tj.exists) && String(tj.date ?? "") === targetDate
+        const hasPendingDaily = root._activeDocReq?.kind === "daily-checkin" || root._docQueue.some(op => op?.kind === "daily-checkin");
+        if (!hasPendingDaily && Boolean(tj.exists) && String(tj.date ?? "") === targetDate
                 && (!hasMood || (tj.hasMood !== false && String(tj.mood ?? "") === cleanMood))
                 && (!hasEnergy || (tj.hasEnergy !== false && String(tj.energy ?? "") === cleanEnergy))
                 && (!hasWeight || (tj.hasWeight !== false && String(tj.weight ?? "") === cleanWeight))) {
@@ -946,6 +947,11 @@ Item {
             args.push("--weight");
             args.push(cleanWeight);
         }
+        const pendingDaily = root._docQueue.filter(op => op?.kind === "daily-checkin");
+        const lastDaily = pendingDaily.length > 0 ? pendingDaily[pendingDaily.length - 1]
+            : (root._activeDocReq?.kind === "daily-checkin" ? root._activeDocReq : null);
+        if (lastDaily && Array.isArray(lastDaily.args) && JSON.stringify(lastDaily.args) === JSON.stringify(args))
+            return false;
         root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "daily-checkin",
@@ -979,7 +985,8 @@ Item {
             "exists": true,
             "mood": nextMood,
             "energy": nextEnergy,
-            "weight": nextWeight
+            "weight": nextWeight,
+            "hasWeight": nextWeight.length > 0
         });
         const allSynced = targets.every(t => t.date === todayIso && t.mood === nextMood && t.energy === nextEnergy && (!("weight" in t) || t.weight === nextWeight));
         if (allSynced)
@@ -2443,7 +2450,7 @@ Item {
     }
 
     function _enqueueDocOp(req): void {
-        root._docQueue.push(req);
+        root._docQueue = root._docQueue.concat([req]);
         root._runNextDocOp();
     }
 
@@ -2481,7 +2488,8 @@ Item {
     function _runNextDocOp(): void {
         if (docProc.running || preWriteProbeProc.running || root._activeDocServeId > 0 || root._docQueue.length === 0)
             return;
-        const nextReq = root._docQueue.shift();
+        const nextReq = root._docQueue[0];
+        root._docQueue = root._docQueue.slice(1);
         const expectedSha = String(nextReq.expectedSha ?? "");
         const needsConflictProbe = nextReq.kind === "write" && expectedSha.length > 0 && String(nextReq.relPath ?? "").length > 0;
         if (root._canUseServe() && root._isServeHotDocOp(nextReq)) {

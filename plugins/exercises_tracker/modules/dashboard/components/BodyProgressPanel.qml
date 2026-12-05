@@ -9,18 +9,100 @@ import qs.services
 import qs.modules.common
 import qs.modules.common.functions
 import qs.modules.common.widgets
+import "." as LocalComp
 
 Flickable {
+    id: progressPanel
     property var hostRoot: null
     readonly property var root: hostRoot
+    component PillButton: LocalComp.ExercisesPillButton { hostRoot: progressPanel.hostRoot }
     objectName: "bodyProgressPanel"
     visible: root.bodyGalleryMode === "progress"
     Layout.fillWidth: true
     Layout.fillHeight: true
     Layout.minimumHeight: 160
     contentWidth: width
-    contentHeight: progressPanelCol.implicitHeight
+    contentHeight: progressPanelCol.implicitHeight + 8
     clip: true
+
+    property string activeCircMetric: "waistCm" // "waistCm" | "chestCm" | "hipCm" | "armCm" | "thighCm"
+
+    function _paintTrendLine(ctx, w, h, vals, labels, lineCol, gridCol, textCol) {
+        ctx.clearRect(0, 0, w, h)
+        if (!vals || vals.length === 0 || w <= 20 || h <= 20)
+            return
+        const padL = 8
+        const padR = 8
+        const padT = 14
+        const padB = 18
+        const plotW = Math.max(20, w - padL - padR)
+        const plotH = Math.max(20, h - padT - padB)
+        let minV = vals[0]
+        let maxV = vals[0]
+        for (let i = 1; i < vals.length; i++) {
+            minV = Math.min(minV, vals[i])
+            maxV = Math.max(maxV, vals[i])
+        }
+        const span = Math.max(1.0, maxV - minV)
+        minV = minV - span * 0.15
+        maxV = maxV + span * 0.15
+
+        // Grid baselines
+        ctx.save()
+        ctx.strokeStyle = Qt.rgba(gridCol.r, gridCol.g, gridCol.b, 0.25).toString()
+        ctx.lineWidth = 1
+        for (let g = 0; g <= 2; g++) {
+            const gy = padT + (plotH * g / 2)
+            ctx.beginPath()
+            ctx.moveTo(padL, gy)
+            ctx.lineTo(w - padR, gy)
+            ctx.stroke()
+        }
+
+        const pts = []
+        for (let i = 0; i < vals.length; i++) {
+            const x = vals.length === 1 ? (padL + plotW * 0.5) : (padL + plotW * (i / (vals.length - 1)))
+            const y = padT + plotH * (1 - (vals[i] - minV) / Math.max(0.001, maxV - minV))
+            pts.push({ x: x, y: y, v: vals[i], label: labels[i] || "" })
+        }
+
+        // Translucent fill area under line (no Gradient!)
+        if (pts.length >= 2) {
+            ctx.beginPath()
+            ctx.moveTo(pts[0].x, padT + plotH)
+            for (let i = 0; i < pts.length; i++)
+                ctx.lineTo(pts[i].x, pts[i].y)
+            ctx.lineTo(pts[pts.length - 1].x, padT + plotH)
+            ctx.closePath()
+            ctx.fillStyle = Qt.rgba(Math.min(0.9, lineCol.r), Math.min(0.9, lineCol.g), Math.min(0.9, lineCol.b), 0.16).toString()
+            ctx.fill()
+
+            ctx.beginPath()
+            ctx.moveTo(pts[0].x, pts[0].y)
+            for (let i = 1; i < pts.length; i++)
+                ctx.lineTo(pts[i].x, pts[i].y)
+            ctx.strokeStyle = Qt.rgba(Math.min(0.9, lineCol.r), Math.min(0.9, lineCol.g), Math.min(0.9, lineCol.b), 0.92).toString()
+            ctx.lineWidth = 2.2
+            ctx.stroke()
+        }
+
+        ctx.font = "600 9px sans-serif"
+        ctx.textAlign = "center"
+        for (let i = 0; i < pts.length; i++) {
+            ctx.beginPath()
+            ctx.arc(pts[i].x, pts[i].y, 3.2, 0, Math.PI * 2)
+            ctx.fillStyle = Qt.rgba(Math.min(0.9, lineCol.r), Math.min(0.9, lineCol.g), Math.min(0.9, lineCol.b), 0.98).toString()
+            ctx.fill()
+
+            if (i === 0 || i === pts.length - 1 || (pts.length <= 6 && i % 2 === 0)) {
+                ctx.fillStyle = Qt.rgba(Math.min(0.88, textCol.r), Math.min(0.88, textCol.g), Math.min(0.88, textCol.b), 0.92).toString()
+                ctx.fillText(pts[i].v.toFixed(1), Math.max(18, Math.min(w - 18, pts[i].x)), Math.max(10, pts[i].y - 6))
+                ctx.fillStyle = Qt.rgba(Math.min(0.85, gridCol.r), Math.min(0.85, gridCol.g), Math.min(0.85, gridCol.b), 0.90).toString()
+                ctx.fillText(pts[i].label, Math.max(18, Math.min(w - 18, pts[i].x)), h - 4)
+            }
+        }
+        ctx.restore()
+    }
 
     ColumnLayout {
         id: progressPanelCol
@@ -146,12 +228,30 @@ Flickable {
                     color: root.colSubtext
                 }
 
+                Canvas {
+                    id: weightChartCanvas
+                    objectName: "bodyWeightTrendCanvas"
+                    visible: wtTrendCol.parent.wtPoints.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 92
+                    readonly property var pts: wtTrendCol.parent.wtPoints
+                    onPtsChanged: if (visible) requestPaint()
+                    onWidthChanged: if (visible) requestPaint()
+                    onVisibleChanged: if (visible) requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        const vals = pts.map(p => Number(root.kgToDisplayWeight(p.weightKg, 1)) || 0)
+                        const labels = pts.map(p => String(p.date || "").slice(5))
+                        progressPanel._paintTrendLine(ctx, width, height, vals, labels, root.colAccent, root.colSubtext, root.colText)
+                    }
+                }
+
                 Flow {
                     visible: wtTrendCol.parent.wtPoints.length > 0
                     Layout.fillWidth: true
                     spacing: 6
                     Repeater {
-                        model: wtTrendCol.parent.wtPoints
+                        model: wtTrendCol.parent.wtPoints.slice(-6)
                         delegate: Rectangle {
                             required property var modelData
                             implicitHeight: 24
@@ -166,6 +266,100 @@ Flickable {
                                 color: root.colText
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Circumference Trend Chart
+        Rectangle {
+            objectName: "bodyCircumferenceTrendCard"
+            Layout.fillWidth: true
+            implicitHeight: circTrendCol.implicitHeight + 16
+            radius: Appearance.rounding.small
+            color: root.colCardElevated
+
+            readonly property var rawCircPts: root.backend?.circumferenceTrend ?? []
+            readonly property var filteredCircPts: rawCircPts.filter(p => Number(p?.[progressPanel.activeCircMetric] ?? 0) > 0)
+
+            ColumnLayout {
+                id: circTrendCol
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    StyledText {
+                        Layout.fillWidth: true
+                        text: Translation.tr("Circumference Trend (cm)")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        font.weight: Font.DemiBold
+                        color: root.colText
+                    }
+                    StyledText {
+                        visible: circTrendCol.parent.filteredCircPts.length >= 2
+                        text: {
+                            const arr = circTrendCol.parent.filteredCircPts
+                            const k = progressPanel.activeCircMetric
+                            const d = Math.round((Number(arr[arr.length - 1][k]) - Number(arr[0][k])) * 10) / 10
+                            return (d > 0 ? "+" : "") + d.toFixed(1) + " cm"
+                        }
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        font.weight: Font.DemiBold
+                        color: root.colSecondaryMuscle
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Repeater {
+                        model: [
+                            { key: "waistCm", label: "Waist" },
+                            { key: "neckCm", label: "Neck" },
+                            { key: "chestCm", label: "Chest" },
+                            { key: "shouldersCm", label: "Shoulders" },
+                            { key: "hipCm", label: "Hip" },
+                            { key: "armCm", label: "Arm" },
+                            { key: "thighCm", label: "Thigh" },
+                            { key: "calfCm", label: "Calf" }
+                        ]
+                        delegate: PillButton {
+                            required property var modelData
+                            implicitHeight: 24
+                            toggled: progressPanel.activeCircMetric === modelData.key
+                            label: Translation.tr(modelData.label)
+                            onClicked: progressPanel.activeCircMetric = modelData.key
+                        }
+                    }
+                }
+
+                StyledText {
+                    visible: circTrendCol.parent.filteredCircPts.length === 0
+                    text: Translation.tr("Log waist or circumference check-ins to chart measurement changes.")
+                    font.pixelSize: Appearance.font.pixelSize.smallest
+                    color: root.colSubtext
+                }
+
+                Canvas {
+                    id: circChartCanvas
+                    objectName: "bodyCircumferenceTrendCanvas"
+                    visible: circTrendCol.parent.filteredCircPts.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 88
+                    readonly property var pts: circTrendCol.parent.filteredCircPts
+                    readonly property string metricKey: progressPanel.activeCircMetric
+                    onPtsChanged: if (visible) requestPaint()
+                    onMetricKeyChanged: if (visible) requestPaint()
+                    onWidthChanged: if (visible) requestPaint()
+                    onVisibleChanged: if (visible) requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        const vals = pts.map(p => Number(p[metricKey]) || 0)
+                        const labels = pts.map(p => String(p.date || "").slice(5))
+                        progressPanel._paintTrendLine(ctx, width, height, vals, labels, root.colSecondaryMuscle, root.colSubtext, root.colText)
                     }
                 }
             }

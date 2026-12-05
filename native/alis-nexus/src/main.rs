@@ -1153,6 +1153,13 @@ impl AssetLookupIndex {
     }
 }
 
+fn format_file_url(path: &Path) -> String {
+    format!(
+        "file://{}",
+        markdown::encode_wikilink_href_target(&path.to_string_lossy())
+    )
+}
+
 fn resolve_vault_asset_url_with_index(
     vault_canon: &Path,
     raw_val: &str,
@@ -1188,11 +1195,11 @@ fn resolve_vault_asset_url_with_index(
     let clean_rel = base_target.trim_start_matches('/');
     let direct_candidate = vault_canon.join(clean_rel);
     if direct_candidate.is_file() {
-        return format!("file://{}", direct_candidate.to_string_lossy());
+        return format_file_url(&direct_candidate);
     }
     let attach_candidate = vault_canon.join("90_System/95_Attachments").join(clean_rel);
     if attach_candidate.is_file() {
-        return format!("file://{}", attach_candidate.to_string_lossy());
+        return format_file_url(&attach_candidate);
     }
     let target_lower = clean_rel.to_ascii_lowercase();
     let target_fname = clean_rel.rsplit('/').next().unwrap_or(clean_rel).to_ascii_lowercase();
@@ -1212,7 +1219,7 @@ fn resolve_vault_asset_url_with_index(
     if let Some((_, rel_path)) = best {
         let resolved = vault_canon.join(rel_path);
         if resolved.is_file() {
-            return format!("file://{}", resolved.to_string_lossy());
+            return format_file_url(&resolved);
         }
     }
     String::new()
@@ -1430,33 +1437,28 @@ fn build_note_dossier_with_index(
         String::new()
     };
 
-    let poster_raw = frontmatter
-        .get("poster")
-        .or_else(|| frontmatter.get("cover"))
-        .or_else(|| frontmatter.get("preview"))
-        .or_else(|| frontmatter.get("image"))
-        .or_else(|| frontmatter.get("thumbnail"))
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    let backdrop_raw = frontmatter
-        .get("backdrop")
-        .or_else(|| frontmatter.get("banner"))
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    let barcode_raw = frontmatter.get("barcode").map(|s| s.as_str()).unwrap_or("");
-    let featured_raw = frontmatter
-        .get("featured_image")
-        .or_else(|| frontmatter.get("animation"))
-        .or_else(|| frontmatter.get("images"))
-        .or_else(|| frontmatter.get("photo"))
-        .or_else(|| frontmatter.get("gif"))
-        .map(|s| s.as_str())
-        .unwrap_or("");
+    let poster_raw = get_first_non_empty(&[
+        "poster",
+        "cover",
+        "preview",
+        "preview_image",
+        "image",
+        "thumbnail",
+    ]);
+    let backdrop_raw = get_first_non_empty(&["backdrop", "banner"]);
+    let barcode_raw = get_clean("barcode");
+    let featured_raw = get_first_non_empty(&[
+        "featured_image",
+        "animation",
+        "images",
+        "photo",
+        "gif",
+    ]);
 
-    let poster_url = resolve_vault_asset_url_with_index(vault_canon, poster_raw, asset_index);
-    let backdrop_url = resolve_vault_asset_url_with_index(vault_canon, backdrop_raw, asset_index);
-    let barcode_url = resolve_vault_asset_url_with_index(vault_canon, barcode_raw, asset_index);
-    let featured_url = resolve_vault_asset_url_with_index(vault_canon, featured_raw, asset_index);
+    let poster_url = resolve_vault_asset_url_with_index(vault_canon, &poster_raw, asset_index);
+    let backdrop_url = resolve_vault_asset_url_with_index(vault_canon, &backdrop_raw, asset_index);
+    let barcode_url = resolve_vault_asset_url_with_index(vault_canon, &barcode_raw, asset_index);
+    let featured_url = resolve_vault_asset_url_with_index(vault_canon, &featured_raw, asset_index);
 
     let parent_code = Path::new(rel_path)
         .parent()
@@ -5546,14 +5548,32 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 Value::Null
             };
 
+            let is_placeholder_step = |s: &str| -> bool {
+                let low = s.trim().trim_end_matches(&['.', '!', ' '][..]).to_ascii_lowercase();
+                matches!(
+                    low.as_str(),
+                    "instructions unavailable" | "no instructions available" | "n/a"
+                )
+            };
             let exercise_view = if note_kind == "exercise" {
-                let mut steps: Vec<String> = extract_frontmatter_yaml_list(&lines, "instructions");
-                let mut tips: Vec<String> = extract_frontmatter_yaml_list(&lines, "tips");
+                let mut steps: Vec<String> = extract_frontmatter_yaml_list(&lines, "instructions")
+                    .into_iter()
+                    .filter(|s| !is_placeholder_step(s))
+                    .collect();
+                let mut tips: Vec<String> = extract_frontmatter_yaml_list(&lines, "tips")
+                    .into_iter()
+                    .filter(|s| !is_placeholder_step(s))
+                    .collect();
                 let mut mode = "";
                 for b in &blocks {
                     if b.kind == "heading" {
                         let low = b.title.to_ascii_lowercase();
-                        if low.contains("how to perform") || low.contains("execution") || low.contains("instruction") {
+                        if low.contains("how to perform")
+                            || low.contains("execution")
+                            || low.contains("instruction")
+                            || low == "steps"
+                            || low.contains("steps")
+                        {
                             mode = "steps";
                         } else if low.contains("tip") || low.contains("note") {
                             mode = "tips";
@@ -5563,7 +5583,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                         continue;
                     }
                     let txt = b.text.trim();
-                    if txt.is_empty() || txt.starts_with("![[") {
+                    if txt.is_empty() || txt.starts_with("![[") || is_placeholder_step(txt) {
                         continue;
                     }
                     if mode == "steps" || b.kind == "numbered" {
@@ -12652,6 +12672,48 @@ mod tests {
         if let Ok(canon) = resolve_vault_root(v_str) {
             let _ = fs::remove_dir_all(history_state_root_existing(&canon, "Archive/New Note.md").parent().unwrap());
         }
+        let _ = fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn test_exercise_dossier_non_empty_preview_encoded_url_and_steps_placeholder_filter() {
+        let vault = make_temp_vault("exercise_dossier_fix");
+        let v_str = vault.to_str().unwrap();
+        let ex_dir = vault.join("20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises");
+        let sub_dir = ex_dir.join("Test #1 Lift");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(sub_dir.join("Test #1-preview.webp"), b"RIFF0000WEBP").unwrap();
+        fs::write(sub_dir.join("Test #1.gif"), b"GIF89a").unwrap();
+
+        let md = "\
+---
+kind: exercise
+name: Test #1 Lift
+poster: \"\"
+preview: \"[[Test #1-preview.webp]]\"
+animation: \"[[Test #1.gif]]\"
+primaryMuscles:
+  - chest
+---
+
+## Steps
+1. Instructions unavailable.
+2. Brace core and lower under control.
+";
+        let note_rel = "20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises/Test_1.md";
+        fs::write(vault.join(note_rel), md).unwrap();
+
+        let res = cmd_read(v_str, note_rel).unwrap();
+        let ev = &res["exerciseView"];
+        let prev_url = ev["previewUrl"].as_str().unwrap_or("");
+        let anim_url = ev["animationUrl"].as_str().unwrap_or("");
+        assert!(prev_url.starts_with("file://"), "previewUrl missing: {}", prev_url);
+        assert!(prev_url.contains("%23") && prev_url.contains("%20"), "unencoded file url: {}", prev_url);
+        assert!(anim_url.contains("Test%20%231.gif"), "animationUrl mismatch: {}", anim_url);
+        let steps = ev["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].as_str().unwrap(), "Brace core and lower under control.");
+
         let _ = fs::remove_dir_all(&vault);
     }
 }

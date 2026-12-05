@@ -15,11 +15,23 @@ PLUGINS_DIR = ROOT / "plugins"
 def main() -> int:
     errors: list[str] = []
 
-    # 1. Anatomy data parity between Exercises Tracker and Nexus
+    # 1. Anatomy data, 3D mannequin, and demo stage parity between Exercises Tracker and Nexus
     et_anatomy = PLUGINS_DIR / "exercises_tracker/modules/dashboard/ExerciseAnatomyData.js"
     nx_anatomy = PLUGINS_DIR / "nexus/modules/nexus/NexusExerciseAnatomyData.js"
     if et_anatomy.read_text(encoding="utf-8") != nx_anatomy.read_text(encoding="utf-8"):
         errors.append("ExerciseAnatomyData.js and NexusExerciseAnatomyData.js drifted out of sync")
+    for shared_name in (
+        "BodyMannequin3DEngine.js",
+        "BodyMannequin3DCanvas.qml",
+        "ExerciseDemoEngine.js",
+        "ExerciseDemoStage.qml",
+    ):
+        et_shared = PLUGINS_DIR / "exercises_tracker/modules/dashboard/components" / shared_name
+        nx_shared = PLUGINS_DIR / "nexus/modules/nexus/components" / shared_name
+        if not et_shared.is_file() or not nx_shared.is_file():
+            errors.append(f"Missing mirrored component {shared_name}")
+        elif et_shared.read_text(encoding="utf-8") != nx_shared.read_text(encoding="utf-8"):
+            errors.append(f"Mirrored component {shared_name} drifted out of sync between Exercises Tracker and Nexus")
 
     # 2. Zero raw ToolTip.* attached properties across plugin QMLs (StyledToolTip only)
     for qml_file in sorted(PLUGINS_DIR.rglob("*.qml")):

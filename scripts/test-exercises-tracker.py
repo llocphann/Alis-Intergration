@@ -16,6 +16,9 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "plugins/exercises_tracker/scripts/integrations/exercises_tracker.py"
 ENGINE_JS = ROOT / "plugins/exercises_tracker/services/ExercisesTrackerEngine.js"
+BODY_METRICS_JS = ROOT / "plugins/exercises_tracker/services/BodyMetricsEngine.js"
+DEMO_ENGINE_JS = ROOT / "plugins/exercises_tracker/modules/dashboard/components/ExerciseDemoEngine.js"
+MANNEQUIN_ENGINE_JS = ROOT / "plugins/exercises_tracker/modules/dashboard/components/BodyMannequin3DEngine.js"
 SERVICE_QML = ROOT / "plugins/exercises_tracker/services/ExercisesTracker.qml"
 DASHBOARD_QML = ROOT / "plugins/exercises_tracker/modules/dashboard/DashboardExercisesTracker.qml"
 
@@ -363,9 +366,173 @@ const lbCheckinRes = ctx.addBodyCheckin(lbState, { weightKg: 70, bodyFatPct: 14.
 lbState = lbCheckinRes.state;
 const exportedLbMd = ctx.exportWorkoutMarkdown(lbState, today);
 assert.ok(exportedLbMd.includes("154.3 lb"), `Expected 154.3 lb in Markdown export, got:\n${exportedLbMd}`);
+
+// 9. Adult Body Composition Engine (BMI Asian/WHO, WHtR, log10 U.S. Navy BFP, FFMI, <18 gate, 9-State Trend Matrix)
+const bmCode = fs.readFileSync(process.argv[2], "utf8").replace(/^\.pragma\s+library\s*$/m, "");
+const bm = { console, Math, Date, JSON, Array, Object, String, Number, Boolean, RegExp };
+vm.createContext(bm);
+vm.runInContext(bmCode, bm, { filename: "BodyMetricsEngine.js" });
+
+// Round-before-classification boundary check: height 170cm, weight 66.44kg -> BMI 22.99 -> rounds 23.0 -> Asian Overweight
+const bResAsian = bm.calculateMetrics({ birthYear: 1995, gender: "male", heightCm: 170, weightKg: 66.44, waistCm: 80, neckCm: 38, bmiStandard: "asian" });
+assert.strictEqual(bResAsian.bmi, 23.0);
+assert.strictEqual(bResAsian.bmiCategory.key, "overweight");
+// Same rounded BMI 23.0 under WHO International is Normal (< 25.0)
+const bResWho = bm.calculateMetrics({ birthYear: 1995, gender: "male", heightCm: 170, weightKg: 66.44, waistCm: 80, neckCm: 38, bmiStandard: "who" });
+assert.strictEqual(bResWho.bmiCategory.key, "normal");
+
+// Exact Math.log10 check for Male Navy BFP + Kouri 1995 normalized FFMI
+const expectedDenomM = 1.0324 - 0.19077 * Math.log10(80 - 38) + 0.15456 * Math.log10(170);
+const expectedBfpM = Math.round((495 / expectedDenomM - 450) * 10) / 10;
+assert.strictEqual(bResAsian.bfp, expectedBfpM);
+assert.strictEqual(bResAsian.whtr, 0.47);
+assert.strictEqual(bResAsian.whtrCategory.key, "healthy");
+assert.ok(bResAsian.lbmKg > 0 && bResAsian.ffmiNormalized > bResAsian.ffmiBase, "Expected male Kouri 1.80m normalized FFMI > base at 170cm");
+
+// Female Navy BFP + Schutz 2002 unnormalized FFMI (hip required)
+const fRes = bm.calculateMetrics({ birthYear: 1996, gender: "female", heightCm: 162, weightKg: 54, waistCm: 66, neckCm: 31, hipCm: 92 });
+assert.ok(fRes.bfp >= 10 && fRes.bfp <= 60, "Female BFP expected valid");
+assert.strictEqual(fRes.ffmiNormalized, null);
+assert.strictEqual(fRes.ffmiDisplay, fRes.ffmiBase);
+
+// WHtR skipped when BMI >= 35.0
+const highBmi = bm.calculateMetrics({ birthYear: 1990, gender: "male", heightCm: 170, weightKg: 105, waistCm: 112, neckCm: 42 });
+assert.ok(highBmi.bmi >= 35.0 && highBmi.whtrCategory.skipped === true);
+
+// Adult < 18 gate blocks adult scales
+const minorRes = bm.calculateMetrics({ age: 16, gender: "male", heightCm: 170, weightKg: 62, waistCm: 74, neckCm: 34 });
+assert.strictEqual(minorRes.isAdultBlocked, true);
+assert.strictEqual(minorRes.bmi, null);
+
+// Domain error guard (waist <= neck must never yield NaN/Infinity)
+const badDomain = bm.calculateMetrics({ birthYear: 1995, gender: "male", heightCm: 175, weightKg: 70, waistCm: 36, neckCm: 38 });
+assert.strictEqual(badDomain.bfp, null);
+assert.ok(badDomain.bfpError.length > 0 && !badDomain.valid);
+
+// Physiological clamp (< 2% male or > 60%)
+const extremeLow = bm.calculateMetrics({ birthYear: 1995, gender: "male", heightCm: 200, weightKg: 80, waistCm: 50, neckCm: 49 });
+assert.strictEqual(extremeLow.bfp, null);
+assert.ok(extremeLow.bfpError.includes("outside estimated range"));
+
+// All 9 Trend Matrix cells + >=14d vs <14d interval check
+const pairs = [
+    [-1.0, -1.0, "effective_fat_loss"],
+    [-1.0, 0.0, "weight_down_waist_flat"],
+    [-1.0, 1.0, "weight_down_waist_up"],
+    [0.0, -1.0, "recomposition"],
+    [0.1, -0.2, "maintenance"],
+    [0.0, 1.2, "lean_loss_fat_gain"],
+    [1.0, -1.0, "lean_gain_fat_loss"],
+    [1.2, 0.2, "lean_bulk"],
+    [1.5, 1.5, "surplus_fat_gain"]
+];
+for (const [dw, dwa, expectedKey] of pairs) {
+    const tOut = bm.analyzeTrend(
+        { date: "2026-10-01", weightKg: 70.0, waistCm: 80.0 },
+        { date: "2026-10-20", weightKg: 70.0 + dw, waistCm: 80.0 + dwa }
+    );
+    assert.strictEqual(tOut.available, true);
+    assert.strictEqual(tOut.key, expectedKey);
+    assert.strictEqual(tOut.recommendedIntervalMet, true);
+}
+const shortInterval = bm.analyzeTrend(
+    { date: "2026-10-10", weightKg: 70.0, waistCm: 80.0 },
+    { date: "2026-10-14", weightKg: 69.0, waistCm: 79.0 }
+);
+assert.strictEqual(shortInterval.recommendedIntervalMet, false);
+
+// 10. ExercisesTrackerEngine circumference check-in, updateBodyCheckin, bodyProfile, 25/25 template matching & modern catalog
+let profState = ctx.updateBodyProfile(state, { birthYear: 1995, gender: "female", heightCm: 164, bmiStandard: "who" });
+assert.strictEqual(profState.bodyProfile.gender, "female");
+assert.strictEqual(profState.bodyProfile.bmiStandard, "who");
+const circOnly = ctx.addBodyCheckin(profState, { date: today, waistCm: 68.5, hipCm: 93.0, neckCm: 32.0 });
+assert.ok(circOnly.checkin && circOnly.checkin.waistCm === 68.5);
+const circUpd = ctx.updateBodyCheckin(circOnly.state, circOnly.checkin.id, { waistCm: 67.8, weightKg: 54.2 });
+assert.ok(circUpd.checkin && circUpd.checkin.waistCm === 67.8 && circUpd.checkin.weightKg === 54.2);
+const roundTripNorm = ctx.normalizeState(JSON.parse(ctx.serializeState(circUpd.state, today)), today);
+assert.strictEqual(roundTripNorm.schemaVersion, 1);
+assert.strictEqual(roundTripNorm.bodyProfile.heightCm, 164);
+assert.strictEqual(roundTripNorm.bodyCheckins[0].waistCm, 67.8);
+
+const lastPerf = ctx.findLastExercisePerformance(state, "Weighted Dips", "2026-11-25");
+assert.ok(lastPerf && lastPerf.weight === 20);
+
+const modHits = ctx.searchExercisesCatalog("Bulgarian Split", [], state, 10);
+assert.ok(modHits.some(x => x.title === "Bulgarian Split Squat"));
+const aliasRes = ctx.matchNexusExercise({ name: "Barbell Back Squat" }, [
+    { title: "Barbell Full Squat", relPath: "ex/full.md" },
+    { title: "Barbell Squat", relPath: "ex/squat.md" }
+]);
+assert.ok(aliasRes && aliasRes.title === "Barbell Squat");
+const pullupAlias = ctx.matchNexusExercise({ name: "Pull-Ups / Lat Pulldown" }, [
+    { title: "Close-Grip Front Lat Pulldown", relPath: "ex/cg.md" },
+    { title: "Pullups", relPath: "ex/pullups.md" }
+]);
+assert.ok(pullupAlias && pullupAlias.title === "Pullups");
+const calfAlias = ctx.matchNexusExercise({ name: "Standing Calf Raise" }, [
+    { title: "Calf Raise On A Dumbbell", relPath: "ex/dbcalf.md" },
+    { title: "Standing Calf Raises", relPath: "ex/standingcalf.md" }
+]);
+assert.ok(calfAlias && calfAlias.title === "Standing Calf Raises");
+
+// 11. Validation bounds, circumference trend coverage, negative rounding & backdated date trend
+assert.strictEqual(ctx.validateBodyCheckinInput({ waistCm: 80, weightKg: 72 }).valid, true);
+assert.strictEqual(ctx.validateBodyCheckinInput({ waistCm: 15 }).valid, false);
+assert.strictEqual(ctx.validateBodyCheckinInput({ neckCm: 5 }).valid, false);
+const shoulderTrendState = ctx.addBodyCheckin(state, { date: today, shouldersCm: 118, calfCm: 38 }).state;
+assert.strictEqual(ctx.computeCircumferenceTrend(shoulderTrendState, 10).length, 1);
+
+assert.strictEqual(bm.round1(-0.15), -0.2);
+assert.strictEqual(bm.round1(22.95), 23.0);
+const backdatedTrend = bm.analyzeTrend(
+    { date: "2026-10-01", createdAt: "2026-10-20T09:00:00Z", weightKg: 74.0, waistCm: 84.0 },
+    { date: "2026-10-20", createdAt: "2026-10-20T10:00:00Z", weightKg: 72.5, waistCm: 82.0 }
+);
+assert.strictEqual(backdatedTrend.daysBetween, 19);
+assert.strictEqual(backdatedTrend.recommendedIntervalMet, true);
+
+// 12. ExerciseDemoEngine archetype resolution (never fooled by equipment or incline prefix)
+const demoCode = fs.readFileSync(process.argv[3], "utf8").replace(/^\.pragma\s+library\s*$/m, "");
+const demoCtx = { console, Math, Date, Array, Object, String, Number, Boolean, RegExp };
+vm.createContext(demoCtx);
+vm.runInContext(demoCode, demoCtx, { filename: "ExerciseDemoEngine.js" });
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Curl", category: "strength", equipment: "dumbbell" }), "bicep_curl");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Y-Raise", category: "strength", equipment: "dumbbell" }), "lateral_raise");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Dumbbell Incline Row", category: "strength", equipment: "dumbbell" }), "row_bent");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bodyweight Flyes", category: "strength", equipment: "e-z curl bar" }), "chest_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Press", category: "strength", equipment: "dumbbell" }), "incline_press");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Custom Machine Foo", category: "strength", primaryMuscles: ["quadriceps"] }), "squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Custom Machine Bar", category: "strength", primaryMuscles: ["hamstrings"] }), "leg_curl_nordic");
+
+// 13. BodyMannequin3DEngine male hip hiding + zero overlapping measurement pills
+const manCode = fs.readFileSync(process.argv[4], "utf8").replace(/^\.pragma\s+library\s*$/m, "");
+const manCtx = { console, Math, Array, Object, String, Number, Boolean, RegExp };
+vm.createContext(manCtx);
+vm.runInContext(manCode, manCtx, { filename: "BodyMannequin3DEngine.js" });
+const noop = () => {};
+const mockGrad = () => ({ addColorStop: noop });
+const mockCanvasCtx = {
+    save: noop, restore: noop, clearRect: noop, beginPath: noop, closePath: noop,
+    moveTo: noop, lineTo: noop, bezierCurveTo: noop, arc: noop, ellipse: noop, roundedRect: noop,
+    fill: noop, stroke: noop, setLineDash: noop, fillText: noop,
+    createLinearGradient: mockGrad, createRadialGradient: mockGrad,
+    fillStyle: "", strokeStyle: "", lineWidth: 1, lineCap: "round", lineJoin: "round", font: "", textAlign: "left", textBaseline: "top"
+};
+const manRes = manCtx.paintMannequin(mockCanvasCtx, 320, 252, {
+    mode: "body",
+    gender: "male",
+    measurements: { neckCm: 38, shouldersCm: 118, chestCm: 100, waistCm: 80, armCm: 35, thighCm: 56, calfCm: 38 }
+});
+assert.ok(!manRes.ringZones.some(r => r.zone === "hipCm"), "Hip pill should stay hidden for Male without hipCm");
+for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
+    const col = manRes.ringZones.filter(sideCheck).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < col.length; i++) {
+        assert.ok(col[i].y >= col[i - 1].y + col[i - 1].h, `Overlapping pills on mannequin side: ${JSON.stringify(col[i-1])} vs ${JSON.stringify(col[i])}`);
+    }
+}
 """
     res = subprocess.run(
-        ["node", "-e", node_test, str(ENGINE_JS)],
+        ["node", "-e", node_test, str(ENGINE_JS), str(BODY_METRICS_JS), str(DEMO_ENGINE_JS), str(MANNEQUIN_ENGINE_JS)],
         capture_output=True,
         text=True,
         check=False,
@@ -544,6 +711,24 @@ def run_photo_helper_security_tests() -> None:
         assert len(det_payload["steps"]) == 2
         assert len(det_payload["tips"]) == 1
         assert det_payload["previewUrl"].startswith("file://")
+
+        # Placeholder filtering ("Instructions unavailable.") & .nexus/app.json attachment discovery
+        (vault / ".nexus").mkdir(exist_ok=True)
+        (vault / "90_System/NexusCustomAtt").mkdir(parents=True, exist_ok=True)
+        (vault / "90_System/NexusCustomAtt/placeholder_demo.png").write_bytes(png_bytes)
+        (vault / ".nexus/app.json").write_text(json.dumps({"attachmentFolderPath": "90_System/NexusCustomAtt"}), encoding="utf-8")
+        (ex_dir / "Iron Cross Test.md").write_text(
+            "---\nid: Iron_Cross_Test\nname: Iron Cross Test\npreview: \"[[placeholder_demo.png]]\"\n---\n\n"
+            "## Steps\nInstructions unavailable.\n1. Lower gently with locked elbows.\n",
+            encoding="utf-8",
+        )
+        det_placeholder = json.loads(subprocess.check_output([
+            sys.executable, str(HELPER), "exercise-detail",
+            "--vault", str(vault),
+            "--rel-path", "20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises/Iron Cross Test.md",
+        ], text=True))
+        assert det_placeholder["steps"] == ["Lower gently with locked elbows."], det_placeholder
+        assert det_placeholder["previewUrl"].endswith("placeholder_demo.png"), det_placeholder
 
         bad_trav = subprocess.run(
             [sys.executable, str(HELPER), "exercise-detail", "--vault", str(vault), "--rel-path", "../outside.md"],

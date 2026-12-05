@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import qs.modules.common
+import qs.modules.common.functions
 import qs.modules.common.widgets
 import qs.services as HostServices
 import ".." as NexusComponents
+import "../components" as ExComp
 import "../NexusExerciseAnatomyData.js" as ExerciseAnatomyData
 
 ColumnLayout {
@@ -59,19 +61,19 @@ GridLayout {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    columns: width >= 720 ? 2 : 1
-    columnSpacing: 22
+    columns: width >= 580 ? 2 : 1
+    columnSpacing: 18
     rowSpacing: 12
 
-    // Left Column: `.cv-exercise-media` (Compact Demo Frame with Level Pill, Play Demo Button & Static First Frame Caption)
+    // Left Column: Interactive Clean Exercise Demo Stage with Step Pins & Arrows
     Rectangle {
         id: exMediaFrame
         objectName: "nexusExerciseMediaFrame"
         Layout.fillWidth: true
-        Layout.preferredWidth: 292
-        Layout.minimumWidth: 220
-        Layout.maximumWidth: 292
-        Layout.preferredHeight: Math.round(Math.max(142, Math.min(160, width * 0.52)))
+        Layout.preferredWidth: 300
+        Layout.minimumWidth: 0
+        Layout.maximumWidth: 320
+        Layout.preferredHeight: Math.round(Math.max(216, Math.min(248, width * 0.72)))
         Layout.alignment: Qt.AlignVCenter
         radius: 12
         color: root.cardDeepBg
@@ -79,95 +81,82 @@ GridLayout {
         border.color: root.borderSubtle
         clip: true
 
-        // Static Preview Image (`cv-exercise-preview`)
-        Image {
-            id: exPreviewImg
-            objectName: "nexusExercisePreviewImage"
+        ExComp.ExerciseDemoStage {
+            id: exDemoStage
+            objectName: "nexusExerciseDemoStage"
             anchors.fill: parent
-            source: (visible && exerciseCustomView.previewUrlStr.length > 0)
-                ? exerciseCustomView.previewUrlStr
-                : exerciseCustomView.animUrlStr
-            sourceSize: Qt.size(480, 360)
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            cache: false
-            visible: String(source).length > 0
-        }
-
-        // Animated Technique Demonstration (`cv-exercise-animation`)
-        AnimatedImage {
-            id: exAnimImg
-            objectName: "nexusExerciseAnimatedImage"
-            anchors.fill: parent
-            visible: root.exerciseShowAnimation && exerciseCustomView.hasAnimation
-            source: visible ? exerciseCustomView.animUrlStr : ""
-            fillMode: Image.PreserveAspectCrop
-            playing: visible && status === AnimatedImage.Ready && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
-            asynchronous: true
-            cache: false
-        }
-
-        // Fallback icon when no media exists
-        MaterialSymbol {
-            anchors.centerIn: parent
-            visible: !exPreviewImg.visible && !exAnimImg.visible
-            text: "fitness_center"
-            iconSize: 42
-            color: root.textMuted
-        }
-
-        // Top & Bottom Shade Overlays (`cv-exercise-media-shade`)
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: Math.round(parent.height * 0.34)
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.56) }
-                GradientStop { position: 1.0; color: "transparent" }
+            exerciseMeta: ({
+                name: String(root.eView.name || root.doc?.title || root.dossier.title || ""),
+                category: String(root.eView.category || root.dossier.category || ""),
+                equipment: exerciseCustomView.equipmentRawStr,
+                primaryMuscles: root.eView.primaryMuscles ?? [],
+                secondaryMuscles: root.eView.secondaryMuscles ?? []
+            })
+            steps: exerciseCustomView.livePreviewSteps
+            previewUrl: exerciseCustomView.previewUrlStr
+            animationUrl: exerciseCustomView.animUrlStr
+            demoMode: String(HostServices.AlisIntergration?.exercisesTracker?.preferences?.demoMode ?? "clean")
+            playing: root.exerciseShowAnimation && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
+            allowExpand: false
+            stageBgColor: root.cardDeepBg
+            surfaceCardColor: root.cardBg
+            pillBgColor: root.journalSubSurfaceBg
+            pillHoverColor: root.journalSubSurfaceHoverBg
+            pillToggledColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
+            pillToggledHoverColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
+            textColor: root.textStrong
+            mutedColor: root.textMuted
+            accentColor: root.accentColor
+            toggledTextColor: root.textStrong
+            activePinColor: root.exerciseLevelColor("expert")
+            borderColor: root.borderSubtle
+            onPlayingChanged: {
+                if (root.exerciseShowAnimation !== playing)
+                    root.exerciseShowAnimation = playing
+            }
+            onSourceModeSelected: mode => {
+                if (HostServices.AlisIntergration?.exercisesTracker && typeof HostServices.AlisIntergration.exercisesTracker.updatePreferences === "function")
+                    HostServices.AlisIntergration.exercisesTracker.updatePreferences({ demoMode: mode });
             }
         }
-        Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: Math.round(parent.height * 0.34)
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.72) }
-            }
-        }
+    }
 
-        // Top Bar (`cv-exercise-media-top`): Level Pill (Left) + Play Demo Pill Button (Right)
-        RowLayout {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.topMargin: 10
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+    // Right Column: `.cv-exercise-summary` (Movement Library Eyebrow, Level Badge, Title, Subtitle, Fact Pills, Compact Bento Target Grid)
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 460
+        Layout.minimumWidth: 0
+        Layout.alignment: Qt.AlignVCenter
+        spacing: 6
+
+        Flow {
+            Layout.fillWidth: true
             spacing: 8
 
-            // `.cv-exercise-level`
+            Text {
+                objectName: "nexusExerciseEyebrow"
+                text: "MOVEMENT LIBRARY"
+                font.family: Appearance.font.family.monospace
+                font.pixelSize: 10
+                font.weight: Font.Bold
+                font.letterSpacing: 1.6
+                color: root.accentColor
+            }
+
             Rectangle {
                 id: exLevelPill
                 objectName: "nexusExerciseLevelBadge"
-                height: 26
-                implicitWidth: exLevelPillRow.implicitWidth + 16
-                radius: 13
-                color: Qt.rgba(0.03, 0.05, 0.06, 0.80)
+                height: 22
+                implicitWidth: exLevelPillRow.implicitWidth + 14
+                radius: 11
+                color: Qt.rgba(exerciseCustomView.activeLevelCol.r, exerciseCustomView.activeLevelCol.g, exerciseCustomView.activeLevelCol.b, 0.14)
                 border.width: 1
-                border.color: Qt.rgba(
-                    exerciseCustomView.activeLevelCol.r,
-                    exerciseCustomView.activeLevelCol.g,
-                    exerciseCustomView.activeLevelCol.b,
-                    0.62
-                )
+                border.color: Qt.rgba(exerciseCustomView.activeLevelCol.r, exerciseCustomView.activeLevelCol.g, exerciseCustomView.activeLevelCol.b, 0.62)
 
                 RowLayout {
                     id: exLevelPillRow
                     anchors.centerIn: parent
-                    spacing: 6
+                    spacing: 5
 
                     Rectangle {
                         width: 6
@@ -187,160 +176,28 @@ GridLayout {
                 }
             }
 
-            Item { Layout.fillWidth: true }
-
-            // `.cv-exercise-play` (`Play demo` / `Pause demo`)
-            Rectangle {
-                id: exPlayDemoBtn
-                objectName: "nexusExercisePlayDemoButton"
-                height: 26
-                implicitWidth: exPlayRow.implicitWidth + 16
-                radius: 13
-                color: (exPlayMouse.containsMouse || root.exerciseShowAnimation)
-                    ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.22)
-                    : Qt.rgba(0.03, 0.05, 0.06, 0.80)
-                border.width: 1
-                border.color: (exPlayMouse.containsMouse || root.exerciseShowAnimation)
-                    ? root.accentColor
-                    : Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.62)
-                opacity: exerciseCustomView.hasAnimation ? 1.0 : 0.55
-
-                RowLayout {
-                    id: exPlayRow
-                    anchors.centerIn: parent
-                    spacing: 6
-
-                    // Circular Play/Pause Icon (`cv-exercise-play-icon`)
-                    Rectangle {
-                        width: 18
-                        height: 18
-                        radius: 9
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.62)
-
-                        Canvas {
-                            id: exPlayIconCanvas
-                            anchors.fill: parent
-                            readonly property bool isPlaying: root.exerciseShowAnimation
-                            readonly property color iconColor: (exPlayMouse.containsMouse || root.exerciseShowAnimation)
-                                ? root.textStrong
-                                : root.accentColor
-                            onIsPlayingChanged: if (visible) requestPaint()
-                            onIconColorChanged: if (visible) requestPaint()
-                            onVisibleChanged: if (visible) requestPaint()
-                            onPaint: {
-                                const ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-                                ctx.fillStyle = String(iconColor);
-                                if (isPlaying) {
-                                    ctx.fillRect(5.8, 5, 2.2, 8);
-                                    ctx.fillRect(10.0, 5, 2.2, 8);
-                                } else {
-                                    ctx.beginPath();
-                                    ctx.moveTo(7, 5);
-                                    ctx.lineTo(13, 9);
-                                    ctx.lineTo(7, 13);
-                                    ctx.closePath();
-                                    ctx.fill();
-                                }
-                            }
-                        }
-                    }
+            Repeater {
+                model: [
+                    exerciseCustomView.categoryDisplayStr,
+                    exerciseCustomView.forceDisplayStr,
+                    exerciseCustomView.mechanicDisplayStr
+                ]
+                delegate: Rectangle {
+                    required property string modelData
+                    height: 22
+                    width: exFactChipTxt.implicitWidth + 14
+                    radius: 11
+                    color: root.journalSubSurfaceBg
+                    border.width: 1
+                    border.color: root.borderSubtle
 
                     Text {
-                        id: exPlayLabel
-                        objectName: "nexusExercisePlayDemoLabel"
-                        text: !exerciseCustomView.hasAnimation
-                            ? "No demo"
-                            : (root.exerciseShowAnimation ? "Pause demo" : "Play demo")
+                        id: exFactChipTxt
+                        anchors.centerIn: parent
+                        text: modelData
                         font.family: Appearance.font.family.monospace
                         font.pixelSize: 10
-                        font.weight: Font.Bold
-                        font.letterSpacing: 0.4
-                        color: (exPlayMouse.containsMouse || root.exerciseShowAnimation)
-                            ? root.textStrong
-                            : root.accentColor
-                    }
-                }
-
-                MouseArea {
-                    id: exPlayMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: exerciseCustomView.hasAnimation
-                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: root.exerciseShowAnimation = !root.exerciseShowAnimation
-                }
-            }
-        }
-
-        // Bottom-Left Watermark Caption (`cv-exercise-media-caption`)
-        Text {
-            id: exMediaCaption
-            objectName: "nexusExerciseMediaStateCaption"
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            anchors.leftMargin: 12
-            anchors.bottomMargin: 9
-            text: root.exerciseShowAnimation ? "ANIMATED TECHNIQUE DEMONSTRATION" : "STATIC FIRST FRAME"
-            font.family: Appearance.font.family.monospace
-            font.pixelSize: 9
-            font.letterSpacing: 0.8
-            color: Qt.rgba(root.textStrong.r, root.textStrong.g, root.textStrong.b, 0.82)
-        }
-    }
-
-    // Right Column: `.cv-exercise-summary` (Movement Library Eyebrow, Title, Subtitle, Fact Pills, Compact Bento Target Grid)
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.preferredWidth: 460
-        Layout.alignment: Qt.AlignVCenter
-        spacing: 6
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-
-            Text {
-                objectName: "nexusExerciseEyebrow"
-                text: "MOVEMENT LIBRARY"
-                font.family: Appearance.font.family.monospace
-                font.pixelSize: 10
-                font.weight: Font.Bold
-                font.letterSpacing: 1.6
-                color: root.accentColor
-            }
-
-            Item { Layout.fillWidth: true }
-
-            // Classification Pill Chips (`cv-exercise-facts`: `[Strength] [Pull] [Isolation]`)
-            RowLayout {
-                spacing: 6
-
-                Repeater {
-                    model: [
-                        exerciseCustomView.categoryDisplayStr,
-                        exerciseCustomView.forceDisplayStr,
-                        exerciseCustomView.mechanicDisplayStr
-                    ]
-                    delegate: Rectangle {
-                        required property string modelData
-                        height: 22
-                        width: exFactChipTxt.implicitWidth + 16
-                        radius: 11
-                        color: root.journalSubSurfaceBg
-                        border.width: 1
-                        border.color: root.borderSubtle
-
-                        Text {
-                            id: exFactChipTxt
-                            anchors.centerIn: parent
-                            text: modelData
-                            font.family: Appearance.font.family.monospace
-                            font.pixelSize: 10
-                            color: root.textSecondary
-                        }
+                        color: root.textSecondary
                     }
                 }
             }
@@ -598,7 +455,7 @@ Item {
                         spacing: 2
 
                         Text {
-                            text: "STEP BY STEP"
+                            text: "NOTES & FORM CUES"
                             font.family: Appearance.font.family.monospace
                             font.pixelSize: 10
                             font.weight: Font.Bold
@@ -608,9 +465,9 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        wrapMode: Text.Wrap
-                        text: "Instructions & personal notes"
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.Wrap
+                            text: "Personal notes & instructions"
                             font.pixelSize: 18
                             font.weight: Font.Bold
                             font.letterSpacing: -0.4
@@ -662,125 +519,51 @@ Item {
                 }
             }
 
-            // `.cv-exercise-note` body (`How to Perform` + interactive steps)
-            ColumnLayout {
+            // Form cues are integrated directly as clickable anchor pins & arrows inside the Demo Stage above.
+            // Keep click-to-edit prompt + Personal Notes & Tips here.
+            Rectangle {
                 visible: !(root.editingNoteBody && root.noteKind === "exercise")
                 Layout.fillWidth: true
                 Layout.leftMargin: 18
                 Layout.rightMargin: 18
-                Layout.topMargin: 10
-                spacing: 4
+                Layout.topMargin: 14
+                implicitHeight: cueHintRow.implicitHeight + 20
+                radius: 8
+                color: root.journalSubSurfaceBg
+                border.width: 1
+                border.color: root.borderSubtle
 
-                Text {
-                    Layout.fillWidth: true
-                    Layout.bottomMargin: 4
-                    horizontalAlignment: Text.AlignHCenter
-                    text: "How to Perform"
-                    font.pixelSize: 18
-                    font.weight: Font.Bold
-                    color: root.textStrong
+                RowLayout {
+                    id: cueHintRow
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 10
+
+                    MaterialSymbol {
+                        text: "pin_drop"
+                        iconSize: 18
+                        color: root.accentColor
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: (exerciseCustomView.livePreviewSteps.length > 0
+                            ? (String(exerciseCustomView.livePreviewSteps.length) + " interactive form cues pinned on the Demo Stage above. Click here to edit instructions or add personal notes.")
+                            : "Click here to add exercise instructions or personal notes.")
+                        font.family: Appearance.font.family.monospace
+                        font.pixelSize: 11
+                        color: root.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
-                Repeater {
-                    model: exerciseCustomView.livePreviewSteps
-                    delegate: Item {
-                        id: exStepItem
-                        required property string modelData
-                        required property int index
-                        objectName: "nexusExerciseStep_" + String(index)
-                        readonly property bool isChecked: index < root.exerciseActiveProgress
-                        readonly property bool isLastStep: index === (exerciseCustomView.livePreviewSteps.length - 1)
-                        Layout.fillWidth: true
-                        implicitHeight: Math.max(46, exStepText.implicitHeight + 16)
-
-                        // Rounded-Square Step Checkbox Control (`.cv-exercise-step-control` / `.cv-exercise-step-marker`)
-                        Rectangle {
-                            id: exStepCheckbox
-                            objectName: "nexusExerciseStepCheckbox_" + String(exStepItem.index)
-                            width: 26
-                            height: 26
-                            x: 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            radius: 8
-                            color: exStepItem.isChecked
-                                ? root.accentColor
-                                : root.journalSubSurfaceBg
-                            border.width: 2
-                            border.color: (exStepCheckMouse.containsMouse || exStepItem.isChecked)
-                                ? root.accentColor
-                                : Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.55)
-
-                            // Checkmark (`cv-exercise-step-check`)
-                            Canvas {
-                                anchors.fill: parent
-                                visible: exStepItem.isChecked
-                                readonly property color markCol: root.onAccentColor
-                                onMarkColChanged: if (visible) requestPaint()
-                                onVisibleChanged: if (visible) requestPaint()
-                                onPaint: {
-                                    const ctx = getContext("2d");
-                                    ctx.clearRect(0, 0, width, height);
-                                    ctx.strokeStyle = String(markCol);
-                                    ctx.lineWidth = 2.2;
-                                    ctx.lineCap = "round";
-                                    ctx.lineJoin = "round";
-                                    ctx.beginPath();
-                                    ctx.moveTo(7, 13.5);
-                                    ctx.lineTo(11.2, 17.8);
-                                    ctx.lineTo(19, 8.5);
-                                    ctx.stroke();
-                                }
-                            }
-
-                            MouseArea {
-                                id: exStepCheckMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    const targetProg = exStepItem.isChecked ? exStepItem.index : (exStepItem.index + 1);
-                                    root.setExerciseStepProgress(targetProg);
-                                }
-                            }
-                        }
-
-                        // Step Paragraph Text aligned to ruled paper — click opens inline Live Preview Edit
-                        Text {
-                            id: exStepText
-                            anchors.left: parent.left
-                            anchors.leftMargin: 38
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: exStepItem.modelData
-                            font.family: Appearance.font.family.monospace
-                            font.pixelSize: 12
-                            lineHeight: 22
-                            lineHeightMode: Text.FixedHeight
-                            color: exStepItem.isChecked ? root.textSecondary : root.textPrimary
-                            wrapMode: Text.Wrap
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.IBeamCursor
-                                onClicked: {
-                                    if (!(root.editingNoteBody && root.noteKind === "exercise")) {
-                                        exBodyEditor.text = root.service ? root.service.getNoteBodyMarkdown() : "";
-                                        root.editingNoteBody = true;
-                                    } else {
-                                        exBodyEditor.forceActiveFocus();
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            visible: !exStepItem.isLastStep
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: Qt.rgba(root.borderSubtle.r, root.borderSubtle.g, root.borderSubtle.b, 0.72)
-                        }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.IBeamCursor
+                    onClicked: {
+                        exBodyEditor.text = root.service ? root.service.getNoteBodyMarkdown() : "";
+                        root.editingNoteBody = true;
                     }
                 }
             }
@@ -792,6 +575,8 @@ Item {
                     visible: exerciseCustomView.livePreviewTips.length > 0
                     Layout.fillWidth: true
                     Layout.topMargin: 8
+                    Layout.leftMargin: 18
+                    Layout.rightMargin: 18
                     spacing: 4
 
                     Rectangle {
@@ -1033,12 +818,12 @@ Item {
     }
 }
 
-// Right Column: `.cv-exercise-sidebar` (Target Map Anatomy + Movement Profile)
+// Right Column: `.cv-exercise-sidebar` (3D Target Map Anatomy + Movement Profile)
 ColumnLayout {
     id: exSideCol
     Layout.fillWidth: true
     Layout.preferredWidth: 400
-    Layout.minimumWidth: 320
+    Layout.minimumWidth: 0
     Layout.alignment: Qt.AlignTop
     spacing: 10
 
@@ -1073,9 +858,13 @@ ColumnLayout {
                     spacing: 8
 
                     ColumnLayout {
-                        Layout.fillWidth: false
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 1
                         Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
                             text: "TARGET MAP"
                             font.family: Appearance.font.family.monospace
                             font.pixelSize: 9
@@ -1084,14 +873,15 @@ ColumnLayout {
                             color: root.accentColor
                         }
                         Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
                             text: "Muscle focus"
                             font.pixelSize: 15
                             font.weight: Font.Bold
                             color: root.textStrong
                         }
                     }
-
-                    Item { Layout.fillWidth: true }
 
                     // `.cv-exercise-map-legend` (`● Primary  ● Secondary`) — Right-aligned in header
                     RowLayout {
@@ -1141,80 +931,80 @@ ColumnLayout {
                 }
             }
 
-            // `.cv-exercise-bodymap` Front & Back Human Anatomy Vector Map (sized generously to fill card width)
+            // Compact 3D Orbit View Controls (Front | Back | L | R | Reset)
+            Flow {
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                Layout.topMargin: 6
+                spacing: 4
+
+                Repeater {
+                    model: [
+                        { id: "front", lbl: "Front", yaw: 0 },
+                        { id: "back", lbl: "Back", yaw: 180 },
+                        { id: "left", lbl: "L", yaw: 270 },
+                        { id: "right", lbl: "R", yaw: 90 },
+                        { id: "reset", lbl: "3D Reset", yaw: 22 }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isSel: modelData.id !== "reset" && (Math.abs(exAnatomyCanvas.yawDeg - modelData.yaw) < 12 || (modelData.yaw === 0 && exAnatomyCanvas.yawDeg > 348))
+                        height: 22
+                        width: viewBtnTxt.implicitWidth + 12
+                        radius: 6
+                        color: isSel ? ColorUtils.mix(root.accentColor, root.cardBg, 0.25) : root.journalSubSurfaceBg
+                        border.width: 1
+                        border.color: isSel ? root.accentColor : root.borderSubtle
+
+                        Text {
+                            id: viewBtnTxt
+                            anchors.centerIn: parent
+                            text: modelData.lbl
+                            font.family: Appearance.font.family.monospace
+                            font.pixelSize: 9
+                            font.weight: isSel ? Font.Bold : Font.Medium
+                            color: isSel ? root.textStrong : root.textSecondary
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: exAnatomyCanvas.setViewPreset(modelData.id)
+                        }
+                    }
+                }
+            }
+
+            // `.cv-exercise-bodymap` 3D Interactive Human Anatomy Map
             Item {
                 objectName: "nexusExerciseAnatomyStage"
                 Layout.fillWidth: true
                 implicitHeight: Math.max(
-                    430,
-                    Math.min(580, Math.round((exAnatomyCard.width > 0 ? exAnatomyCard.width : 360) * 1.44))
+                    360,
+                    Math.min(480, Math.round((exAnatomyCard.width > 0 ? exAnatomyCard.width : 360) * 1.24))
                 )
 
-                Canvas {
+                ExComp.BodyMannequin3DCanvas {
                     id: exAnatomyCanvas
                     objectName: "nexusExerciseBodyMapCanvas"
                     anchors.fill: parent
-                    anchors.margins: 2
-                    readonly property var primaryMuscles: (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0)
+                    anchors.margins: 4
+                    mode: "muscle"
+                    gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
+                    primaryMuscles: (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0)
                         ? root.eView.primaryMuscles
                         : (root.dossier.muscleGroup ? String(root.dossier.muscleGroup).split(",") : [])
-                    readonly property var secondaryMuscles: (root.eView.secondaryMuscles && root.eView.secondaryMuscles.length > 0)
+                    secondaryMuscles: (root.eView.secondaryMuscles && root.eView.secondaryMuscles.length > 0)
                         ? root.eView.secondaryMuscles
                         : (root.dossier.secondaryMuscles ? String(root.dossier.secondaryMuscles).split(",") : [])
-                    readonly property color primaryCol: root.accentColor
-                    readonly property color secondaryCol: root.exerciseSecondaryMuscleColor
-                    readonly property color surfaceCol: root.cardBg
-                    readonly property color mutedCol: root.textMuted
-                    readonly property color deepCol: root.cardDeepBg
-
-                    onPrimaryMusclesChanged: if (visible) requestPaint()
-                    onSecondaryMusclesChanged: if (visible) requestPaint()
-                    onPrimaryColChanged: if (visible) requestPaint()
-                    onSecondaryColChanged: if (visible) requestPaint()
-                    onSurfaceColChanged: if (visible) requestPaint()
-                    onWidthChanged: if (visible) requestPaint()
-                    onHeightChanged: if (visible) requestPaint()
-                    onVisibleChanged: if (visible) requestPaint()
-
-                    onPaint: {
-                        const ctx = getContext("2d");
-                        const bodyFill = String(Qt.tint(surfaceCol, Qt.rgba(mutedCol.r, mutedCol.g, mutedCol.b, 0.16)));
-                        const bodyStroke = String(Qt.rgba(mutedCol.r, mutedCol.g, mutedCol.b, 0.54));
-                        const muscleFill = String(Qt.tint(surfaceCol, Qt.rgba(mutedCol.r, mutedCol.g, mutedCol.b, 0.24)));
-                        const muscleStroke = String(Qt.tint(deepCol, Qt.rgba(mutedCol.r, mutedCol.g, mutedCol.b, 0.22)));
-                        const secStroke = String(secondaryCol);
-                        const priStroke = String(primaryCol);
-                        const secGlowOuter = String(Qt.rgba(secondaryCol.r, secondaryCol.g, secondaryCol.b, 0.02));
-                        const secGlowInner = String(Qt.rgba(secondaryCol.r, secondaryCol.g, secondaryCol.b, 0.10));
-                        const secRim = String(Qt.rgba(secondaryCol.r, secondaryCol.g, secondaryCol.b, 0.18));
-                        const priGlowOuter = String(Qt.rgba(primaryCol.r, primaryCol.g, primaryCol.b, 0.03));
-                        const priGlowInner = String(Qt.rgba(primaryCol.r, primaryCol.g, primaryCol.b, 0.12));
-                        const priRim = String(Qt.rgba(primaryCol.r, primaryCol.g, primaryCol.b, 0.22));
-                        ExerciseAnatomyData.paintAnatomyMap(
-                            ctx,
-                            width,
-                            height,
-                            primaryMuscles,
-                            secondaryMuscles,
-                            {
-                                bodyFill: bodyFill,
-                                bodyStroke: bodyStroke,
-                                muscleFill: muscleFill,
-                                muscleStroke: muscleStroke,
-                                secondaryFill: String(Qt.rgba(secondaryCol.r, secondaryCol.g, secondaryCol.b, 0.50)),
-                                secondaryStroke: secStroke,
-                                secondaryGlowOuter: secGlowOuter,
-                                secondaryGlowInner: secGlowInner,
-                                secondaryRim: secRim,
-                                primaryFill: String(Qt.rgba(primaryCol.r, primaryCol.g, primaryCol.b, 0.58)),
-                                primaryStroke: priStroke,
-                                primaryGlowOuter: priGlowOuter,
-                                primaryGlowInner: priGlowInner,
-                                primaryRim: priRim,
-                                labelColor: String(mutedCol)
-                            }
-                        );
-                    }
+                    baseColor: ColorUtils.mix(root.cardBg, root.textMuted, 0.24)
+                    outlineColor: root.textMuted
+                    primaryColor: root.accentColor
+                    secondaryColor: root.exerciseSecondaryMuscleColor
+                    accentColor: root.accentColor
+                    textColor: root.textStrong
+                    labelBgColor: root.cardDeepBg
                 }
             }
         }

@@ -7,6 +7,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "ExercisesTrackerEngine.js" as Engine
+import "BodyMetricsEngine.js" as BodyMetrics
 
 Item {
     id: root
@@ -118,6 +119,8 @@ Item {
     property bool _syncingPlanner: false
     property bool _initialPlannerReconciled: false
     property var _pendingPlannerSyncDates: []
+    property bool _syncingJournalWeight: false
+    property string _lastSyncedJournalWeight: ""
 
     signal stateUpdated()
     signal workoutLogged(string dateStr)
@@ -139,8 +142,12 @@ Item {
     }
 
     onReadyChanged: {
-        if (root.ready)
+        if (root.ready) {
             root.refreshPhotosDir()
+            const ci = Persistent.states?.aquaCheckIn
+            if (ci && String(ci.date || "") === root.todayStr && String(ci.weight || "").trim().length > 0)
+                journalWeightSyncTimer.restart()
+        }
     }
     onBodyPhotosStorageModeChanged: root.refreshPhotosDir()
     onBodyPhotosCustomDirChanged: root.refreshPhotosDir()
@@ -192,6 +199,84 @@ Item {
     readonly property var preferences: {
         void root.revision
         return root.state?.preferences ?? Engine.normalizePreferences({})
+    }
+
+    readonly property var bodyProfile: {
+        void root.revision
+        return root.state?.bodyProfile ?? Engine.normalizeBodyProfile({})
+    }
+
+    readonly property var circumferenceTrend: {
+        void root.revision
+        return Engine.computeCircumferenceTrend(root.state, 14)
+    }
+
+    readonly property var latestMeasurementSnapshot: {
+        void root.revision
+        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const snap = {
+            date: "",
+            weightKg: 0,
+            waistCm: 0,
+            neckCm: 0,
+            hipCm: 0,
+            chestCm: 0,
+            shouldersCm: 0,
+            armCm: 0,
+            thighCm: 0,
+            calfCm: 0
+        }
+        const fields = ["weightKg", "waistCm", "neckCm", "hipCm", "chestCm", "shouldersCm", "armCm", "thighCm", "calfCm"]
+        for (let i = 0; i < list.length; i++) {
+            const bc = list[i]
+            if (!bc)
+                continue
+            if (!snap.date && bc.date)
+                snap.date = String(bc.date)
+            for (let f = 0; f < fields.length; f++) {
+                const k = fields[f]
+                if (!(snap[k] > 0) && Number(bc[k]) > 0)
+                    snap[k] = Number(bc[k])
+            }
+        }
+        return snap
+    }
+
+    readonly property var latestBodyMetrics: {
+        void root.revision
+        const prof = root.bodyProfile
+        const snap = root.latestMeasurementSnapshot
+        return BodyMetrics.calculateMetrics({
+            birthYear: prof.birthYear,
+            gender: prof.gender,
+            heightCm: prof.heightCm,
+            bmiStandard: prof.bmiStandard,
+            weightKg: snap.weightKg,
+            waistCm: snap.waistCm,
+            neckCm: snap.neckCm,
+            hipCm: snap.hipCm
+        })
+    }
+
+    readonly property var bodyTrendMatrix: {
+        void root.revision
+        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const valid = list.filter(bc => bc && Number(bc.weightKg) > 0 && Number(bc.waistCm) > 0)
+        if (valid.length < 2)
+            return BodyMetrics.analyzeTrend(null, null)
+        const latest = valid[0]
+        let baseline = valid[1]
+        for (let i = 1; i < valid.length; i++) {
+            const cand = valid[i]
+            const sameDay = String(latest.date || "") === String(cand.date || "")
+            const latestMs = BodyMetrics.parseDateMs(sameDay ? (latest.createdAt || latest.date) : (latest.date || latest.createdAt))
+            const cMs = BodyMetrics.parseDateMs(sameDay ? (cand.createdAt || cand.date) : (cand.date || cand.createdAt))
+            if (Number.isFinite(latestMs) && Number.isFinite(cMs) && Math.abs(latestMs - cMs) >= 14 * 86400000) {
+                baseline = cand
+                break
+            }
+        }
+        return BodyMetrics.analyzeTrend(baseline, latest)
     }
 
     readonly property var weeklyTemplates: {
@@ -614,7 +699,8 @@ Item {
                     root.errorMessage = String(payload.error || "Could not import photo")
                     return
                 }
-                const added = Engine.addBodyCheckin(root.state, {
+                const extra = req?.extraMetrics ?? ({})
+                const added = Engine.addBodyCheckin(root.state, Object.assign({}, extra, {
                     id: req?.checkinId ?? "",
                     date: req?.dateStr ?? root.selectedDate,
                     photoPath: String(payload.photoPath ?? ""),
@@ -623,7 +709,7 @@ Item {
                     weightKg: Number(req?.weightKg) || 0,
                     bodyFatPct: Number(req?.bodyFatPct) || 0,
                     note: String(req?.note ?? "")
-                })
+                }))
                 if (payload.photosDir && String(payload.photosDir).length > 0)
                     root.resolvedPhotosDir = String(payload.photosDir)
                 if (payload.storageSource && String(payload.storageSource).length > 0)
@@ -631,8 +717,10 @@ Item {
                 root.errorMessage = ""
                 root.statusMessage = "Body check-in saved"
                 root._commitState(added.state)
-                if (added.checkin)
+                if (added.checkin) {
+                    root._maybeSyncWeightToJournal(added.checkin.date, added.checkin.weightKg)
                     root.bodyCheckinAdded(added.checkin)
+                }
             } catch (_err) {
                 root.errorMessage = String(photoImportErr.text || "Failed to import body tracker photo").trim().slice(0, 200)
             }
@@ -1034,6 +1122,20 @@ Item {
         }
     }
 
+    function updateBodyProfile(patch): void {
+        const next = Engine.updateBodyProfile(root.state, patch)
+        root._commitState(next)
+    }
+
+    function analyzeBodyTrend(earlier, later): var {
+        return BodyMetrics.analyzeTrend(earlier, later)
+    }
+
+    function findLastExercisePerformance(exerciseName: string, beforeDateStr = ""): var {
+        void root.revision
+        return Engine.findLastExercisePerformance(root.state, exerciseName, beforeDateStr || root.selectedDate)
+    }
+
     function setWeekdayRoutine(weekdayKey: string, routineKey: string): void {
         const next = Engine.updateWeeklyTemplate(root.state, weekdayKey, routineKey, root.todayStr)
         root._commitState(next)
@@ -1107,6 +1209,25 @@ Item {
             root._timerService.stopCountdown()
     }
 
+    function adjustRestTimer(deltaSeconds: int): void {
+        const delta = Math.trunc(Number(deltaSeconds) || 0)
+        if (delta === 0)
+            return
+        if (root._countdownActiveOnService && root._timerService) {
+            const nextLeft = Math.max(5, Math.min(600, Math.round(root.restRemainingSec + delta)))
+            const label = root.restExerciseName || root._lastRestExerciseName
+            root._lastRestTotalSec = Math.max(root._lastRestTotalSec, nextLeft)
+            if (typeof root._timerService.startCountdown === "function") {
+                const wasPaused = Boolean(root._timerService.countdownPaused)
+                root._timerService.startCountdown(nextLeft, label)
+                if (wasPaused && typeof root._timerService.toggleCountdown === "function")
+                    root._timerService.toggleCountdown()
+            }
+            return
+        }
+        root._lastRestTotalSec = Math.max(5, Math.min(600, Math.round(root._lastRestTotalSec + delta)))
+    }
+
     // ── Nexus Exercise Catalog & Detail Helpers ──
 
     function _maybeScanVaultExercises(): void {
@@ -1152,8 +1273,8 @@ Item {
             : ((ex.secondaryMuscles?.length ?? 0) > 0 ? ex.secondaryMuscles : matched?.secondaryMuscles)
         )
         const primary = basePrimary.length > 0 ? basePrimary : Engine.fallbackMusclesForCategory(ex.category)
-        const previewUrl = String(cached?.previewUrl || ex.previewUrl || matched?.posterUrl || "")
-        const animationUrl = String(cached?.animationUrl || ex.animationUrl || matched?.featuredImageUrl || "")
+        const previewUrl = String(matched?.posterUrl || cached?.previewUrl || ex.previewUrl || "")
+        const animationUrl = String(matched?.featuredImageUrl || cached?.animationUrl || ex.animationUrl || "")
         return {
             name: String(cached?.name || ex.name || matched?.title || ""),
             category: String(ex.category || cached?.category || matched?.category || "chest"),
@@ -1210,31 +1331,54 @@ Item {
 
     // ── Body Tracker Check-ins (User-Explicit Photo Import Only) ──
 
-    function addBodyCheckin(sourcePhotoPath: string, weightKg: real, bodyFatPct: real, note: string, dateStr = ""): bool {
+    function _hasPositiveCirc(extra): bool {
+        if (!extra || typeof extra !== "object")
+            return false
+        const keys = ["waistCm", "neckCm", "hipCm", "chestCm", "shouldersCm", "armCm", "thighCm", "calfCm"]
+        for (let i = 0; i < keys.length; i++) {
+            if (Number(extra[keys[i]]) > 0)
+                return true
+        }
+        return false
+    }
+
+    function addBodyCheckin(sourcePhotoPath: string, weightKg: real, bodyFatPct: real, note: string, dateStr = "", extraMetrics = null): bool {
         const cleanPath = String(sourcePhotoPath ?? "").trim()
         const targetDate = Engine.formatDateStr(dateStr || root.selectedDate)
         const w = Number(weightKg) || 0
         const bf = Number(bodyFatPct) || 0
         const cleanNote = String(note ?? "").trim()
+        const extra = (extraMetrics && typeof extraMetrics === "object") ? extraMetrics : ({})
+
+        const validation = Engine.validateBodyCheckinInput(Object.assign({}, extra, {
+            weightKg: w,
+            bodyFatPct: bf
+        }))
+        if (!validation.valid) {
+            root.errorMessage = validation.error
+            return false
+        }
 
         if (cleanPath.length === 0) {
-            if (w <= 0 && bf <= 0 && cleanNote.length === 0) {
+            if (w <= 0 && bf <= 0 && cleanNote.length === 0 && !root._hasPositiveCirc(extra)) {
                 root.errorMessage = "Select a photo or enter body metrics first"
                 return false
             }
-            const added = Engine.addBodyCheckin(root.state, {
+            const added = Engine.addBodyCheckin(root.state, Object.assign({}, extra, {
                 date: targetDate,
                 photoPath: "",
                 photoRel: "",
                 weightKg: w,
                 bodyFatPct: bf,
                 note: cleanNote
-            })
+            }))
             root.errorMessage = ""
             root.statusMessage = "Body metrics logged"
             root._commitState(added.state)
-            if (added.checkin)
+            if (added.checkin) {
+                root._maybeSyncWeightToJournal(added.checkin.date, added.checkin.weightKg)
                 root.bodyCheckinAdded(added.checkin)
+            }
             return added.checkin !== null
         }
 
@@ -1250,7 +1394,8 @@ Item {
             dateStr: targetDate,
             weightKg: w,
             bodyFatPct: bf,
-            note: cleanNote
+            note: cleanNote,
+            extraMetrics: extra
         }
         root.errorMessage = ""
         root.photoImportBusy = true
@@ -1268,6 +1413,143 @@ Item {
         ]
         photoImportProc.running = true
         return true
+    }
+
+    function updateBodyCheckin(checkinId: string, patch): bool {
+        const validation = Engine.validateBodyCheckinInput(patch)
+        if (!validation.valid) {
+            root.errorMessage = validation.error
+            return false
+        }
+        const res = Engine.updateBodyCheckin(root.state, checkinId, patch)
+        if (!res.checkin)
+            return false
+        root.errorMessage = ""
+        root.statusMessage = "Check-in updated"
+        root._commitState(res.state)
+        if (patch && patch.weightKg !== undefined && Number(res.checkin.weightKg) > 0) {
+            const latestToday = (res.state.bodyCheckins || []).find(bc => bc && bc.date === res.checkin.date && Number(bc.weightKg) > 0)
+            if (latestToday && latestToday.id === res.checkin.id)
+                root._maybeSyncWeightToJournal(res.checkin.date, res.checkin.weightKg)
+        }
+        return true
+    }
+
+    function _maybeSyncWeightToJournal(dateStr: string, weightKg: real): void {
+        if ((root.preferences?.syncWeightWithJournal ?? true) === false)
+            return
+        if (root._syncingJournalWeight)
+            return
+        const w = Number(weightKg)
+        if (!Number.isFinite(w) || w < 20 || w > 300)
+            return
+        const dk = Engine.formatDateStr(dateStr || root.todayStr)
+        if (dk !== root.todayStr)
+            return
+        const roundedStr = String(Math.round(w * 10) / 10)
+        root._syncingJournalWeight = true
+        root._lastSyncedJournalWeight = roundedStr
+        try {
+            const ciObj = Persistent.states?.aquaCheckIn ?? null
+            const prevWeight = ciObj ? String(ciObj.weight ?? "") : ""
+            const prevDate = ciObj ? String(ciObj.date ?? "") : ""
+            if (ciObj) {
+                ciObj.date = root.todayStr
+                ciObj.weight = roundedStr
+            }
+            // Setting aquaCheckIn.weight fires NexusService._onCompanionCheckInChanged when scan is warm;
+            // only call syncCompanionCheckIn directly when that handler will not emit it.
+            const nexusWarm = root._nexusService
+                && Number(root._nexusService._lastScanDoneMs || 0) > 0
+                && String(root._nexusService._loadedVaultPath || "") === String(root._nexusService.configuredVaultPath || "")
+            const handlerWillFire = Boolean(ciObj) && nexusWarm && (prevWeight !== roundedStr || prevDate !== root.todayStr)
+            if (!handlerWillFire && root._nexusService && typeof root._nexusService.syncCompanionCheckIn === "function")
+                root._nexusService.syncCompanionCheckIn(dk, undefined, undefined, roundedStr)
+        } finally {
+            root._syncingJournalWeight = false
+        }
+    }
+
+    function _syncWeightFromJournal(rawWeight: string, sourceDate = ""): void {
+        if (!root.ready || root._syncingJournalWeight)
+            return
+        if ((root.preferences?.syncWeightWithJournal ?? true) === false)
+            return
+        const dk = Engine.formatDateStr(sourceDate || root.todayStr)
+        if (dk !== root.todayStr)
+            return
+        const rawStr = String(rawWeight ?? "").trim()
+        const isLb = /\blbs?\b/i.test(rawStr)
+        const cleaned = rawStr.replace(/[^0-9.,]/g, "").replace(",", ".")
+        const parsed = Number(cleaned)
+        if (!Number.isFinite(parsed) || parsed <= 0)
+            return
+        const w = isLb ? (parsed / 2.20462262) : parsed
+        if (!Number.isFinite(w) || w < 20 || w > 300)
+            return
+        const wRounded = Math.round(w * 10) / 10
+        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const todayList = list.filter(bc => bc && bc.date === dk && Number(bc.weightKg) > 0)
+        if (todayList.length > 0 && Math.abs(Number(todayList[0].weightKg) - wRounded) < 0.05)
+            return
+        root._syncingJournalWeight = true
+        try {
+            const journalSynced = list.find(bc => bc && bc.date === dk && bc.journalSync === true)
+            if (journalSynced) {
+                const upd = Engine.updateBodyCheckin(root.state, journalSynced.id, { weightKg: wRounded })
+                if (upd.checkin)
+                    root._commitState(upd.state)
+            } else {
+                const added = Engine.addBodyCheckin(root.state, {
+                    date: dk,
+                    weightKg: wRounded,
+                    journalSync: true,
+                    note: "Synced from Daily Journal"
+                })
+                if (added.checkin) {
+                    root._commitState(added.state)
+                    root.bodyCheckinAdded(added.checkin)
+                }
+            }
+        } finally {
+            root._syncingJournalWeight = false
+        }
+    }
+
+    Timer {
+        id: journalWeightSyncTimer
+        interval: 600
+        repeat: false
+        onTriggered: {
+            if (root._destroyed)
+                return
+            const ci = Persistent.states?.aquaCheckIn
+            const dStr = String(ci?.date ?? "").trim()
+            const wStr = String(ci?.weight ?? "").trim()
+            if (wStr.length > 0 && dStr === root.todayStr)
+                root._syncWeightFromJournal(wStr, dStr)
+        }
+    }
+
+    Connections {
+        target: Persistent.states?.aquaCheckIn ?? null
+        function onWeightChanged() {
+            if (!root._syncingJournalWeight)
+                journalWeightSyncTimer.restart()
+        }
+    }
+
+    Connections {
+        target: root._nexusService
+        function onCollectionsChanged() {
+            root._exerciseDetailCache = ({})
+            root._detailRevision++
+        }
+        function onTodayJournalInfoChanged() {
+            const tj = root._nexusService?.todayJournalInfo
+            if (tj && tj.exists && tj.date === root.todayStr && String(tj.weight || "").trim().length > 0)
+                root._syncWeightFromJournal(String(tj.weight), String(tj.date))
+        }
     }
 
     function deleteBodyCheckin(checkinId: string): bool {

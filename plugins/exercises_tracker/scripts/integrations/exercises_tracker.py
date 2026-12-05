@@ -18,7 +18,7 @@ import tempfile
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_NOTE_BYTES = 2 * 1024 * 1024
-MAX_SCAN_EXERCISES = 500
+MAX_SCAN_EXERCISES = 2500
 SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EXERCISE_DIRS = (
@@ -75,24 +75,26 @@ def _try_resolve_vault_root(vault_str: str) -> Path | None:
 
 
 def _read_obsidian_attachment_folder(vault_root: Path) -> str:
-    app_cfg = vault_root / ".obsidian" / "app.json"
-    if not app_cfg.is_file() or app_cfg.is_symlink():
-        return ""
-    try:
-        data = json.loads(app_cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    raw = str(data.get("attachmentFolderPath") or "").strip().replace("\\", "/")
-    if not raw or raw in (".", "./") or raw.startswith("./") or "\x00" in raw:
-        return ""
-    rel = raw.strip("/")
-    posix = PurePosixPath(rel)
-    if not rel or posix.is_absolute() or ".." in posix.parts:
-        return ""
-    cand = vault_root.joinpath(*posix.parts)
-    if not _is_within_vault(cand, vault_root):
-        return ""
-    return posix.as_posix()
+    for cfg_sub in ((".obsidian", "app.json"), (".nexus", "app.json")):
+        app_cfg = vault_root.joinpath(*cfg_sub)
+        if not app_cfg.is_file() or app_cfg.is_symlink():
+            continue
+        try:
+            data = json.loads(app_cfg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        raw = str(data.get("attachmentFolderPath") or "").strip().replace("\\", "/")
+        if not raw or raw in (".", "./") or raw.startswith("./") or "\x00" in raw:
+            continue
+        rel = raw.strip("/")
+        posix = PurePosixPath(rel)
+        if not rel or posix.is_absolute() or ".." in posix.parts:
+            continue
+        cand = vault_root.joinpath(*posix.parts)
+        if not _is_within_vault(cand, vault_root):
+            continue
+        return posix.as_posix()
+    return ""
 
 
 def _vault_rel_from_target(target: Path, vault_root: Path | None) -> tuple[bool, str]:
@@ -430,6 +432,9 @@ def _build_asset_basename_index(vault_root: Path) -> dict[str, Path]:
         vault_root / "90_System/95_Attachments",
         vault_root / "90_System/95_Media_Assets",
     ]
+    obs_att = _read_obsidian_attachment_folder(vault_root)
+    if obs_att:
+        search_roots.append(vault_root.joinpath(*PurePosixPath(obs_att).parts))
     for ex_dir in EXERCISE_DIRS:
         search_roots.append(vault_root / ex_dir)
     for base in search_roots:
@@ -517,6 +522,11 @@ def _first_scalar(scalars: dict[str, str], lists: dict[str, list[str]], keys: tu
     return ""
 
 
+def _is_placeholder_step(text: str) -> bool:
+    low = str(text or "").strip().lower().rstrip(".! ")
+    return low in ("instructions unavailable", "no instructions available", "n/a")
+
+
 def _parse_exercise_body(body_lines: list[str]) -> tuple[list[str], list[str], list[str]]:
     steps: list[str] = []
     tips: list[str] = []
@@ -563,10 +573,10 @@ def _parse_exercise_body(body_lines: list[str]) -> tuple[list[str], list[str], l
             clean_line = num_m.group(1).strip()
 
         if mode == "steps" or num_m:
-            if clean_line:
+            if clean_line and not _is_placeholder_step(clean_line):
                 steps.append(clean_line)
         elif mode == "tips":
-            if clean_line:
+            if clean_line and not _is_placeholder_step(clean_line):
                 tips.append(clean_line)
 
     return steps, tips, embeds
@@ -579,8 +589,8 @@ def get_exercise_detail(vault_str: str, rel_path_str: str) -> dict:
     scalars, lists, body_lines = _parse_yaml_frontmatter(text)
     body_steps, body_tips, embeds = _parse_exercise_body(body_lines)
 
-    fm_steps = _split_frontmatter_list(scalars, lists, ("instructions", "steps"))
-    fm_tips = _split_frontmatter_list(scalars, lists, ("tips",))
+    fm_steps = [s for s in _split_frontmatter_list(scalars, lists, ("instructions", "steps")) if not _is_placeholder_step(s)]
+    fm_tips = [t for t in _split_frontmatter_list(scalars, lists, ("tips",)) if not _is_placeholder_step(t)]
     steps = fm_steps + [s for s in body_steps if s not in fm_steps]
     tips = fm_tips + [t for t in body_tips if t not in fm_tips]
 
@@ -595,17 +605,35 @@ def get_exercise_detail(vault_str: str, rel_path_str: str) -> dict:
         ("secondarymuscles", "secondary_muscles"),
     )
 
-    asset_index = _build_asset_basename_index(vault_root)
+    note_id = _first_scalar(scalars, lists, ("id",)) or resolved.stem
     poster_raw = _first_scalar(scalars, lists, ("poster", "cover", "preview", "previewimage", "preview_image", "image", "thumbnail"))
     featured_raw = _first_scalar(scalars, lists, ("featured_image", "animation", "gif", "photo"))
     images_list = _split_frontmatter_list(scalars, lists, ("images",))
 
-    preview_url = _resolve_vault_asset_url(vault_root, resolved.parent, poster_raw, asset_index) if poster_raw else ""
-    animation_url = _resolve_vault_asset_url(vault_root, resolved.parent, featured_raw, asset_index) if featured_raw else ""
+    # Fast path: try direct note_dir / note_id subfolder resolution before walking the vault index.
+    asset_index: dict[str, Path] | None = None
+
+    def _resolve_fast_or_indexed(raw_ref: str) -> str:
+        nonlocal asset_index
+        if not raw_ref:
+            return ""
+        url = _resolve_vault_asset_url(vault_root, resolved.parent, raw_ref, None)
+        if url:
+            return url
+        if "/" not in raw_ref and "\\" not in raw_ref:
+            direct_sub = resolved.parent / note_id / _strip_wikilink(raw_ref)
+            if _is_within_vault(direct_sub, vault_root) and direct_sub.is_file():
+                return direct_sub.resolve().as_uri()
+        if asset_index is None:
+            asset_index = _build_asset_basename_index(vault_root)
+        return _resolve_vault_asset_url(vault_root, resolved.parent, raw_ref, asset_index)
+
+    preview_url = _resolve_fast_or_indexed(poster_raw) if poster_raw else ""
+    animation_url = _resolve_fast_or_indexed(featured_raw) if featured_raw else ""
 
     all_media_refs = images_list + embeds
     for ref in all_media_refs:
-        resolved_url = _resolve_vault_asset_url(vault_root, resolved.parent, ref, asset_index)
+        resolved_url = _resolve_fast_or_indexed(ref)
         if not resolved_url:
             continue
         ext = Path(ref.split("|", 1)[0].strip()).suffix.lower()
@@ -620,7 +648,7 @@ def get_exercise_detail(vault_str: str, rel_path_str: str) -> dict:
     return {
         "ok": True,
         "relPath": rel_path,
-        "id": _first_scalar(scalars, lists, ("id",)) or resolved.stem,
+        "id": note_id,
         "name": title,
         "level": _first_scalar(scalars, lists, ("level",)),
         "force": _first_scalar(scalars, lists, ("force",)),

@@ -103,7 +103,7 @@ ColumnLayout {
             width: detailFlickable.width
             spacing: 10
 
-            // 1. Demo Media Frame
+            // 1. Interactive Demo Stage with Step Anchor Pins & Directional Arrows
             Rectangle {
                 objectName: "exercisesDetailMediaCard"
                 Layout.fillWidth: true
@@ -117,7 +117,7 @@ ColumnLayout {
                     id: mediaCol
                     anchors.fill: parent
                     anchors.margins: 8
-                    spacing: 8
+                    spacing: 6
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -133,94 +133,55 @@ ColumnLayout {
                         StyledText {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            text: Translation.tr("Form & Technique Demo")
+                            text: Translation.tr("Form Demo & Interactive Cues")
                             font.pixelSize: Appearance.font.pixelSize.smaller
                             font.weight: Font.DemiBold
                             color: root.colText
                             elide: Text.ElideRight
                         }
-
-                        PillButton {
-                            objectName: "exercisesDetailPlayDemoButton"
-                            visible: exerciseDetailPanel.animUrl.length > 0
-                            implicitHeight: 26
-                            toggled: root.inspectedExercise !== null && exerciseDetailPanel.animUrl.length > 0 && root.detailDemoPlaying
-                            iconName: root.detailDemoPlaying ? "pause" : "play_arrow"
-                            label: root.detailDemoPlaying ? Translation.tr("Pause Demo") : Translation.tr("Play Demo")
-                            onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
-                        }
                     }
 
-                    Rectangle {
+                    LocalComp.ExerciseDemoStage {
+                        id: detailDemoStage
+                        objectName: "exercisesDetailDemoStage"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: Math.round(Math.max(150, Math.min(220, width * 0.56)))
-                        radius: Appearance.rounding.small
-                        color: root.colCard
-                        clip: true
-
-                        Image {
-                            id: exDetailPreviewImg
-                            objectName: "exercisesDetailPreviewImage"
-                            anchors.fill: parent
-                            visible: exerciseDetailPanel.hasMedia
-                                && !(root.detailDemoPlaying && exDetailAnimImg.visible && exDetailAnimImg.status === AnimatedImage.Ready)
-                            source: exerciseDetailPanel.previewUrl.length > 0
-                                ? exerciseDetailPanel.previewUrl
-                                : exerciseDetailPanel.animUrl
-                            sourceSize: Qt.size(480, 360)
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                            cache: false
-                        }
-
-                        AnimatedImage {
-                            id: exDetailAnimImg
-                            objectName: "exercisesDetailAnimatedImage"
-                            anchors.fill: parent
-                            visible: root.inspectedExercise !== null
-                                && root.detailDemoPlaying
-                                && exerciseDetailPanel.animUrl.length > 0
-                            source: visible ? exerciseDetailPanel.animUrl : ""
-                            fillMode: Image.PreserveAspectFit
-                            playing: visible && status === AnimatedImage.Ready && root.presentationActive && root.visible
-                            asynchronous: true
-                            cache: false
-                        }
-
-                        ColumnLayout {
-                            visible: !exerciseDetailPanel.hasMedia
-                            anchors.centerIn: parent
-                            spacing: 6
-
-                            Canvas {
-                                id: fallbackEqCanvas
-                                Layout.alignment: Qt.AlignHCenter
-                                width: 40
-                                height: 40
-                                readonly property string eqStr: String(exerciseDetailPanel.detail?.equipment || "body only")
-                                readonly property color strokeCol: root.colAccent
-                                onEqStrChanged: if (visible) requestPaint()
-                                onStrokeColChanged: if (visible) requestPaint()
-                                onVisibleChanged: if (visible) requestPaint()
-                                onPaint: {
-                                    const ctx = getContext("2d")
-                                    ExerciseAnatomyData.paintEquipmentIcon(ctx, width, height, eqStr, String(strokeCol))
-                                }
-                            }
-
-                            StyledText {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: Translation.tr("No demo animation linked in Nexus note")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                            }
+                        implicitHeight: Math.round(Math.max(210, Math.min(290, width * 0.68)))
+                        exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise
+                        steps: exerciseDetailPanel.detail?.steps ?? []
+                        previewUrl: exerciseDetailPanel.previewUrl
+                        animationUrl: exerciseDetailPanel.animUrl
+                        demoMode: String(root.backend?.preferences?.demoMode ?? "clean")
+                        playing: root.detailDemoPlaying
+                        allowExpand: true
+                        stageBgColor: root.colCard
+                        surfaceCardColor: root.colCardElevated
+                        pillBgColor: root.colInputBg
+                        pillHoverColor: root.colCardHover
+                        pillToggledColor: root.colToggledBg
+                        pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                        textColor: root.colText
+                        mutedColor: root.colSubtext
+                        accentColor: root.colAccent
+                        toggledTextColor: root.colOnToggled
+                        activePinColor: root.colErrorText
+                        borderColor: root.colBorder
+                        onPlayingChanged: root.detailDemoPlaying = playing
+                        onSourceModeSelected: mode => root.backend?.updatePreferences({ demoMode: mode })
+                        onExpandRequested: {
+                            root.expandedDemoMeta = ({
+                                name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",
+                                exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise,
+                                steps: exerciseDetailPanel.detail?.steps ?? [],
+                                previewUrl: exerciseDetailPanel.previewUrl,
+                                animationUrl: exerciseDetailPanel.animUrl
+                            })
                         }
                     }
                 }
             }
 
-            // 2. Front / Back Body Muscle Focus Map (from Nexus Anatomy)
+            // 2. Interactive 3D Target Muscle Map
             Rectangle {
                 objectName: "exercisesDetailAnatomyCard"
                 Layout.fillWidth: true
@@ -239,94 +200,102 @@ ColumnLayout {
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        spacing: 8
+                        spacing: 6
 
                         StyledText {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            text: Translation.tr("Target Muscle Focus (Front / Back)")
+                            text: Translation.tr("3D Target Muscles") + " · " + detailBodyMapCanvas.activeViewLabel
                             font.pixelSize: Appearance.font.pixelSize.smaller
                             font.weight: Font.DemiBold
                             color: root.colText
                             elide: Text.ElideRight
                         }
 
-                        Row {
-                            spacing: 5
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: root.colAccent
-                            }
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: Translation.tr("Primary")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                            }
-                            Item { width: 4; height: 1 }
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: root.colSecondaryMuscle
-                            }
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: Translation.tr("Secondary")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                            }
+                        PillButton {
+                            implicitHeight: 24
+                            toggled: Math.abs(detailBodyMapCanvas.yawDeg - 0) < 12 || detailBodyMapCanvas.yawDeg > 348
+                            label: Translation.tr("Front")
+                            onClicked: detailBodyMapCanvas.setViewPreset("front")
+                        }
+                        PillButton {
+                            implicitHeight: 24
+                            toggled: Math.abs(detailBodyMapCanvas.yawDeg - 180) < 12
+                            label: Translation.tr("Back")
+                            onClicked: detailBodyMapCanvas.setViewPreset("back")
+                        }
+                        PillButton {
+                            implicitHeight: 24
+                            iconName: "3d_rotation"
+                            onClicked: detailBodyMapCanvas.setViewPreset("reset")
+                            StyledToolTip { text: Translation.tr("Reset 3D angle (drag to rotate)") }
                         }
                     }
 
-                    Canvas {
-                        id: detailBodyMapCanvas
-                        objectName: "exercisesDetailBodyMapCanvas"
+                    Row {
+                        spacing: 6
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: root.colAccent
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Translation.tr("Primary")
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: root.colSubtext
+                        }
+                        Item { width: 4; height: 1 }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: root.colSecondaryMuscle
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Translation.tr("Secondary")
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: root.colSubtext
+                        }
+                        Item { width: 4; height: 1 }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Translation.tr("Drag 360° · Tap muscle to filter")
+                            font.pixelSize: 10
+                            color: root.colSubtext
+                        }
+                    }
+
+                    Rectangle {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: Math.max(250, Math.min(340, Math.round(width * 0.86)))
-                        readonly property var pList: exerciseDetailPanel.detail?.primaryMuscles ?? []
-                        readonly property var sList: exerciseDetailPanel.detail?.secondaryMuscles ?? []
-                        readonly property color pCol: root.colAccent
-                        readonly property color sCol: root.colSecondaryMuscle
-                        readonly property color bgCol: root.colCardElevated
+                        implicitHeight: Math.max(230, Math.min(310, Math.round(width * 0.78)))
+                        radius: Appearance.rounding.small
+                        color: root.colCard
 
-                        onPListChanged: if (visible) requestPaint()
-                        onSListChanged: if (visible) requestPaint()
-                        onPColChanged: if (visible) requestPaint()
-                        onSColChanged: if (visible) requestPaint()
-                        onBgColChanged: if (visible) requestPaint()
-                        onWidthChanged: if (visible) requestPaint()
-                        onHeightChanged: if (visible) requestPaint()
-                        onVisibleChanged: if (visible) requestPaint()
-
-                        onPaint: {
-                            const ctx = getContext("2d")
-                            const bodyFill = String(Qt.tint(root.colCard, Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.14)))
-                            const bodyStroke = String(Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.52))
-                            const muscleFill = String(Qt.tint(root.colCard, Qt.rgba(root.colSubtext.r, root.colSubtext.g, root.colSubtext.b, 0.22)))
-                            const muscleStroke = String(root.colCardElevated)
-                            ExerciseAnatomyData.paintAnatomyMap(ctx, width, height, pList, sList, {
-                                bodyFill: bodyFill,
-                                bodyStroke: bodyStroke,
-                                muscleFill: muscleFill,
-                                muscleStroke: muscleStroke,
-                                secondaryFill: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.52)),
-                                secondaryStroke: String(sCol),
-                                secondaryGlowOuter: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.03)),
-                                secondaryGlowInner: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.12)),
-                                secondaryRim: String(Qt.rgba(sCol.r, sCol.g, sCol.b, 0.22)),
-                                primaryFill: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.62)),
-                                primaryStroke: String(pCol),
-                                primaryGlowOuter: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.04)),
-                                primaryGlowInner: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.14)),
-                                primaryRim: String(Qt.rgba(pCol.r, pCol.g, pCol.b, 0.24)),
-                                labelColor: String(root.colSubtext)
-                            })
+                        LocalComp.BodyMannequin3DCanvas {
+                            id: detailBodyMapCanvas
+                            objectName: "exercisesDetailBodyMapCanvas"
+                            anchors.fill: parent
+                            mode: "muscle"
+                            gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                            primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
+                            secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? []
+                            baseColor: root.colCardHover
+                            outlineColor: root.colSubtext
+                            primaryColor: root.colAccent
+                            secondaryColor: root.colSecondaryMuscle
+                            accentColor: root.colAccentFill
+                            textColor: root.colText
+                            labelBgColor: root.colCardElevated
+                            onMuscleClicked: muscleKey => {
+                                if (typeof root.toggleMuscleFilter === "function")
+                                    root.toggleMuscleFilter(muscleKey)
+                            }
                         }
                     }
 
@@ -483,82 +452,7 @@ ColumnLayout {
                 }
             }
 
-            // 4. How to Perform (Steps from Nexus note)
-            Rectangle {
-                objectName: "exercisesDetailStepsCard"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                implicitHeight: stepsCol.implicitHeight + 16
-                radius: Appearance.rounding.small
-                color: root.colCardElevated
-                border.width: 0
-
-                ColumnLayout {
-                    id: stepsCol
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        text: Translation.tr("How to Perform")
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        font.weight: Font.DemiBold
-                        color: root.colText
-                    }
-
-                    StyledText {
-                        visible: Boolean(exerciseDetailPanel.detail?.loading)
-                        Layout.fillWidth: true
-                        text: Translation.tr("Loading instructions from Nexus…")
-                        font.pixelSize: Appearance.font.pixelSize.smallest
-                        color: root.colSubtext
-                    }
-
-                    StyledText {
-                        visible: !Boolean(exerciseDetailPanel.detail?.loading)
-                            && (exerciseDetailPanel.detail?.steps?.length ?? 0) === 0
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: String(root.inspectedExercise?.notes || "").length > 0
-                            ? root.inspectedExercise.notes
-                            : Translation.tr("No step-by-step instructions recorded for this exercise.")
-                        font.pixelSize: Appearance.font.pixelSize.smallest
-                        color: root.colSubtext
-                    }
-
-                    Repeater {
-                        model: exerciseDetailPanel.detail?.steps ?? []
-                        delegate: RowLayout {
-                            required property string modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 6
-
-                            StyledText {
-                                Layout.alignment: Qt.AlignTop
-                                text: String(index + 1) + "."
-                                font.family: Appearance.font.family.monospace
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                font.weight: Font.Bold
-                                color: root.colAccent
-                            }
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                wrapMode: Text.WordWrap
-                                text: modelData
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colText
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Personal Tips & Notes from Nexus
+            // 4. Personal Tips & Notes from Nexus (Step instructions are integrated inside the Demo Stage above)
             Rectangle {
                 objectName: "exercisesDetailTipsCard"
                 visible: (exerciseDetailPanel.detail?.tips?.length ?? 0) > 0

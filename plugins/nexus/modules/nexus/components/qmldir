@@ -1,3 +1,5 @@
 NexusContextMenuPopup 1.0 NexusContextMenuPopup.qml
 NexusRenameDialog 1.0 NexusRenameDialog.qml
 NexusTagActionDialog 1.0 NexusTagActionDialog.qml
+BodyMannequin3DCanvas 1.0 BodyMannequin3DCanvas.qml
+ExerciseDemoStage 1.0 ExerciseDemoStage.qml

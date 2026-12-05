@@ -13,7 +13,7 @@ Optional workspace, study, fitness, and hardware plugins for [**Alis**](https://
 - **Alis Files (`alis_files`)** — Native Rust + GTK4 dual-pane file manager with Abyss Overlay integration, async thumbnails, QuickLook, and live Alis theming.
 - **Local Music (`local_music`)** — Sonora-inspired MPD library browser (`alis-mpdd`) with synchronized LRC lyrics and 10-band Equalizer inside Dashboard.
 - **Spaced Repetition (`spaced_repetition`)** — Dashboard vocabulary trainer with CEFR mastery bars, morphology hints, audio, Multiple Choice, and 7-day forecast.
-- **Exercises Tracker (`exercises_tracker`)** — Borderless workout planner & Body Tracker cards synced with Nexus Journal weight check-ins.
+- **Exercises Tracker (`exercises_tracker`)** — Borderless workout planner, 3D Body Map with measurements & Body Metrics (Asian/WHO BMI, WHtR, Navy BFP, FFMI, 9-State Trend), clean animated demos with form anchors/arrows, and two-way Nexus Journal weight sync.
 - **TLP & Thinkfan (`tlp` · `thinkfan`)** — Optional battery charge thresholds, power profiles, and managed fan-curve recovery inside System Monitor.
 
 ## Visual Showcase
