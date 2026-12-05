@@ -94,7 +94,10 @@ Flickable {
                             const age = BodyMetrics.computeAge(p.birthYear, 0)
                             const ageTxt = age > 0 ? (age + "y") : Translation.tr("18+ adult")
                             const stdTxt = p.bmiStandard === "who" ? "WHO" : "Asian"
-                            return g + " · " + h + " · " + ageTxt + " · " + stdTxt
+                            const w = Number(body3dPanel.snapshot.weightKg) > 0
+                                ? (" · " + root.formatWeightDisplay(body3dPanel.snapshot.weightKg, 1))
+                                : ""
+                            return g + " · " + h + " · " + ageTxt + " · " + stdTxt + w
                         }
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         font.weight: Font.DemiBold
@@ -295,98 +298,10 @@ Flickable {
                 anchors.margins: 7
                 spacing: 6
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    StyledText {
-                        width: Math.max(120, Math.min(parent.width, parent.width - 210))
-                        height: 24
-                        verticalAlignment: Text.AlignVCenter
-                        text: Translation.tr("3D Body Map") + " · " + bodyMannequin3d.activeViewLabel
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        font.weight: Font.DemiBold
-                        color: root.colText
-                        elide: Text.ElideRight
-                    }
-
-                    PillButton {
-                        implicitHeight: 24
-                        toggled: Math.abs(bodyMannequin3d.yawDeg - 0) < 12 || bodyMannequin3d.yawDeg > 348
-                        label: Translation.tr("Front")
-                        onClicked: bodyMannequin3d.setViewPreset("front")
-                    }
-                    PillButton {
-                        implicitHeight: 24
-                        toggled: Math.abs(bodyMannequin3d.yawDeg - 180) < 12
-                        label: Translation.tr("Back")
-                        onClicked: bodyMannequin3d.setViewPreset("back")
-                    }
-                    PillButton {
-                        implicitHeight: 24
-                        toggled: Math.abs(bodyMannequin3d.yawDeg - 270) < 12
-                        label: "L"
-                        onClicked: bodyMannequin3d.setViewPreset("left")
-                    }
-                    PillButton {
-                        implicitHeight: 24
-                        toggled: Math.abs(bodyMannequin3d.yawDeg - 90) < 12
-                        label: "R"
-                        onClicked: bodyMannequin3d.setViewPreset("right")
-                    }
-                    PillButton {
-                        implicitHeight: 24
-                        iconName: "3d_rotation"
-                        onClicked: bodyMannequin3d.setViewPreset("reset")
-                        StyledToolTip { text: Translation.tr("Reset 3/4 view (drag to orbit 360°)") }
-                    }
-                }
-
-                // Height & Weight 3D Stage HUD Row
-                Flow {
-                    objectName: "body3dStageHudRow"
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Rectangle {
-                        height: 22
-                        implicitWidth: hudHeightTxt.implicitWidth + 14
-                        radius: 6
-                        color: root.colCard
-                        StyledText {
-                            id: hudHeightTxt
-                            anchors.centerIn: parent
-                            text: Translation.tr("Height: ") + (Number(body3dPanel.profile.heightCm) > 0
-                                ? (Math.round(Number(body3dPanel.profile.heightCm) * 10) / 10 + " cm")
-                                : "—")
-                            font.pixelSize: 10
-                            font.weight: Font.Medium
-                            color: Number(body3dPanel.profile.heightCm) > 0 ? root.colText : root.colSubtext
-                        }
-                    }
-
-                    Rectangle {
-                        height: 22
-                        implicitWidth: hudWeightTxt.implicitWidth + 14
-                        radius: 6
-                        color: root.colCard
-                        StyledText {
-                            id: hudWeightTxt
-                            anchors.centerIn: parent
-                            text: Translation.tr("Weight: ") + (Number(body3dPanel.snapshot.weightKg) > 0
-                                ? root.formatWeightDisplay(body3dPanel.snapshot.weightKg, 1)
-                                : "—")
-                            font.pixelSize: 10
-                            font.weight: Font.Medium
-                            color: Number(body3dPanel.snapshot.weightKg) > 0 ? root.colText : root.colSubtext
-                        }
-                    }
-                }
-
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    implicitHeight: Math.max(252, Math.min(340, Math.round(width * 0.72)))
+                    implicitHeight: Math.max(300, Math.min(440, Math.round(width * 0.9)))
                     radius: Appearance.rounding.small
                     color: root.colCard
 
@@ -420,16 +335,17 @@ Flickable {
                             root.openMeasurementsForZone(zoneKey)
                         }
                     }
-                }
 
-                StyledText {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: Translation.tr("Drag to rotate 360° · Tap ring to edit measurement")
-                    font.pixelSize: 10
-                    color: root.colSubtext
+                    LocalComp.BodyOrbitControls {
+                        target: bodyMannequin3d
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 8
+                        surfaceColor: root.colCardElevated
+                        iconColor: root.colText
+                        hoverColor: root.colCardHover
+                        accentColor: root.colAccent
+                    }
                 }
             }
         }
@@ -451,12 +367,44 @@ Flickable {
                 anchors.margins: 7
                 spacing: 6
 
-                StyledText {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: Translation.tr("Body Composition (Estimated)")
-                    font.pixelSize: Appearance.font.pixelSize.smaller
-                    font.weight: Font.DemiBold
-                    color: root.colText
+                    Layout.minimumWidth: 0
+                    spacing: 6
+
+                    StyledText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: Translation.tr("Body Composition (Estimated)")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        font.weight: Font.DemiBold
+                        color: root.colText
+                        elide: Text.ElideRight
+                    }
+
+                    Item {
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+
+                        MaterialSymbol {
+                            anchors.centerIn: parent
+                            text: "info"
+                            iconSize: 15
+                            color: compInfoMouse.containsMouse ? root.colAccent : root.colSubtext
+                        }
+
+                        MouseArea {
+                            id: compInfoMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.NoButton
+                            StyledToolTip {
+                                text: (body3dPanel.metrics?.waistGuide ?? BodyMetrics.waistMeasurementGuide(body3dPanel.profile.gender))
+                                    + "\n\n" + BodyMetrics.ACSM_STATIC_GUIDE
+                                    + "\n\n" + BodyMetrics.NAVY_UNCERTAINTY_NOTE + " " + BodyMetrics.ADULT_EXEMPTION_NOTE
+                            }
+                        }
+                    }
                 }
 
                 GridLayout {
@@ -517,7 +465,7 @@ Flickable {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 elide: Text.ElideRight
-                                text: "WHtR (NICE)"
+                                text: "WHtR"
                                 font.pixelSize: 10
                                 color: root.colSubtext
                             }
@@ -539,9 +487,15 @@ Flickable {
                                 elide: Text.ElideRight
                             }
                         }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.NoButton
+                            StyledToolTip { text: "WHtR (NICE)" }
+                        }
                     }
 
-                    // U.S. Navy BFP Tile
+                    // Body Fat (U.S. Navy BFP) Tile
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: 54
@@ -555,7 +509,7 @@ Flickable {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 elide: Text.ElideRight
-                                text: "U.S. Navy BFP"
+                                text: Translation.tr("Body Fat")
                                 font.pixelSize: 10
                                 color: root.colSubtext
                             }
@@ -577,6 +531,12 @@ Flickable {
                                 elide: Text.ElideRight
                             }
                         }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.NoButton
+                            StyledToolTip { text: "U.S. Navy BFP" }
+                        }
                     }
 
                     // LBM Tile
@@ -593,7 +553,7 @@ Flickable {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 elide: Text.ElideRight
-                                text: "Lean Mass (LBM)"
+                                text: Translation.tr("Lean Mass")
                                 font.pixelSize: 10
                                 color: root.colSubtext
                             }
@@ -619,6 +579,12 @@ Flickable {
                                 elide: Text.ElideRight
                             }
                         }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.NoButton
+                            StyledToolTip { text: "Lean Mass (LBM)" }
+                        }
                     }
 
                     // FFMI Tile
@@ -635,9 +601,7 @@ Flickable {
                             StyledText {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: body3dPanel.profile.gender === "male"
-                                    ? "FFMI (Normalized 1.80m · Kouri)"
-                                    : "FFMI (Unnormalized · Schutz)"
+                                text: "FFMI"
                                 font.pixelSize: 10
                                 color: root.colSubtext
                                 elide: Text.ElideRight
@@ -658,6 +622,16 @@ Flickable {
                                 font.pixelSize: 10
                                 color: body3dPanel._severityColor(body3dPanel.metrics?.ffmiCategory?.severity ?? "")
                                 elide: Text.ElideRight
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.NoButton
+                            StyledToolTip {
+                                text: body3dPanel.profile.gender === "male"
+                                    ? "FFMI (Normalized 1.80m · Kouri)"
+                                    : "FFMI (Unnormalized · Schutz)"
                             }
                         }
                     }
@@ -735,48 +709,6 @@ Flickable {
                     text: String(body3dPanel.trend.intervalNote || "")
                     font.pixelSize: 10
                     color: body3dPanel.trend.recommendedIntervalMet ? root.colSubtext : root.colSecondaryMuscle
-                }
-            }
-        }
-
-        // ACSM Protocol & Uncertainty Disclaimers
-        Rectangle {
-            objectName: "body3dGuidanceCard"
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            implicitHeight: guideCol.implicitHeight + 12
-            radius: Appearance.rounding.small
-            color: root.colCard
-            border.width: 0
-
-            ColumnLayout {
-                id: guideCol
-                anchors.fill: parent
-                anchors.margins: 6
-                spacing: 3
-
-                StyledText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: body3dPanel.metrics?.waistGuide ?? BodyMetrics.waistMeasurementGuide(body3dPanel.profile.gender)
-                    font.pixelSize: 10
-                    color: root.colText
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: BodyMetrics.ACSM_STATIC_GUIDE
-                    font.pixelSize: 10
-                    color: root.colSubtext
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: BodyMetrics.NAVY_UNCERTAINTY_NOTE + " " + BodyMetrics.ADULT_EXEMPTION_NOTE
-                    font.pixelSize: 10
-                    color: root.colSubtext
                 }
             }
         }

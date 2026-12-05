@@ -290,6 +290,15 @@ ShellRoot {
                 dashboard.selectPage("exercisesTracker")
                 tryCompare(dashboard, "currentPageId", "exercisesTracker", 2000)
 
+                // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
+                check(view.bodyComposerOpen === false, "Body Tracker composer should start collapsed")
+                const compToggle = findChild(view, "bodyComposerToggleButton")
+                check(compToggle !== null, "bodyComposerToggleButton missing")
+                compToggle.clicked()
+                tryVerify(() => view.bodyComposerOpen === true && findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
+                compToggle.clicked()
+                tryVerify(() => view.bodyComposerOpen === false && findChild(view, "bodyAttachPhotoButton")?.visible === false, 1500)
+
                 const photo1 = Quickshell.env("ET_PHOTO_1")
                 const photo2 = Quickshell.env("ET_PHOTO_2")
                 check(svc.addBodyCheckin(photo1, 72.0, 15.1, "Baseline photo"), "First photo import rejected")
@@ -331,10 +340,27 @@ ShellRoot {
                 test.mouseMove(dragTarget, dragTarget.width * 0.5 + 36, dragTarget.height * 0.5, 20)
                 test.mouseRelease(dragTarget, dragTarget.width * 0.5 + 36, dragTarget.height * 0.5, Qt.LeftButton)
                 tryVerify(() => Math.abs(man3d.yawDeg - initYaw) > 5, 1500)
+                tryVerify(() => man3d._shownFrameIdx === man3d._targetFrameIdx, 1500)
+                const bufA = findChild(man3d, "body3dFrameBufferA")
+                const bufB = findChild(man3d, "body3dFrameBufferB")
+                if (man3d._hasTurntableData) {
+                    check(bufA !== null && bufB !== null, "Double-buffer Image nodes missing")
+                    tryVerify(() => Boolean(bufA.visible) !== Boolean(bufB.visible), 1500)
+                }
+                const orbitRightBtn = findChild(view, "bodyOrbitRightButton")
+                check(orbitRightBtn !== null, "bodyOrbitRightButton missing")
+                const preOrbitYaw = man3d.yawDeg
+                const orbMouse = orbitRightBtn.children[1]
+                test.mouseClick(orbitRightBtn, orbitRightBtn.width * 0.5, orbitRightBtn.height * 0.5, Qt.LeftButton)
+                tryVerify(() => {
+                    const diff = Math.abs(((man3d.yawDeg - preOrbitYaw + 540) % 360) - 180)
+                    return Math.abs(diff - 45) < 6
+                }, 1200)
                 const waistZone = man3d._lastHitResult.ringZones.find(r => r.zone === "waistCm")
                 check(!!waistZone, "waistCm ringZone missing on 3D mannequin")
                 test.mouseClick(dragTarget, waistZone.x + waistZone.w * 0.5, waistZone.y + waistZone.h * 0.5, Qt.LeftButton)
-                tryVerify(() => view.showMeasurementsDrawer === true, 1500)
+                tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
+                tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
 
                 // Invalid height & invalid circumference validation feedback
                 const profToggle = findChild(view, "body3dToggleProfileButton")
@@ -749,6 +775,15 @@ ShellRoot {
                     "TimerService reset did not clear ExercisesTracker rest timer")
 
                 // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
+                // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
+                check(view.bodyComposerOpen === false, "Body Tracker composer should start collapsed")
+                const compToggle = findChild(view, "bodyComposerToggleButton")
+                check(compToggle !== null, "bodyComposerToggleButton missing")
+                compToggle.clicked()
+                tryVerify(() => view.bodyComposerOpen === true && findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
+                compToggle.clicked()
+                tryVerify(() => view.bodyComposerOpen === false && findChild(view, "bodyAttachPhotoButton")?.visible === false, 1500)
+
                 const photo1 = Quickshell.env("ET_PHOTO_1")
                 const photo2 = Quickshell.env("ET_PHOTO_2")
                 check(svc.addBodyCheckin(photo1, 72.0, 15.1, "Baseline photo"), "First photo import rejected")
@@ -778,6 +813,33 @@ ShellRoot {
                 b3dBtn.clicked()
                 check(view.bodyGalleryMode === "body3d", "Body 3D mode did not activate")
                 tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                const man3d = findChild(view, "body3dMannequinCanvas")
+                tryVerify(() => Boolean(man3d._lastHitResult && man3d._lastHitResult.ringZones && man3d._lastHitResult.ringZones.length >= 4), 2000)
+                const initYaw = man3d.yawDeg
+                test.mousePress(man3d, man3d.width * 0.5, man3d.height * 0.5, Qt.LeftButton)
+                test.mouseMove(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, 20)
+                test.mouseRelease(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, Qt.LeftButton)
+                tryVerify(() => Math.abs(man3d.yawDeg - initYaw) > 5, 1500)
+                tryVerify(() => man3d._shownFrameIdx === man3d._targetFrameIdx, 1500)
+                const bufA = findChild(man3d, "body3dFrameBufferA")
+                const bufB = findChild(man3d, "body3dFrameBufferB")
+                if (man3d._hasTurntableData) {
+                    check(bufA !== null && bufB !== null, "Double-buffer Image nodes missing (offscreen)")
+                    tryVerify(() => Boolean(bufA.visible) !== Boolean(bufB.visible), 1500)
+                }
+                const orbitRightBtn = findChild(view, "bodyOrbitRightButton")
+                check(orbitRightBtn !== null, "bodyOrbitRightButton missing (offscreen)")
+                const preOrbitYaw = man3d.yawDeg
+                test.mouseClick(orbitRightBtn, orbitRightBtn.width * 0.5, orbitRightBtn.height * 0.5, Qt.LeftButton)
+                tryVerify(() => {
+                    const diff = Math.abs(((man3d.yawDeg - preOrbitYaw + 540) % 360) - 180)
+                    return Math.abs(diff - 45) < 6
+                }, 1200)
+                const waistZone = man3d._lastHitResult.ringZones.find(r => r.zone === "waistCm")
+                check(!!waistZone, "waistCm ringZone missing on 3D mannequin (offscreen)")
+                test.mouseClick(man3d, waistZone.x + waistZone.w * 0.5, waistZone.y + waistZone.h * 0.5, Qt.LeftButton)
+                tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
+                tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
                 findChild(view, "bodyViewTimelineButton").clicked()
 
                 view.previewCheckin = bc2
@@ -842,6 +904,33 @@ ShellRoot {
                 }
                 win.width = origWinW
                 wait(20)
+                const shotDir = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
+                if (shotDir.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    b3dBtn.clicked()
+                    let curMan = null
+                    tryVerify(() => {
+                        curMan = findChild(view, "body3dMannequinCanvas")
+                        return findChild(view, "body3DMetricsPanel")?.visible === true && curMan !== null
+                    }, 2000)
+                    tryVerify(() => !curMan._hasTurntableData || curMan._frameReady, 2000)
+                    for (const sw of [900, 1280, 1920]) {
+                        win.width = sw
+                        for (const compOpen of [false, true]) {
+                            view.bodyComposerOpen = compOpen
+                            wait(260)
+                            let shotDone = false
+                            bodyCard.grabToImage(res => {
+                                res.saveToFile(shotDir + "/bt_w" + sw + "_" + (compOpen ? "open" : "closed") + ".png")
+                                shotDone = true
+                            })
+                            tryVerify(() => shotDone, 2000)
+                        }
+                    }
+                    win.width = origWinW
+                    view.bodyComposerOpen = false
+                    findChild(view, "bodyViewTimelineButton").clicked()
+                    wait(20)
+                }
                 check(Math.abs(view.colBorder.a - 0.07) < 0.015,
                     "Exercises Tracker colBorder alpha does not match Spaced Repetition (0.07): " + view.colBorder.a)
 
@@ -1104,6 +1193,7 @@ def main() -> None:
                     ET_PHOTO_1=str(photo1),
                     ET_PHOTO_2=str(photo2),
                     ET_PHASE="initial",
+                    ET_RUNTIME_SCREENSHOT_DIR=os.environ.get("ET_RUNTIME_SCREENSHOT_DIR", ""),
                 )
             else:
                 options["integrations"]["alisIntergration"]["nexus"] = False
@@ -1117,6 +1207,7 @@ def main() -> None:
                     ET_PHOTO_1=str(photo1),
                     ET_PHOTO_2=str(photo2),
                     ET_PHASE="initial",
+                    ET_RUNTIME_SCREENSHOT_DIR=os.environ.get("ET_RUNTIME_SCREENSHOT_DIR", ""),
                 )
 
             bad_tokens = (

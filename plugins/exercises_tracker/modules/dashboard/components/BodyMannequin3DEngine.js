@@ -713,20 +713,11 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
         _strokeRingSide(ctx, rl, true);
 
         var onRight = rl.spec.side === "right";
-        var edgePt = null;
-        for (var pi2 = 0; pi2 < rl.pts.length; pi2++) {
+        var edgePt = rl.pts[0];
+        for (var pi2 = 1; pi2 < rl.pts.length; pi2++) {
             var pt2 = rl.pts[pi2];
-            if (pt2.nz < -0.05)
-                continue;
-            if (!edgePt || (onRight ? (pt2.sx > edgePt.sx) : (pt2.sx < edgePt.sx)))
+            if (onRight ? (pt2.sx > edgePt.sx) : (pt2.sx < edgePt.sx))
                 edgePt = pt2;
-        }
-        if (!edgePt) {
-            edgePt = rl.pts[0];
-            for (var pi3 = 1; pi3 < rl.pts.length; pi3++) {
-                if (onRight ? (rl.pts[pi3].sx > edgePt.sx) : (rl.pts[pi3].sx < edgePt.sx))
-                    edgePt = rl.pts[pi3];
-            }
         }
 
         var hasVal = rl.value > 0;
@@ -892,6 +883,28 @@ function paintTurntableOverlay(ctx, width, height, opts) {
         var cYaw = Math.cos(rad);
         var sYaw = Math.sin(rad);
 
+        function projectRingPts(rawPts, mirrorX) {
+            var ringPts = [];
+            var sxSum = 0;
+            var nUnique = rawPts.length;
+            for (var k = 0; k <= nUnique; k++) {
+                var p3 = rawPts[k % nUnique];
+                var px0 = mirrorX ? -p3[0] : p3[0];
+                var xr = px0 * cYaw - p3[1] * sYaw;
+                var yr = px0 * sYaw + p3[1] * cYaw;
+                var sxVal = iRect.x + (cxPx + xr * pxPerM) * sx;
+                ringPts.push({
+                    sx: sxVal,
+                    sy: iRect.y + (groundYPx - p3[2] * pxPerM) * sy,
+                    z: -yr,
+                    nz: -yr
+                });
+                if (k < nUnique)
+                    sxSum += sxVal;
+            }
+            return { pts: ringPts, avgSx: sxSum / Math.max(1, nUnique) };
+        }
+
         for (var zi = 0; zi < MEASUREMENT_ZONES.length; zi++) {
             var zSpec = MEASUREMENT_ZONES[zi];
             var val = Number(measurementsObj[zSpec.key]) || 0;
@@ -902,20 +915,14 @@ function paintTurntableOverlay(ctx, width, height, opts) {
             if (!Array.isArray(pts3d) || pts3d.length < 3)
                 continue;
 
-            var ringPts = [];
-            for (var k = 0; k <= pts3d.length; k++) {
-                var p3 = pts3d[k % pts3d.length];
-                var xr = p3[0] * cYaw - p3[1] * sYaw;
-                var yr = p3[0] * sYaw + p3[1] * cYaw;
-                ringPts.push({
-                    sx: iRect.x + (cxPx + xr * pxPerM) * sx,
-                    sy: iRect.y + (groundYPx - p3[2] * pxPerM) * sy,
-                    z: -yr,
-                    nz: -yr
-                });
+            var chosen = projectRingPts(pts3d, false);
+            if (zSpec.key === "armCm" || zSpec.key === "thighCm" || zSpec.key === "calfCm") {
+                var mirrored = projectRingPts(pts3d, true);
+                if (zSpec.side === "right" ? (mirrored.avgSx > chosen.avgSx) : (mirrored.avgSx < chosen.avgSx))
+                    chosen = mirrored;
             }
             var ringCol = isSel ? colPrimary : (val > 0 ? colAccent : colOutline);
-            ringLayouts.push({ spec: zSpec, pts: ringPts, value: val, selected: isSel, col: ringCol });
+            ringLayouts.push({ spec: zSpec, pts: chosen.pts, value: val, selected: isSel, col: ringCol });
         }
 
         // Subtle dashed back halves before foreground muscle highlights

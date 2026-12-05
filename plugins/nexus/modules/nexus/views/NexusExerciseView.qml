@@ -926,51 +926,6 @@ ColumnLayout {
                 }
             }
 
-            // Compact 3D Orbit View Controls (Front | Back | L | R | Reset)
-            Flow {
-                Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.rightMargin: 12
-                Layout.topMargin: 6
-                spacing: 4
-
-                Repeater {
-                    model: [
-                        { id: "front", lbl: "Front", yaw: 0 },
-                        { id: "back", lbl: "Back", yaw: 180 },
-                        { id: "left", lbl: "L", yaw: 270 },
-                        { id: "right", lbl: "R", yaw: 90 },
-                        { id: "reset", lbl: "3D Reset", yaw: 22 }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        readonly property bool isSel: modelData.id !== "reset" && (Math.abs(exAnatomyCanvas.yawDeg - modelData.yaw) < 12 || (modelData.yaw === 0 && exAnatomyCanvas.yawDeg > 348))
-                        height: 22
-                        width: viewBtnTxt.implicitWidth + 12
-                        radius: 6
-                        color: isSel ? ColorUtils.mix(root.accentColor, root.cardBg, 0.25) : root.journalSubSurfaceBg
-                        border.width: 1
-                        border.color: isSel ? root.accentColor : root.borderSubtle
-
-                        Text {
-                            id: viewBtnTxt
-                            anchors.centerIn: parent
-                            text: modelData.lbl
-                            font.family: Appearance.font.family.monospace
-                            font.pixelSize: 9
-                            font.weight: isSel ? Font.Bold : Font.Medium
-                            color: isSel ? root.textStrong : root.textSecondary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: exAnatomyCanvas.setViewPreset(modelData.id)
-                        }
-                    }
-                }
-            }
-
             // `.cv-exercise-bodymap` 3D Interactive Human Anatomy Map
             Item {
                 objectName: "nexusExerciseAnatomyStage"
@@ -1000,6 +955,17 @@ ColumnLayout {
                     accentColor: root.accentColor
                     textColor: root.textStrong
                     labelBgColor: root.cardDeepBg
+                }
+
+                ExComp.BodyOrbitControls {
+                    target: exAnatomyCanvas
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 8
+                    surfaceColor: root.cardSubtleBg
+                    iconColor: root.textSecondary
+                    hoverColor: root.journalSubSurfaceBg
+                    accentColor: root.accentColor
                 }
             }
         }

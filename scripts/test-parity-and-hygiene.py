@@ -23,6 +23,7 @@ def main() -> int:
     for shared_name in (
         "BodyMannequin3DEngine.js",
         "BodyMannequin3DCanvas.qml",
+        "BodyOrbitControls.qml",
         "ExerciseDemoEngine.js",
         "ExerciseDemoStage.qml",
     ):

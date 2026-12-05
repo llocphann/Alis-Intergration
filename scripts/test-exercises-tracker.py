@@ -585,6 +585,49 @@ const turnMuscleRes = manCtx.paintTurntableOverlay(mockCanvasCtx, 320, 320, {
 const chestHit = manCtx.hitTestCanvas(turnMuscleRes, 80 + (180 / 360) * 160, 10 + (205 / 720) * 320);
 assert.strictEqual(chestHit.kind, "muscle");
 assert.strictEqual(chestHit.key, "chest");
+
+// 13c. Continuous leader-line anchor (<= 12 px step) & mirrored limb-ring switching
+let arcCalls = [];
+const trackCtx = Object.assign({}, mockCanvasCtx, {
+    arc: (x, y, r) => {
+        if (Math.abs(r - 2.5) < 0.05)
+            arcCalls.push({ x, y });
+    }
+});
+const fullRings = Object.assign({}, synData, {
+    frameCount: 60,
+    degPerFrame: 6,
+    frames: Array.from({ length: 60 }, () => ({ muscles: {} })),
+    rings: Object.assign({}, synData.rings, {
+        armCm: [[0.24, 0.02, 1.22], [0.27, 0.0, 1.22], [0.24, -0.02, 1.22], [0.21, 0.0, 1.22]]
+    })
+});
+const waistXs = [];
+let armLeftAt0 = null;
+let armLeftAt180 = null;
+for (let fi = 0; fi < 60; fi++) {
+    arcCalls = [];
+    const r = manCtx.paintTurntableOverlay(trackCtx, 320, 320, {
+        mode: "body",
+        gender: "male",
+        yawDeg: fi * 6,
+        data: fullRings,
+        imageRect: { x: 80, y: 0, w: 160, h: 320 },
+        measurements: { waistCm: 80, armCm: 35 }
+    });
+    const waistIdx = r.ringZones.findIndex(z => z.zone === "waistCm");
+    const armIdx = r.ringZones.findIndex(z => z.zone === "armCm");
+    assert.ok(waistIdx >= 0 && armIdx >= 0, "Expected waistCm and armCm ringZones");
+    waistXs.push(arcCalls[waistIdx].x);
+    if (fi === 0) armLeftAt0 = arcCalls[armIdx].x;
+    if (fi === 30) armLeftAt180 = arcCalls[armIdx].x;
+}
+for (let fi = 0; fi < 60; fi++) {
+    const prev = waistXs[(fi + 59) % 60];
+    const diff = Math.abs(waistXs[fi] - prev);
+    assert.ok(diff <= 12, `Waist leader edgePt jumped ${diff} px between frames ${(fi + 59) % 60} and ${fi}`);
+}
+assert.ok(armLeftAt0 < 160 && armLeftAt180 < 160, `armCm must stay anchored to chip-side limb at yaw 0 (${armLeftAt0}) and 180 (${armLeftAt180})`);
 """
     res = subprocess.run(
         ["node", "-e", node_test, str(ENGINE_JS), str(BODY_METRICS_JS), str(DEMO_ENGINE_JS), str(MANNEQUIN_ENGINE_JS)],

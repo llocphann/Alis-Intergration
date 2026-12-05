@@ -181,6 +181,7 @@ Item {
     property string activeMuscleFilter: ""
 
     property string stagedPhotoPath: ""
+    property bool bodyComposerOpen: false
     property bool showPhotoPathInput: false
     property bool showMeasurementsDrawer: false
     property string editingCheckinId: ""
@@ -218,6 +219,7 @@ Item {
                 root.backend.statusMessage = Translation.tr("Enable Body Metrics in Settings to edit measurements")
             return
         }
+        root.bodyComposerOpen = true
         root.showMeasurementsDrawer = true
         if (zoneKey === "waistCm")
             bodyWaistField.forceActiveFocus()
@@ -243,6 +245,7 @@ Item {
     function beginEditBodyCheckin(bc): void {
         if (!bc)
             return
+        root.bodyComposerOpen = true
         root.editingCheckinId = String(bc.id || "")
         bodyWeightField.text = Number(bc.weightKg) > 0 ? String(root.kgToDisplayWeight(bc.weightKg, 1)) : ""
         bodyFatField.text = Number(bc.bodyFatPct) > 0 ? String(bc.bodyFatPct) : ""
@@ -549,6 +552,7 @@ Item {
                 note: noteVal
             }))) {
                 root.cancelEditBodyCheckin()
+                root.bodyComposerOpen = false
             }
             return
         }
@@ -557,6 +561,7 @@ Item {
             bodyPhotoPathField.text = ""
             root.showPhotoPathInput = false
             root.cancelEditBodyCheckin()
+            root.bodyComposerOpen = false
         }
     }
 
@@ -596,6 +601,10 @@ Item {
         }
         if (root.showPhotoPathInput) {
             root.showPhotoPathInput = false
+            return true
+        }
+        if (root.bodyComposerOpen) {
+            root.bodyComposerOpen = false
             return true
         }
         return false
@@ -665,6 +674,7 @@ Item {
         ]
         onAccepted: {
             root.stagedPhotoPath = root.trimFileUrl(String(selectedFile))
+            root.bodyComposerOpen = true
         }
     }
 
@@ -2207,98 +2217,131 @@ Item {
                     anchors.margins: 12
                     spacing: 10
 
-                    // Body Tracker Header & Mode Switcher
+                    // Body Tracker Header, Inline Tab Switcher & Composer Toggle
                     RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 8
-
-                        MaterialSymbol {
-                            text: "photo_camera"
-                            iconSize: 20
-                            color: root.colAccent
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 0
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: Translation.tr("Body Tracker")
-                                font.pixelSize: Appearance.font.pixelSize.normal
-                                font.weight: Font.Bold
-                                color: root.colText
-                                elide: Text.ElideRight
-                            }
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: root.summary.latestWeightKg > 0
-                                    ? (Translation.tr("Latest:") + " " + root.formatWeightDisplay(root.summary.latestWeightKg, 1)
-                                        + ((root.backend?.latestBodyMetrics?.bfp ?? 0) > 0
-                                            ? (" · " + root.backend.latestBodyMetrics.bfp + "% BF")
-                                            : (root.summary.latestBodyFatPct > 0 ? (" · " + root.summary.latestBodyFatPct + "% BF") : "")))
-                                    : Translation.tr("Post-workout photo, 3D map & check-ins")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
-
-                    // Full-width responsive 4-Tab Bar (prevents tab clipping at narrow widths)
-                    Flow {
-                        objectName: "bodyTrackerTabBar"
+                        id: bodyHeaderRow
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         spacing: 6
+                        readonly property bool bodyHeaderWide: width >= 560
 
-                        PillButton {
-                            objectName: "bodyViewBody3dButton"
-                            iconName: "accessibility_new"
-                            label: Translation.tr("Body 3D")
-                            toggled: root.bodyGalleryMode === "body3d"
-                            onClicked: root.bodyGalleryMode = "body3d"
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            implicitHeight: bodyHeaderTitleRow.implicitHeight
+
+                            RowLayout {
+                                id: bodyHeaderTitleRow
+                                anchors.fill: parent
+                                spacing: 6
+
+                                MaterialSymbol {
+                                    text: "photo_camera"
+                                    iconSize: 20
+                                    color: root.colAccent
+                                }
+
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: Translation.tr("Body Tracker")
+                                    font.pixelSize: Appearance.font.pixelSize.normal
+                                    font.weight: Font.Bold
+                                    color: root.colText
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.NoButton
+                                StyledToolTip {
+                                    text: root.summary.latestWeightKg > 0
+                                        ? (Translation.tr("Latest:") + " " + root.formatWeightDisplay(root.summary.latestWeightKg, 1)
+                                            + ((root.backend?.latestBodyMetrics?.bfp ?? 0) > 0
+                                                ? (" · " + root.backend.latestBodyMetrics.bfp + "% BF")
+                                                : (root.summary.latestBodyFatPct > 0 ? (" · " + root.summary.latestBodyFatPct + "% BF") : "")))
+                                        : Translation.tr("Post-workout photo, 3D map & check-ins")
+                                }
+                            }
+                        }
+
+                        Row {
+                            objectName: "bodyTrackerTabBar"
+                            spacing: 4
+
+                            PillButton {
+                                objectName: "bodyViewBody3dButton"
+                                iconName: "accessibility_new"
+                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Body 3D") : ""
+                                toggled: root.bodyGalleryMode === "body3d"
+                                onClicked: root.bodyGalleryMode = "body3d"
+                                StyledToolTip { text: Translation.tr("Body 3D") }
+                            }
+
+                            PillButton {
+                                objectName: "bodyViewTimelineButton"
+                                iconName: "view_agenda"
+                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Timeline") : ""
+                                toggled: root.bodyGalleryMode === "timeline"
+                                onClicked: root.bodyGalleryMode = "timeline"
+                                StyledToolTip { text: Translation.tr("Timeline") }
+                            }
+
+                            PillButton {
+                                objectName: "bodyViewCompareButton"
+                                iconName: "compare"
+                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Compare") : ""
+                                toggled: root.bodyGalleryMode === "compare"
+                                onClicked: root.bodyGalleryMode = "compare"
+                                StyledToolTip { text: Translation.tr("Compare") }
+                            }
+
+                            PillButton {
+                                objectName: "bodyViewProgressButton"
+                                iconName: "monitoring"
+                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Progress") : ""
+                                toggled: root.bodyGalleryMode === "progress"
+                                onClicked: root.bodyGalleryMode = "progress"
+                                StyledToolTip { text: Translation.tr("Progress") }
+                            }
                         }
 
                         PillButton {
-                            objectName: "bodyViewTimelineButton"
-                            iconName: "view_agenda"
-                            label: Translation.tr("Timeline")
-                            toggled: root.bodyGalleryMode === "timeline"
-                            onClicked: root.bodyGalleryMode = "timeline"
-                        }
-
-                        PillButton {
-                            objectName: "bodyViewCompareButton"
-                            iconName: "compare"
-                            label: Translation.tr("Compare")
-                            toggled: root.bodyGalleryMode === "compare"
-                            onClicked: root.bodyGalleryMode = "compare"
-                        }
-
-                        PillButton {
-                            objectName: "bodyViewProgressButton"
-                            iconName: "monitoring"
-                            label: Translation.tr("Progress")
-                            toggled: root.bodyGalleryMode === "progress"
-                            onClicked: root.bodyGalleryMode = "progress"
+                            objectName: "bodyComposerToggleButton"
+                            iconName: root.bodyComposerOpen ? "close" : "add"
+                            label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Check-in") : ""
+                            toggled: root.bodyComposerOpen
+                            onClicked: root.bodyComposerOpen = !root.bodyComposerOpen
+                            StyledToolTip { text: root.bodyComposerOpen ? Translation.tr("Hide check-in inputs") : Translation.tr("New check-in & measurements") }
                         }
                     }
 
-                    // Post-Workout Check-in Uploader Card
-                    Rectangle {
-                        objectName: "bodyTrackerComposerCard"
+                    // Slide-Out Post-Workout Check-in Composer Card
+                    Item {
+                        id: bodyComposerSlideWrap
+                        clip: true
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: bodyComposerCol.implicitHeight + 16
-                        radius: Appearance.rounding.small
-                        color: root.colCardElevated
-                        border.width: 0
+                        property real slideFactor: root.bodyComposerOpen ? 1.0 : 0.0
+                        Behavior on slideFactor {
+                            enabled: Appearance.animationsEnabled
+                            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                        }
+                        Layout.preferredHeight: Math.round((bodyComposerCol.implicitHeight + 16) * slideFactor)
+                        visible: slideFactor > 0.01
+                        opacity: slideFactor
+
+                        Rectangle {
+                            objectName: "bodyTrackerComposerCard"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: bodyComposerCol.implicitHeight + 16
+                            radius: Appearance.rounding.small
+                            color: root.colCardElevated
+                            border.width: 0
 
                         ColumnLayout {
                             id: bodyComposerCol
@@ -2434,8 +2477,8 @@ Item {
                                     onAccepted: root.submitBodyCheckin()
                                     StyledToolTip {
                                         text: (root.backend?.bodyProfile?.gender === "female")
-                                            ? Translation.tr("Female U.S. Navy: narrowest waist above navel · WHtR: rib-to-hip midpoint")
-                                            : Translation.tr("Male U.S. Navy: across navel · WHtR: rib-to-hip midpoint")
+                                            ? Translation.tr("Female U.S. Navy: narrowest waist above navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
+                                            : Translation.tr("Male U.S. Navy: across navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
                                     }
                                 }
 
@@ -2462,19 +2505,6 @@ Item {
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     onAccepted: root.submitBodyCheckin()
                                 }
-                            }
-
-                            StyledText {
-                                objectName: "bodyWaistPlacementHint"
-                                visible: root.showBodyMetricsInputs && (bodyWaistField.activeFocus || root.showMeasurementsDrawer)
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                wrapMode: Text.WordWrap
-                                text: (root.backend?.bodyProfile?.gender ?? "male") === "female"
-                                    ? Translation.tr("Waist guide (Female): narrowest point above navel (U.S. Navy) or rib-to-hip midpoint (WHtR). Measure fasted every 2–4 wks.")
-                                    : Translation.tr("Waist guide (Male): horizontal across navel (U.S. Navy) or rib-to-hip midpoint (WHtR). Measure fasted every 2–4 wks.")
-                                font.pixelSize: 10
-                                color: root.colSubtext
                             }
 
                             // Expandable Body Circumference Drawer (Neck, Hip, Chest, Shoulders, Arm, Thigh, Calf)
@@ -2557,6 +2587,7 @@ Item {
                                     onAccepted: root.submitBodyCheckin()
                                 }
                             }
+                        }
                         }
                     }
 

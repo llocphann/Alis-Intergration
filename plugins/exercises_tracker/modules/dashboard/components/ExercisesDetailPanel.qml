@@ -195,39 +195,14 @@ ColumnLayout {
                     anchors.margins: 8
                     spacing: 8
 
-                    RowLayout {
+                    StyledText {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        spacing: 6
-
-                        StyledText {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: Translation.tr("3D Target Muscles") + " · " + detailBodyMapCanvas.activeViewLabel
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            font.weight: Font.DemiBold
-                            color: root.colText
-                            elide: Text.ElideRight
-                        }
-
-                        PillButton {
-                            implicitHeight: 24
-                            toggled: Math.abs(detailBodyMapCanvas.yawDeg - 0) < 12 || detailBodyMapCanvas.yawDeg > 348
-                            label: Translation.tr("Front")
-                            onClicked: detailBodyMapCanvas.setViewPreset("front")
-                        }
-                        PillButton {
-                            implicitHeight: 24
-                            toggled: Math.abs(detailBodyMapCanvas.yawDeg - 180) < 12
-                            label: Translation.tr("Back")
-                            onClicked: detailBodyMapCanvas.setViewPreset("back")
-                        }
-                        PillButton {
-                            implicitHeight: 24
-                            iconName: "3d_rotation"
-                            onClicked: detailBodyMapCanvas.setViewPreset("reset")
-                            StyledToolTip { text: Translation.tr("Reset 3D angle (drag to rotate)") }
-                        }
+                        text: Translation.tr("Target Muscles")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        font.weight: Font.DemiBold
+                        color: root.colText
+                        elide: Text.ElideRight
                     }
 
                     Row {
@@ -259,13 +234,6 @@ ColumnLayout {
                             font.pixelSize: Appearance.font.pixelSize.smallest
                             color: root.colSubtext
                         }
-                        Item { width: 4; height: 1 }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Translation.tr("Drag 360° · Tap muscle to filter")
-                            font.pixelSize: 10
-                            color: root.colSubtext
-                        }
                     }
 
                     Rectangle {
@@ -294,6 +262,17 @@ ColumnLayout {
                                 if (typeof root.toggleMuscleFilter === "function")
                                     root.toggleMuscleFilter(muscleKey)
                             }
+                        }
+
+                        LocalComp.BodyOrbitControls {
+                            target: detailBodyMapCanvas
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 8
+                            surfaceColor: root.colCardElevated
+                            iconColor: root.colText
+                            hoverColor: root.colCardHover
+                            accentColor: root.colAccent
                         }
                     }
 

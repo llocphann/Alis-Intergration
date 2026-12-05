@@ -41,9 +41,13 @@ Canvas {
     readonly property real _degPerFrame: root._hasTurntableData ? (Number(root._turntableData.degPerFrame) || (360.0 / _frameCount)) : 6.0
     readonly property real _normYawDeg: ((Number(root.yawDeg) || 0) % 360 + 360) % 360
     readonly property real _exactFrame: _normYawDeg / _degPerFrame
-    readonly property int _floorFrameIdx: ((Math.floor(_exactFrame) % _frameCount) + _frameCount) % _frameCount
-    readonly property int _ceilFrameIdx: (_floorFrameIdx + 1) % _frameCount
-    readonly property real _frameBlend: _exactFrame - Math.floor(_exactFrame)
+    readonly property int _targetFrameIdx: ((Math.round(_exactFrame) % _frameCount) + _frameCount) % _frameCount
+    property int _shownFrameIdx: 0
+    property bool _frontIsA: true
+    readonly property bool _frameReady: root._hasTurntableData
+        && ((root._frontIsA ? bufA.status : bufB.status) === Image.Ready)
+        && (String(root._frontIsA ? bufA.source : bufB.source) === String(root._frameUrl(root._targetFrameIdx)))
+        && (root._shownFrameIdx === root._targetFrameIdx)
 
     readonly property bool _showRings: root.showMeasurements === true || root.mode === "body"
     readonly property real _chipW: Math.round(Math.max(78, Math.min(112, root.width * 0.22)))
@@ -87,8 +91,34 @@ Canvas {
         return Qt.resolvedUrl("body3d/" + root._normalizedGender + "_" + pad + ".webp")
     }
 
+    NumberAnimation {
+        id: yawAnim
+        target: root
+        property: "yawDeg"
+        duration: 420
+        easing.type: Easing.OutCubic
+        onFinished: {
+            root.yawDeg = ((Number(root.yawDeg) || 0) % 360 + 360) % 360
+        }
+    }
+
+    function animateToYaw(deg: real): void {
+        const targetNorm = ((Number(deg) || 0) % 360 + 360) % 360
+        const curNorm = ((Number(root.yawDeg) || 0) % 360 + 360) % 360
+        let delta = targetNorm - curNorm
+        if (delta > 180)
+            delta -= 360
+        else if (delta < -180)
+            delta += 360
+        yawAnim.stop()
+        yawAnim.from = curNorm
+        yawAnim.to = curNorm + delta
+        yawAnim.start()
+    }
+
     function setViewPreset(preset: string): void {
         const p = String(preset || "").toLowerCase()
+        yawAnim.stop()
         if (p === "front") {
             root.yawDeg = 0
             root.pitchDeg = 2
@@ -105,7 +135,39 @@ Canvas {
             root.yawDeg = 22
             root.pitchDeg = 4
         }
+        root._syncFrameBuffers()
+        if (!root._hasTurntableData)
+            root.requestPaint()
+    }
+
+    function _promoteIfReady(buf: Image, isBufA: bool): void {
+        if (!root._hasTurntableData)
+            return
+        const wantIdx = root._targetFrameIdx
+        const wantUrl = String(root._frameUrl(wantIdx))
+        if (String(buf.source) !== wantUrl || buf.status !== Image.Ready)
+            return
+        if (root._frontIsA === isBufA && root._shownFrameIdx === wantIdx)
+            return
+        root._frontIsA = isBufA
+        root._shownFrameIdx = wantIdx
         root.requestPaint()
+    }
+
+    function _syncFrameBuffers(): void {
+        if (!root._hasTurntableData)
+            return
+        const target = root._targetFrameIdx
+        const wantUrl = String(root._frameUrl(target))
+        const frontBuf = root._frontIsA ? bufA : bufB
+        const backBuf = root._frontIsA ? bufB : bufA
+        const backIsA = !root._frontIsA
+        if (root._shownFrameIdx === target && String(frontBuf.source) === wantUrl && frontBuf.status === Image.Ready)
+            return
+        if (String(backBuf.source) !== wantUrl)
+            backBuf.source = wantUrl
+        if (backBuf.status === Image.Ready)
+            root._promoteIfReady(backBuf, backIsA)
     }
 
     function _colorStr(c): string {
@@ -113,13 +175,20 @@ Canvas {
     }
 
     onModeChanged: if (visible) requestPaint()
-    onGenderChanged: if (visible) requestPaint()
+    on_NormalizedGenderChanged: {
+        _syncFrameBuffers()
+        if (visible && !root._hasTurntableData)
+            requestPaint()
+    }
+    on_TurntableDataChanged: _syncFrameBuffers()
+    on_TargetFrameIdxChanged: _syncFrameBuffers()
+    on_HasTurntableDataChanged: _syncFrameBuffers()
     onPrimaryMusclesChanged: if (visible) requestPaint()
     onSecondaryMusclesChanged: if (visible) requestPaint()
     onMeasurementsChanged: if (visible) requestPaint()
     onShowMeasurementsChanged: if (visible) requestPaint()
-    onYawDegChanged: if (visible) requestPaint()
-    onPitchDegChanged: if (visible) requestPaint()
+    onYawDegChanged: if (visible && !root._hasTurntableData) requestPaint()
+    onPitchDegChanged: if (visible && !root._hasTurntableData) requestPaint()
     onSelectedMuscleChanged: if (visible) requestPaint()
     onSelectedZoneChanged: if (visible) requestPaint()
     onSurfaceColorChanged: if (visible) requestPaint()
@@ -129,7 +198,12 @@ Canvas {
     onAccentColorChanged: if (visible) requestPaint()
     onWidthChanged: if (visible) requestPaint()
     onHeightChanged: if (visible) requestPaint()
-    onVisibleChanged: if (visible) requestPaint()
+    onVisibleChanged: {
+        if (visible) {
+            _syncFrameBuffers()
+            requestPaint()
+        }
+    }
 
     onPaint: {
         const ctx = getContext("2d")
@@ -143,7 +217,7 @@ Canvas {
                 secondaryMuscles: root.secondaryMuscles,
                 measurements: root.measurements,
                 showMeasurements: root.showMeasurements,
-                yawDeg: root.yawDeg,
+                yawDeg: root._shownFrameIdx * root._degPerFrame,
                 selectedMuscle: root.selectedMuscle,
                 selectedZone: root.selectedZone,
                 surfaceColor: root._colorStr(root.surfaceColor),
@@ -193,6 +267,7 @@ Canvas {
                     const nextCache = Object.assign({}, root._turntableCache)
                     nextCache[g] = parsed
                     root._turntableCache = nextCache
+                    root._syncFrameBuffers()
                     if (root.visible)
                         root.requestPaint()
                 }
@@ -203,37 +278,45 @@ Canvas {
     }
 
     Image {
-        id: imgFloor
+        id: bufA
+        objectName: "body3dFrameBufferA"
         z: -1
         x: root._imageRect.x
         y: root._imageRect.y
         width: root._imageRect.w
         height: root._imageRect.h
-        visible: root._hasTurntableData && opacity > 0.01
-        opacity: Math.max(0, Math.min(1, 1.0 - root._frameBlend))
-        source: root._hasTurntableData ? root._frameUrl(root._floorFrameIdx) : ""
+        visible: root._hasTurntableData && root._frontIsA && status === Image.Ready
+        opacity: 1
         asynchronous: true
         cache: true
         smooth: true
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(360, 720)
+        onStatusChanged: {
+            if (status === Image.Ready && !root._frontIsA)
+                root._promoteIfReady(bufA, true)
+        }
     }
 
     Image {
-        id: imgCeil
+        id: bufB
+        objectName: "body3dFrameBufferB"
         z: -1
         x: root._imageRect.x
         y: root._imageRect.y
         width: root._imageRect.w
         height: root._imageRect.h
-        visible: root._hasTurntableData && opacity > 0.01
-        opacity: Math.max(0, Math.min(1, root._frameBlend))
-        source: root._hasTurntableData && root._frameBlend > 0.01 ? root._frameUrl(root._ceilFrameIdx) : ""
+        visible: root._hasTurntableData && !root._frontIsA && status === Image.Ready
+        opacity: 1
         asynchronous: true
         cache: true
         smooth: true
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(360, 720)
+        onStatusChanged: {
+            if (status === Image.Ready && root._frontIsA)
+                root._promoteIfReady(bufB, false)
+        }
     }
 
     MouseArea {
@@ -248,12 +331,16 @@ Canvas {
         property bool _dragged: false
 
         onPressed: mouse => {
+            yawAnim.stop()
+            root.yawDeg = root._normYawDeg
             _pressX = mouse.x
             _pressY = mouse.y
             _lastX = mouse.x
             _lastY = mouse.y
             _dragged = false
         }
+
+        onDoubleClicked: root.animateToYaw(22)
 
         onPositionChanged: mouse => {
             if (!pressed)
