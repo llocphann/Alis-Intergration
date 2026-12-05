@@ -408,7 +408,7 @@ Flickable {
                             thighCm: Number(body3dPanel.snapshot.thighCm) || 0,
                             calfCm: Number(body3dPanel.snapshot.calfCm) || 0
                         })
-                        baseColor: root.colCardHover
+                        surfaceColor: root.colCard
                         outlineColor: root.colSubtext
                         primaryColor: root.colErrorText
                         secondaryColor: root.colSecondaryMuscle

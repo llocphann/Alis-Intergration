@@ -512,9 +512,10 @@ vm.runInContext(manCode, manCtx, { filename: "BodyMannequin3DEngine.js" });
 const noop = () => {};
 const mockGrad = () => ({ addColorStop: noop });
 const mockCanvasCtx = {
-    save: noop, restore: noop, clearRect: noop, beginPath: noop, closePath: noop,
-    moveTo: noop, lineTo: noop, bezierCurveTo: noop, arc: noop, ellipse: noop, roundedRect: noop,
-    fill: noop, stroke: noop, setLineDash: noop, fillText: noop,
+    save: noop, restore: noop, clearRect: noop, beginPath: noop, closePath: noop, clip: noop,
+    moveTo: noop, lineTo: noop, quadraticCurveTo: noop, bezierCurveTo: noop, arc: noop, ellipse: noop, roundedRect: noop,
+    rect: noop, fillRect: noop, fill: noop, stroke: noop, setLineDash: noop, fillText: noop,
+    measureText: () => ({ width: 40 }),
     createLinearGradient: mockGrad, createRadialGradient: mockGrad,
     fillStyle: "", strokeStyle: "", lineWidth: 1, lineCap: "round", lineJoin: "round", font: "", textAlign: "left", textBaseline: "top"
 };
@@ -524,6 +525,10 @@ const manRes = manCtx.paintMannequin(mockCanvasCtx, 320, 252, {
     measurements: { neckCm: 38, shouldersCm: 118, chestCm: 100, waistCm: 80, armCm: 35, thighCm: 56, calfCm: 38 }
 });
 assert.ok(!manRes.ringZones.some(r => r.zone === "hipCm"), "Hip pill should stay hidden for Male without hipCm");
+assert.ok(manRes.ringZones.some(r => r.zone === "waistCm"), "Waist chip missing on mannequin in body mode");
+for (const rz of manRes.ringZones) {
+    assert.ok(rz.x >= 0 && rz.x + rz.w <= 320, `Chip out of canvas bounds: ${JSON.stringify(rz)}`);
+}
 for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
     const col = manRes.ringZones.filter(sideCheck).sort((a, b) => a.y - b.y);
     for (let i = 1; i < col.length; i++) {

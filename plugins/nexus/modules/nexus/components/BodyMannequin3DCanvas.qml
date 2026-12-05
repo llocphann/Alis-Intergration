@@ -18,7 +18,7 @@ Canvas {
     property string selectedMuscle: ""
     property string selectedZone: ""
 
-    property color baseColor: "#465064"
+    property color surfaceColor: "#1b202b"
     property color outlineColor: "#75829b"
     property color primaryColor: "#e05c4e"
     property color secondaryColor: "#dea24a"
@@ -76,7 +76,7 @@ Canvas {
     onPitchDegChanged: if (visible) requestPaint()
     onSelectedMuscleChanged: if (visible) requestPaint()
     onSelectedZoneChanged: if (visible) requestPaint()
-    onBaseColorChanged: if (visible) requestPaint()
+    onSurfaceColorChanged: if (visible) requestPaint()
     onOutlineColorChanged: if (visible) requestPaint()
     onPrimaryColorChanged: if (visible) requestPaint()
     onSecondaryColorChanged: if (visible) requestPaint()
@@ -98,7 +98,7 @@ Canvas {
             pitchDeg: root.pitchDeg,
             selectedMuscle: root.selectedMuscle,
             selectedZone: root.selectedZone,
-            baseColor: root._colorStr(root.baseColor),
+            surfaceColor: root._colorStr(root.surfaceColor),
             outlineColor: root._colorStr(root.outlineColor),
             primaryColor: root._colorStr(root.primaryColor),
             secondaryColor: root._colorStr(root.secondaryColor),

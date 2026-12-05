@@ -998,7 +998,7 @@ ColumnLayout {
                     secondaryMuscles: (root.eView.secondaryMuscles && root.eView.secondaryMuscles.length > 0)
                         ? root.eView.secondaryMuscles
                         : (root.dossier.secondaryMuscles ? String(root.dossier.secondaryMuscles).split(",") : [])
-                    baseColor: ColorUtils.mix(root.cardBg, root.textMuted, 0.24)
+                    surfaceColor: root.cardSubtleBg
                     outlineColor: root.textMuted
                     primaryColor: root.accentColor
                     secondaryColor: root.exerciseSecondaryMuscleColor

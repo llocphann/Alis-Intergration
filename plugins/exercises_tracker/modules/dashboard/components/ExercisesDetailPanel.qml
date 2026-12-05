@@ -285,7 +285,7 @@ ColumnLayout {
                             gender: String(root.backend?.bodyProfile?.gender ?? "male")
                             primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
                             secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? []
-                            baseColor: root.colCardHover
+                            surfaceColor: root.colCard
                             outlineColor: root.colSubtext
                             primaryColor: root.colAccent
                             secondaryColor: root.colSecondaryMuscle
