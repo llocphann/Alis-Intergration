@@ -535,6 +535,56 @@ for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
         assert.ok(col[i].y >= col[i - 1].y + col[i - 1].h, `Overlapping pills on mannequin side: ${JSON.stringify(col[i-1])} vs ${JSON.stringify(col[i])}`);
     }
 }
+
+// 13b. BodyMannequin3DEngine turntable overlay + hitTestCanvas
+const synData = {
+    version: 1,
+    gender: "male",
+    frameCount: 2,
+    degPerFrame: 180,
+    yawSign: 1,
+    imageSize: [360, 720],
+    ortho: { pxPerM: 360, cxPx: 180, groundYPx: 680 },
+    frames: [
+        { muscles: { chest: [[[140, 180], [220, 180], [220, 230], [140, 230]]] } },
+        { muscles: { lats: [[[135, 190], [225, 190], [225, 250], [135, 250]]] } }
+    ],
+    rings: {
+        neckCm: [[0.06, 0, 1.52], [0, -0.06, 1.52], [-0.06, 0, 1.52], [0, 0.06, 1.52]],
+        waistCm: [[0.14, 0, 1.04], [0, -0.11, 1.04], [-0.14, 0, 1.04], [0, 0.11, 1.04]],
+        hipCm: [[0.17, 0, 0.88], [0, -0.12, 0.88], [-0.17, 0, 0.88], [0, 0.12, 0.88]]
+    }
+};
+const turnBodyRes = manCtx.paintTurntableOverlay(mockCanvasCtx, 320, 320, {
+    mode: "body",
+    gender: "male",
+    yawDeg: 0,
+    data: synData,
+    imageRect: { x: 80, y: 10, w: 160, h: 320 },
+    measurements: { neckCm: 38, waistCm: 80 }
+});
+assert.ok(!turnBodyRes.ringZones.some(r => r.zone === "hipCm"), "Turntable hip pill must stay hidden for Male without hipCm");
+assert.ok(turnBodyRes.ringZones.some(r => r.zone === "waistCm"), "Turntable waist chip missing in body mode");
+for (const rz of turnBodyRes.ringZones) {
+    assert.ok(rz.x >= 0 && rz.x + rz.w <= 320, `Turntable chip out of canvas bounds: ${JSON.stringify(rz)}`);
+}
+for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
+    const col = turnBodyRes.ringZones.filter(sideCheck).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < col.length; i++) {
+        assert.ok(col[i].y >= col[i - 1].y + col[i - 1].h, `Overlapping turntable pills: ${JSON.stringify(col[i-1])} vs ${JSON.stringify(col[i])}`);
+    }
+}
+const turnMuscleRes = manCtx.paintTurntableOverlay(mockCanvasCtx, 320, 320, {
+    mode: "muscle",
+    gender: "male",
+    yawDeg: 0,
+    data: synData,
+    imageRect: { x: 80, y: 10, w: 160, h: 320 },
+    primaryMuscles: ["chest"]
+});
+const chestHit = manCtx.hitTestCanvas(turnMuscleRes, 80 + (180 / 360) * 160, 10 + (205 / 720) * 320);
+assert.strictEqual(chestHit.kind, "muscle");
+assert.strictEqual(chestHit.key, "chest");
 """
     res = subprocess.run(
         ["node", "-e", node_test, str(ENGINE_JS), str(BODY_METRICS_JS), str(DEMO_ENGINE_JS), str(MANNEQUIN_ENGINE_JS)],

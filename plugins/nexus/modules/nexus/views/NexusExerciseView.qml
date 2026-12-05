@@ -95,7 +95,6 @@ GridLayout {
             steps: exerciseCustomView.livePreviewSteps
             previewUrl: exerciseCustomView.previewUrlStr
             animationUrl: exerciseCustomView.animUrlStr
-            demoMode: String(HostServices.AlisIntergration?.exercisesTracker?.preferences?.demoMode ?? "clean")
             playing: root.exerciseShowAnimation && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
             allowExpand: false
             stageBgColor: root.cardDeepBg
@@ -113,10 +112,6 @@ GridLayout {
             onPlayingChanged: {
                 if (root.exerciseShowAnimation !== playing)
                     root.exerciseShowAnimation = playing
-            }
-            onSourceModeSelected: mode => {
-                if (HostServices.AlisIntergration?.exercisesTracker && typeof HostServices.AlisIntergration.exercisesTracker.updatePreferences === "function")
-                    HostServices.AlisIntergration.exercisesTracker.updatePreferences({ demoMode: mode });
             }
         }
     }

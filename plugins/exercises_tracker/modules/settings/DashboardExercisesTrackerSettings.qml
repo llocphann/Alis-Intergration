@@ -43,7 +43,6 @@ SettingsCardSection {
         bodyPhotosCustomDir: "",
         defaultGalleryMode: "timeline",
         showBodyMetrics: true,
-        demoMode: "clean",
         syncWeightWithJournal: true
     })
     readonly property var profile: tracker?.bodyProfile ?? ({
@@ -386,27 +385,6 @@ SettingsCardSection {
                     to: new Date().getFullYear()
                     stepSize: 1
                     onValueModified: value => root.setProfile("birthYear", value)
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-
-                StyledText {
-                    text: Translation.tr("Exercise demo stage mode")
-                    color: Appearance.colors.colOnSurfaceVariant
-                    font.pixelSize: Appearance.font.pixelSize.small
-                }
-
-                ConfigSelectionArray {
-                    objectName: "exercisesSettingsDemoModeSelector"
-                    currentValue: String(root.prefs.demoMode ?? "clean")
-                    onSelected: value => root.setPref("demoMode", value)
-                    options: [
-                        { displayName: Translation.tr("Clean Interactive Cues"), icon: "accessibility_new", value: "clean" },
-                        { displayName: Translation.tr("Vault Media"), icon: "gif_box", value: "vault" }
-                    ]
                 }
             }
 

@@ -2955,7 +2955,6 @@ Item {
                     steps: root.expandedDemoMeta?.steps ?? []
                     previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
                     animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
-                    demoMode: String(root.backend?.preferences?.demoMode ?? "clean")
                     playing: root.expandedDemoMeta !== null && root.detailDemoPlaying
                     allowExpand: false
                     stageBgColor: root.colSurfaceBase
@@ -2971,7 +2970,6 @@ Item {
                     activePinColor: root.colErrorText
                     borderColor: root.colBorder
                     onPlayingChanged: root.detailDemoPlaying = playing
-                    onSourceModeSelected: mode => root.backend?.updatePreferences({ demoMode: mode })
                 }
             }
         }

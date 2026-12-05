@@ -683,6 +683,22 @@ function paintDemoStage(ctx, width, height, opts) {
         return { x: cx + xy[0] * scale, y: cy + xy[1] * scale };
     }
 
+    var mRect = (options.mediaRect && Number(options.mediaRect.w) > 12 && Number(options.mediaRect.h) > 12)
+        ? {
+            x: Number(options.mediaRect.x) || 0,
+            y: Number(options.mediaRect.y) || 0,
+            w: Number(options.mediaRect.w),
+            h: Number(options.mediaRect.h)
+        }
+        : { x: 0, y: 0, w: width, h: height };
+    var anchorsObj = options.anchors && options.anchors.anchors ? options.anchors : null;
+
+    function mapNormPt(xy) {
+        var nx = _clamp(Number(xy[0]) || 0.5, 0.03, 0.97);
+        var ny = _clamp(Number(xy[1]) || 0.5, 0.04, 0.96);
+        return { x: mRect.x + nx * mRect.w, y: mRect.y + ny * mRect.h };
+    }
+
     if (!options.overlayOnly) {
     // Minimalist flat reference horizon + simple prop silhouette (zero busy scenery!)
     ctx.save();
@@ -812,8 +828,43 @@ function paintDemoStage(ctx, width, height, opts) {
     ctx.fill();
     ctx.restore();
 
-    // Movement vector arrows (always clean & legible!)
-    if (showCues && arch.arrows) {
+    // Movement vector arrows (clean mode uses archetype arrows; overlay mode uses calibrated anchors.motionArrow)
+    if (showCues && options.overlayOnly && anchorsObj && anchorsObj.motionArrow && anchorsObj.motionArrow.from && anchorsObj.motionArrow.to) {
+        var pFromM = mapNormPt(anchorsObj.motionArrow.from);
+        var pToM = mapNormPt(anchorsObj.motionArrow.to);
+        var segDx = pToM.x - pFromM.x;
+        var segDy = pToM.y - pFromM.y;
+        var segLen = Math.hypot(segDx, segDy);
+        if (segLen >= 8) {
+            var ux = -segDy / segLen;
+            var uy = segDx / segLen;
+            var ctrl = {
+                x: (pFromM.x + pToM.x) * 0.5 + ux * segLen * 0.18,
+                y: (pFromM.y + pToM.y) * 0.5 + uy * segLen * 0.18
+            };
+            var endAng = Math.atan2(pToM.y - ctrl.y, pToM.x - ctrl.x);
+            var hLen = Math.max(8, Math.min(13, segLen * 0.16));
+
+            ctx.save();
+            ctx.strokeStyle = _rgba(colActive, 0.94);
+            ctx.fillStyle = _rgba(colActive, 0.96);
+            ctx.lineWidth = 2.2;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(pFromM.x, pFromM.y);
+            ctx.quadraticCurveTo(ctrl.x, ctrl.y, pToM.x, pToM.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.beginPath();
+            ctx.moveTo(pToM.x, pToM.y);
+            ctx.lineTo(pToM.x - hLen * Math.cos(endAng - 0.48), pToM.y - hLen * Math.sin(endAng - 0.48));
+            ctx.lineTo(pToM.x - hLen * Math.cos(endAng + 0.48), pToM.y - hLen * Math.sin(endAng + 0.48));
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+        }
+    } else if (!options.overlayOnly && showCues && arch.arrows) {
         for (var ai = 0; ai < arch.arrows.length; ai++) {
             var arr = arch.arrows[ai];
             var pFrom = pt(arr.from);
@@ -871,16 +922,38 @@ function paintDemoStage(ctx, width, height, opts) {
         var placedPts = [];
         for (var pi = 0; pi < maxPins; pi++) {
             var pin = pins[pi];
-            var jxy = pose[pin.joint] || pose.shoulder || [0, 0];
-            var baseP = pt(jxy);
-            var px = baseP.x + (pi % 2 === 0 ? -18 : 18);
-            var py = baseP.y - 16 - Math.floor(pi / 2) * 8;
+            var baseP = null;
+            var px = 18;
+            var py = 22 + pi * 26;
+            var drawAnchorConnector = false;
 
-            // Gentle collision de-overlap against previous pins
-            for (var q = 0; q < placedPts.length; q++) {
-                if (Math.hypot(px - placedPts[q].x, py - placedPts[q].y) < 23) {
-                    px += (pi % 2 === 0 ? -20 : 20);
-                    py -= 16;
+            if (options.overlayOnly && anchorsObj && anchorsObj.anchors) {
+                var aMap = anchorsObj.anchors;
+                var normAnchor = aMap[pin.joint] || aMap.shoulder || aMap.chest || [0.5, 0.42];
+                baseP = mapNormPt(normAnchor);
+                px = baseP.x + (pi % 2 === 0 ? -18 : 18);
+                py = baseP.y - 16 - Math.floor(pi / 2) * 8;
+                drawAnchorConnector = true;
+            } else if (options.overlayOnly) {
+                // Fallback left-edge pin rail when real photo lacks calibrated anchors JSON
+                px = 18;
+                py = Math.min(height - 16, 22 + pi * 26);
+                drawAnchorConnector = false;
+            } else {
+                var jxy = pose[pin.joint] || pose.shoulder || [0, 0];
+                baseP = pt(jxy);
+                px = baseP.x + (pi % 2 === 0 ? -18 : 18);
+                py = baseP.y - 16 - Math.floor(pi / 2) * 8;
+                drawAnchorConnector = true;
+            }
+
+            // Gentle collision de-overlap against previous pins (not needed for sorted vertical rail)
+            if (drawAnchorConnector) {
+                for (var q = 0; q < placedPts.length; q++) {
+                    if (Math.hypot(px - placedPts[q].x, py - placedPts[q].y) < 23) {
+                        px += (pi % 2 === 0 ? -20 : 20);
+                        py -= 16;
+                    }
                 }
             }
             px = _clamp(px, 16, width - 16);
@@ -891,14 +964,21 @@ function paintDemoStage(ctx, width, height, opts) {
             var r = isCurrent ? 11.5 : 9.5;
 
             ctx.save();
-            // Connector line from joint to pin
-            if (!options.overlayOnly) {
+            // Connector line from joint/anchor dot to pin
+            if (drawAnchorConnector && baseP) {
                 ctx.beginPath();
                 ctx.moveTo(baseP.x, baseP.y);
                 ctx.lineTo(px, py);
-                ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.90 : 0.55);
-                ctx.lineWidth = isCurrent ? 1.6 : 1.0;
+                ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.90 : 0.62);
+                ctx.lineWidth = isCurrent ? 1.6 : 1.1;
                 ctx.stroke();
+
+                if (options.overlayOnly) {
+                    ctx.beginPath();
+                    ctx.arc(baseP.x, baseP.y, 3.0, 0, Math.PI * 2);
+                    ctx.fillStyle = _rgba(isCurrent ? colActive : colAccent, 0.92);
+                    ctx.fill();
+                }
             }
 
             // Pin circle

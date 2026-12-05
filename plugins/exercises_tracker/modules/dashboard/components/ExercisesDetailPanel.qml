@@ -151,7 +151,6 @@ ColumnLayout {
                         steps: exerciseDetailPanel.detail?.steps ?? []
                         previewUrl: exerciseDetailPanel.previewUrl
                         animationUrl: exerciseDetailPanel.animUrl
-                        demoMode: String(root.backend?.preferences?.demoMode ?? "clean")
                         playing: root.detailDemoPlaying
                         allowExpand: true
                         stageBgColor: root.colCard
@@ -167,7 +166,6 @@ ColumnLayout {
                         activePinColor: root.colErrorText
                         borderColor: root.colBorder
                         onPlayingChanged: root.detailDemoPlaying = playing
-                        onSourceModeSelected: mode => root.backend?.updatePreferences({ demoMode: mode })
                         onExpandRequested: {
                             root.expandedDemoMeta = ({
                                 name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",

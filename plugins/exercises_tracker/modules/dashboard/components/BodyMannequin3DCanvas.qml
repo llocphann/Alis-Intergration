@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell.Io
 import "BodyMannequin3DEngine.js" as Mannequin3D
 
 Canvas {
@@ -27,6 +28,44 @@ Canvas {
     property color labelBgColor: "#1b202b"
 
     property var _lastHitResult: null
+    property var _turntableCache: ({})
+
+    readonly property string _normalizedGender: String(root.gender || "").toLowerCase() === "female" ? "female" : "male"
+    readonly property var _turntableData: root._turntableCache[root._normalizedGender] || null
+    readonly property bool _hasTurntableData: Boolean(
+        root._turntableData
+        && Array.isArray(root._turntableData.frames)
+        && root._turntableData.frames.length > 0
+    )
+    readonly property int _frameCount: root._hasTurntableData ? root._turntableData.frames.length : 60
+    readonly property real _degPerFrame: root._hasTurntableData ? (Number(root._turntableData.degPerFrame) || (360.0 / _frameCount)) : 6.0
+    readonly property real _normYawDeg: ((Number(root.yawDeg) || 0) % 360 + 360) % 360
+    readonly property real _exactFrame: _normYawDeg / _degPerFrame
+    readonly property int _floorFrameIdx: ((Math.floor(_exactFrame) % _frameCount) + _frameCount) % _frameCount
+    readonly property int _ceilFrameIdx: (_floorFrameIdx + 1) % _frameCount
+    readonly property real _frameBlend: _exactFrame - Math.floor(_exactFrame)
+
+    readonly property bool _showRings: root.showMeasurements === true || root.mode === "body"
+    readonly property real _chipW: Math.round(Math.max(78, Math.min(112, root.width * 0.22)))
+    readonly property real _padX: root._showRings ? (root._chipW + 16) : 8
+    readonly property var _imageRect: {
+        const availW = Math.max(24, root.width - root._padX * 2)
+        const availH = Math.max(48, root.height - 24)
+        const aspect = 360.0 / 720.0
+        let fitW = Math.min(availW, availH * aspect)
+        let fitH = fitW / aspect
+        if (fitH > availH) {
+            fitH = availH
+            fitW = fitH * aspect
+        }
+        return {
+            x: (root.width - fitW) * 0.5,
+            y: (root.height - fitH) * 0.5,
+            w: fitW,
+            h: fitH
+        }
+    }
+
     readonly property string activeViewLabel: {
         const y = ((Math.round(root.yawDeg) % 360) + 360) % 360
         if (y >= 315 || y < 45)
@@ -40,6 +79,13 @@ Canvas {
 
     signal muscleClicked(string muscleKey)
     signal zoneClicked(string zoneKey)
+
+    function _frameUrl(idx): string {
+        if (!root._hasTurntableData)
+            return ""
+        const pad = idx < 10 ? ("0" + idx) : String(idx)
+        return Qt.resolvedUrl("body3d/" + root._normalizedGender + "_" + pad + ".webp")
+    }
 
     function setViewPreset(preset: string): void {
         const p = String(preset || "").toLowerCase()
@@ -87,25 +133,107 @@ Canvas {
 
     onPaint: {
         const ctx = getContext("2d")
-        root._lastHitResult = Mannequin3D.paintMannequin(ctx, width, height, {
-            mode: root.mode,
-            gender: root.gender,
-            primaryMuscles: root.primaryMuscles,
-            secondaryMuscles: root.secondaryMuscles,
-            measurements: root.measurements,
-            showMeasurements: root.showMeasurements,
-            yawDeg: root.yawDeg,
-            pitchDeg: root.pitchDeg,
-            selectedMuscle: root.selectedMuscle,
-            selectedZone: root.selectedZone,
-            surfaceColor: root._colorStr(root.surfaceColor),
-            outlineColor: root._colorStr(root.outlineColor),
-            primaryColor: root._colorStr(root.primaryColor),
-            secondaryColor: root._colorStr(root.secondaryColor),
-            accentColor: root._colorStr(root.accentColor),
-            textColor: root._colorStr(root.textColor),
-            labelBgColor: root._colorStr(root.labelBgColor)
-        })
+        if (root._hasTurntableData) {
+            root._lastHitResult = Mannequin3D.paintTurntableOverlay(ctx, width, height, {
+                data: root._turntableData,
+                imageRect: root._imageRect,
+                mode: root.mode,
+                gender: root._normalizedGender,
+                primaryMuscles: root.primaryMuscles,
+                secondaryMuscles: root.secondaryMuscles,
+                measurements: root.measurements,
+                showMeasurements: root.showMeasurements,
+                yawDeg: root.yawDeg,
+                selectedMuscle: root.selectedMuscle,
+                selectedZone: root.selectedZone,
+                surfaceColor: root._colorStr(root.surfaceColor),
+                outlineColor: root._colorStr(root.outlineColor),
+                primaryColor: root._colorStr(root.primaryColor),
+                secondaryColor: root._colorStr(root.secondaryColor),
+                accentColor: root._colorStr(root.accentColor),
+                textColor: root._colorStr(root.textColor),
+                labelBgColor: root._colorStr(root.labelBgColor)
+            })
+        } else {
+            root._lastHitResult = Mannequin3D.paintMannequin(ctx, width, height, {
+                mode: root.mode,
+                gender: root.gender,
+                primaryMuscles: root.primaryMuscles,
+                secondaryMuscles: root.secondaryMuscles,
+                measurements: root.measurements,
+                showMeasurements: root.showMeasurements,
+                yawDeg: root.yawDeg,
+                pitchDeg: root.pitchDeg,
+                selectedMuscle: root.selectedMuscle,
+                selectedZone: root.selectedZone,
+                surfaceColor: root._colorStr(root.surfaceColor),
+                outlineColor: root._colorStr(root.outlineColor),
+                primaryColor: root._colorStr(root.primaryColor),
+                secondaryColor: root._colorStr(root.secondaryColor),
+                accentColor: root._colorStr(root.accentColor),
+                textColor: root._colorStr(root.textColor),
+                labelBgColor: root._colorStr(root.labelBgColor)
+            })
+        }
+    }
+
+    FileView {
+        id: turntableDataFile
+        path: !root._turntableCache[root._normalizedGender]
+            ? Qt.resolvedUrl("body3d/" + root._normalizedGender + ".json")
+            : ""
+        preload: true
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            const g = root._normalizedGender
+            try {
+                const parsed = JSON.parse(turntableDataFile.text())
+                if (parsed && Array.isArray(parsed.frames) && parsed.frames.length > 0) {
+                    const nextCache = Object.assign({}, root._turntableCache)
+                    nextCache[g] = parsed
+                    root._turntableCache = nextCache
+                    if (root.visible)
+                        root.requestPaint()
+                }
+            } catch (_err) {
+                // Keep procedural fallback intact if JSON fails to parse
+            }
+        }
+    }
+
+    Image {
+        id: imgFloor
+        z: -1
+        x: root._imageRect.x
+        y: root._imageRect.y
+        width: root._imageRect.w
+        height: root._imageRect.h
+        visible: root._hasTurntableData && opacity > 0.01
+        opacity: Math.max(0, Math.min(1, 1.0 - root._frameBlend))
+        source: root._hasTurntableData ? root._frameUrl(root._floorFrameIdx) : ""
+        asynchronous: true
+        cache: true
+        smooth: true
+        fillMode: Image.PreserveAspectFit
+        sourceSize: Qt.size(360, 720)
+    }
+
+    Image {
+        id: imgCeil
+        z: -1
+        x: root._imageRect.x
+        y: root._imageRect.y
+        width: root._imageRect.w
+        height: root._imageRect.h
+        visible: root._hasTurntableData && opacity > 0.01
+        opacity: Math.max(0, Math.min(1, root._frameBlend))
+        source: root._hasTurntableData && root._frameBlend > 0.01 ? root._frameUrl(root._ceilFrameIdx) : ""
+        asynchronous: true
+        cache: true
+        smooth: true
+        fillMode: Image.PreserveAspectFit
+        sourceSize: Qt.size(360, 720)
     }
 
     MouseArea {
@@ -137,7 +265,6 @@ Canvas {
             if (Math.hypot(mouse.x - _pressX, mouse.y - _pressY) > 5)
                 _dragged = true
             root.yawDeg = ((root.yawDeg + dx * 0.85) % 360 + 360) % 360
-            root.pitchDeg = Math.max(-20, Math.min(20, root.pitchDeg + dy * 0.35))
         }
 
         onReleased: mouse => {

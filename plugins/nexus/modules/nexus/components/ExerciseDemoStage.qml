@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import qs
 import qs.services
 import qs.modules.common
@@ -18,7 +19,6 @@ Rectangle {
     property var steps: []
     property string previewUrl: ""
     property string animationUrl: ""
-    property string demoMode: "clean" // "clean" | "vault"
     property bool showCues: true
     property bool playing: true
     property bool allowExpand: true
@@ -43,8 +43,13 @@ Rectangle {
     readonly property bool hasAnimationMedia: String(root.animationUrl || "").trim().length > 0
     readonly property bool hasPreviewMedia: String(root.previewUrl || "").trim().length > 0
     readonly property bool hasVaultMedia: root.hasAnimationMedia || root.hasPreviewMedia
-    readonly property string _requestedSourceMode: root._localModeOverride.length > 0 ? root._localModeOverride : root.demoMode
-    readonly property string effectiveSourceMode: (root._requestedSourceMode === "vault" && root.hasVaultMedia) ? "vault" : "clean"
+    readonly property string effectiveSourceMode: root.hasVaultMedia ? "vault" : "clean"
+    readonly property string anchorsPath: {
+        const u = String(root.animationUrl || "").trim()
+        return (u.startsWith("file://") && u.endsWith(".gif"))
+            ? (u.slice(0, -4) + ".anchors.json")
+            : ""
+    }
 
     readonly property var _builtPins: DemoEngine.buildStepPins(root.exerciseMeta, root.steps)
     readonly property var pins: _builtPins.pins
@@ -57,11 +62,9 @@ Rectangle {
         : ""
 
     property var _lastHitResult: null
-    property string _localModeOverride: ""
-    property string userPreferredSourceMode: ""
+    property var anchorsData: null
 
     signal expandRequested()
-    signal sourceModeSelected(string mode)
 
     function _colorStr(c): string {
         return Qt.rgba(Math.min(0.92, c.r), Math.min(0.92, c.g), Math.min(0.92, c.b), c.a).toString()
@@ -91,11 +94,34 @@ Rectangle {
     }
     onShowCuesChanged: demoCanvas.requestPaint()
     onActiveStepIndexChanged: demoCanvas.requestPaint()
-    onDemoModeChanged: {
-        root._localModeOverride = ""
+    onEffectiveSourceModeChanged: demoCanvas.requestPaint()
+    onAnchorsPathChanged: {
+        root.anchorsData = null
         demoCanvas.requestPaint()
     }
-    onEffectiveSourceModeChanged: demoCanvas.requestPaint()
+
+    FileView {
+        id: anchorsFile
+        path: root.anchorsPath
+        preload: true
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(anchorsFile.text())
+                if (parsed && typeof parsed === "object" && parsed.anchors && typeof parsed.anchors === "object")
+                    root.anchorsData = parsed
+                else
+                    root.anchorsData = null
+            } catch (err) {
+                root.anchorsData = null
+            }
+            demoCanvas.requestPaint()
+        }
+        onLoadFailed: {
+            root.anchorsData = null
+        }
+    }
 
     radius: 12
     color: root.stageBgColor
@@ -123,86 +149,6 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 4
-
-            // Clean vs Vault switch (shown only when Vault media exists)
-            Rectangle {
-                visible: root.hasVaultMedia
-                radius: 8
-                color: root.surfaceCardColor
-                implicitHeight: 24
-                implicitWidth: sourceToggleRow.implicitWidth + 4
-                Layout.alignment: Qt.AlignVCenter
-
-                RowLayout {
-                    id: sourceToggleRow
-                    anchors.centerIn: parent
-                    spacing: 2
-
-                    RippleButton {
-                        id: cleanModeBtn
-                        implicitHeight: 20
-                        implicitWidth: cleanLbl.implicitWidth + 12
-                        buttonRadius: 6
-                        toggled: root.effectiveSourceMode === "clean"
-                        colBackground: "transparent"
-                        colBackgroundHover: root.pillHoverColor
-                        colBackgroundToggled: root.pillToggledColor
-                        colBackgroundToggledHover: root.pillToggledHoverColor
-                        onClicked: {
-                            root._localModeOverride = "clean"
-                            root.userPreferredSourceMode = "clean"
-                            root.sourceModeSelected("clean")
-                            demoCanvas.requestPaint()
-                        }
-                        contentItem: Item {
-                            implicitWidth: cleanLbl.implicitWidth
-                            implicitHeight: cleanLbl.implicitHeight
-                            StyledText {
-                                id: cleanLbl
-                                anchors.centerIn: parent
-                                horizontalAlignment: Text.AlignHCenter
-                                text: root.compactToolbar ? "Demo" : "Clean"
-                                font.pixelSize: 10
-                                font.weight: cleanModeBtn.toggled ? Font.DemiBold : Font.Medium
-                                color: cleanModeBtn.toggled ? root.toggledTextColor : root.mutedColor
-                            }
-                        }
-                        StyledToolTip { text: Translation.tr("Clean theme-matched animated demo") }
-                    }
-
-                    RippleButton {
-                        id: vaultModeBtn
-                        implicitHeight: 20
-                        implicitWidth: vaultLbl.implicitWidth + 12
-                        buttonRadius: 6
-                        toggled: root.effectiveSourceMode === "vault"
-                        colBackground: "transparent"
-                        colBackgroundHover: root.pillHoverColor
-                        colBackgroundToggled: root.pillToggledColor
-                        colBackgroundToggledHover: root.pillToggledHoverColor
-                        onClicked: {
-                            root._localModeOverride = "vault"
-                            root.userPreferredSourceMode = "vault"
-                            root.sourceModeSelected("vault")
-                            demoCanvas.requestPaint()
-                        }
-                        contentItem: Item {
-                            implicitWidth: vaultLbl.implicitWidth
-                            implicitHeight: vaultLbl.implicitHeight
-                            StyledText {
-                                id: vaultLbl
-                                anchors.centerIn: parent
-                                horizontalAlignment: Text.AlignHCenter
-                                text: "Vault"
-                                font.pixelSize: 10
-                                font.weight: vaultModeBtn.toggled ? Font.DemiBold : Font.Medium
-                                color: vaultModeBtn.toggled ? root.toggledTextColor : root.mutedColor
-                            }
-                        }
-                        StyledToolTip { text: Translation.tr("Standardized Vault demo GIF / preview") }
-                    }
-                }
-            }
 
             Item { Layout.fillWidth: true }
 
@@ -291,9 +237,17 @@ Rectangle {
 
         // Main Flat Demo Surface
         Item {
+            id: demoSurfaceItem
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 112
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 10
+                color: "#161920"
+                visible: root.effectiveSourceMode === "vault"
+            }
 
             // Standardized Vault GIF / Static Preview
             AnimatedImage {
@@ -306,6 +260,8 @@ Rectangle {
                 asynchronous: true
                 cache: false
                 smooth: true
+                onPaintedWidthChanged: if (visible) demoCanvas.requestPaint()
+                onStatusChanged: if (visible) demoCanvas.requestPaint()
             }
 
             Image {
@@ -320,9 +276,11 @@ Rectangle {
                 cache: false
                 sourceSize: Qt.size(520, 347)
                 smooth: true
+                onPaintedWidthChanged: if (visible) demoCanvas.requestPaint()
+                onStatusChanged: if (visible) demoCanvas.requestPaint()
             }
 
-            // Clean Interactive Canvas (renders animated stick demo + step pins & arrows,
+            // Clean Interactive Canvas (renders animated placeholder diagram + step pins & arrows,
             // or interactive step pins overlay when Vault GIF/preview mode is active)
             Canvas {
                 id: demoCanvas
@@ -334,6 +292,13 @@ Rectangle {
                 onVisibleChanged: if (visible) requestPaint()
                 onPaint: {
                     const ctx = getContext("2d")
+                    let mediaRect = { x: 0, y: 0, w: width, h: height }
+                    if (root.effectiveSourceMode === "vault") {
+                        const pw = vaultAnimated.visible ? vaultAnimated.paintedWidth : (vaultPoster.visible ? vaultPoster.paintedWidth : 0)
+                        const ph = vaultAnimated.visible ? vaultAnimated.paintedHeight : (vaultPoster.visible ? vaultPoster.paintedHeight : 0)
+                        if (pw > 0 && ph > 0)
+                            mediaRect = { x: (width - pw) * 0.5, y: (height - ph) * 0.5, w: pw, h: ph }
+                    }
                     root._lastHitResult = DemoEngine.paintDemoStage(ctx, width, height, {
                         exerciseMeta: root.exerciseMeta,
                         steps: root.steps,
@@ -342,6 +307,8 @@ Rectangle {
                         activeStepIndex: root.clampedStepIndex,
                         showCues: root.showCues,
                         overlayOnly: root.effectiveSourceMode !== "clean",
+                        anchors: root.anchorsData,
+                        mediaRect: mediaRect,
                         figureColor: root._colorStr(root.textColor),
                         mutedColor: root._colorStr(root.mutedColor),
                         accentColor: root._colorStr(root.accentColor),

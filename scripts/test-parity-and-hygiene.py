@@ -33,6 +33,21 @@ def main() -> int:
         elif et_shared.read_text(encoding="utf-8") != nx_shared.read_text(encoding="utf-8"):
             errors.append(f"Mirrored component {shared_name} drifted out of sync between Exercises Tracker and Nexus")
 
+    et_body3d = PLUGINS_DIR / "exercises_tracker/modules/dashboard/components/body3d"
+    nx_body3d = PLUGINS_DIR / "nexus/modules/nexus/components/body3d"
+    if not et_body3d.is_dir() or not nx_body3d.is_dir():
+        errors.append("Missing mirrored body3d asset directory")
+    else:
+        et_files = sorted(p.relative_to(et_body3d).as_posix() for p in et_body3d.rglob("*") if p.is_file())
+        nx_files = sorted(p.relative_to(nx_body3d).as_posix() for p in nx_body3d.rglob("*") if p.is_file())
+        if et_files != nx_files or not et_files:
+            errors.append(f"body3d asset inventory mismatch: et={len(et_files)} nx={len(nx_files)}")
+        else:
+            for rel in et_files:
+                if (et_body3d / rel).read_bytes() != (nx_body3d / rel).read_bytes():
+                    errors.append(f"Mirrored body3d asset {rel} drifted between Exercises Tracker and Nexus")
+                    break
+
     # 2. Zero raw ToolTip.* attached properties across plugin QMLs (StyledToolTip only)
     for qml_file in sorted(PLUGINS_DIR.rglob("*.qml")):
         rel = qml_file.relative_to(ROOT).as_posix()

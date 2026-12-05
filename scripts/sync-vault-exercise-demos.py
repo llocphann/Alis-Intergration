@@ -23,6 +23,7 @@ DEFAULT_VAULT_EX_DIR = Path(
     "/home/llocphann/Shared_Documents/Obsidian-Vault/20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises"
 )
 DEFAULT_BACKUP_ROOT = Path.home() / ".local/share/alis-intergration/backups"
+DEFAULT_BACKUP_MEDIA_DIR = DEFAULT_BACKUP_ROOT / "vault-exercises-media-20261205-215238/media"
 
 # Flat uniform neutral canvas (#161920), 520x347 rendered via 2x SSAA (1040x694)
 OUT_W = 520
@@ -947,13 +948,29 @@ echo "Restored GIFs and -preview.webp files from {backup_dir} -> $DST_VAULT"
     return backup_dir
 
 
-def add_missing_modern_exercises(vault_ex_dir: Path) -> int:
+def add_missing_modern_exercises(vault_ex_dir: Path, dry_run: bool = False) -> tuple[int, int]:
+    """Create missing modern notes with demo_status: placeholder and idempotently tag existing ones."""
     created = 0
+    tagged = 0
     for item in MODERN_EXERCISES:
         ex_id = item["id"]
         note_path = vault_ex_dir / f"{ex_id}.md"
         if note_path.exists():
-            # Strictly never overwrite or touch any existing user note
+            # Strictly only touch modern project-created notes when missing demo_status
+            raw = note_path.read_text(encoding="utf-8", errors="replace")
+            lines = raw.splitlines()
+            if lines and lines[0].strip() == "---":
+                end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), -1)
+                if end_idx > 0 and not any(ln.strip().startswith("demo_status:") for ln in lines[1:end_idx]):
+                    insert_idx = next(
+                        (i + 1 for i in range(1, end_idx) if lines[i].strip().startswith("animation:")),
+                        end_idx,
+                    )
+                    new_lines = lines[:insert_idx] + ["demo_status: placeholder"] + lines[insert_idx:]
+                    updated = "\n".join(new_lines) + ("\n" if raw.endswith("\n") else "")
+                    if not dry_run:
+                        _atomic_write_bytes(note_path, lambda p, txt=updated: p.write_text(txt, encoding="utf-8"))
+                    tagged += 1
             continue
         pri_yaml = "\n".join(f"  - {m}" for m in item["primaryMuscles"]) or "  - chest"
         sec_yaml = (
@@ -977,6 +994,7 @@ def add_missing_modern_exercises(vault_ex_dir: Path) -> int:
             f"tags:\n  - calisthenics\n"
             f'preview: "[[{ex_id}-preview.webp]]"\n'
             f'animation: "[[{ex_id}.gif]]"\n'
+            f"demo_status: placeholder\n"
             f"images:\n"
             f'  - "[[{ex_id}.gif]]"\n'
             f"instruction_done:\n{done_yaml}\n"
@@ -984,22 +1002,41 @@ def add_missing_modern_exercises(vault_ex_dir: Path) -> int:
             f"## How to Perform\n"
             f"{steps_md}\n"
         )
-        _atomic_write_bytes(note_path, lambda p, txt=content: p.write_text(txt, encoding="utf-8"))
+        if not dry_run:
+            _atomic_write_bytes(note_path, lambda p, txt=content: p.write_text(txt, encoding="utf-8"))
         created += 1
-    return created
+    return created, tagged
 
 
-def sync_media(vault_ex_dir: Path, workers: int) -> tuple[int, int]:
+def sync_media(
+    vault_ex_dir: Path,
+    workers: int,
+    backup_media_dir: Path | None = None,
+    dry_run: bool = False,
+) -> tuple[int, int, int]:
+    """Generate clean placeholder diagrams ONLY for modern/missing exercises without backup photos."""
+    modern_ids = {item["id"] for item in MODERN_EXERCISES}
     tasks: list[tuple[str, str, str, str, str]] = []
+    skipped_backed_up = 0
     for md_path in sorted(vault_ex_dir.glob("*.md")):
         fm = _parse_frontmatter_scalars(md_path)
         ex_id = fm.get("id") or md_path.stem
-        ex_name = fm.get("name") or md_path.stem.replace("_", " ")
-        arch_key = _resolve_arch_key(ex_name, fm.get("category", ""), fm.get("equipment", ""), fm.get("primaryMuscles", ""))
+        has_backup = bool(backup_media_dir and (backup_media_dir / ex_id / f"{ex_id}.gif").is_file())
+        if has_backup:
+            skipped_backed_up += 1
+            continue
         sub_dir = vault_ex_dir / ex_id
         gif_path = sub_dir / f"{ex_id}.gif"
         webp_path = sub_dir / f"{ex_id}-preview.webp"
+        is_modern = ex_id in modern_ids or fm.get("demo_status") == "placeholder"
+        if not is_modern and gif_path.is_file() and webp_path.is_file():
+            continue
+        ex_name = fm.get("name") or md_path.stem.replace("_", " ")
+        arch_key = _resolve_arch_key(ex_name, fm.get("category", ""), fm.get("equipment", ""), fm.get("primaryMuscles", ""))
         tasks.append((ex_id, arch_key, str(gif_path), str(webp_path), ex_name))
+
+    if dry_run:
+        return len(tasks), 0, skipped_backed_up
 
     done = 0
     if workers <= 1:
@@ -1012,25 +1049,28 @@ def sync_media(vault_ex_dir: Path, workers: int) -> tuple[int, int]:
             for f in as_completed(futs):
                 f.result()
                 done += 1
-    return len(tasks), done
+    return len(tasks), done, skipped_backed_up
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault-ex-dir", type=Path, default=DEFAULT_VAULT_EX_DIR)
     parser.add_argument("--backup-root", type=Path, default=DEFAULT_BACKUP_ROOT)
+    parser.add_argument("--backup-media-dir", type=Path, default=DEFAULT_BACKUP_MEDIA_DIR)
     parser.add_argument("--backup-only", action="store_true")
     parser.add_argument("--sync", action="store_true")
     parser.add_argument("--skip-backup", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--workers", type=int, default=max(2, min(12, os.cpu_count() or 4)))
     args = parser.parse_args()
 
     vault_ex_dir = args.vault_ex_dir.expanduser().resolve()
+    backup_media_dir = args.backup_media_dir.expanduser().resolve()
     if not vault_ex_dir.is_dir():
         print(f"ERROR: Vault exercise directory missing: {vault_ex_dir}", file=sys.stderr)
         return 1
 
-    if args.backup_only or (args.sync and not args.skip_backup):
+    if args.backup_only or (args.sync and not args.skip_backup and not args.dry_run):
         create_backup(vault_ex_dir, args.backup_root.expanduser().resolve())
         if args.backup_only:
             return 0
@@ -1039,9 +1079,16 @@ def main() -> int:
         parser.print_help()
         return 0
 
-    created = add_missing_modern_exercises(vault_ex_dir)
-    total, done = sync_media(vault_ex_dir, max(1, args.workers))
-    print(f"SYNC_COMPLETE notes_added={created} media_standardized={done}/{total}")
+    created, tagged = add_missing_modern_exercises(vault_ex_dir, dry_run=args.dry_run)
+    total, done, skipped = sync_media(
+        vault_ex_dir,
+        max(1, args.workers),
+        backup_media_dir=backup_media_dir if backup_media_dir.is_dir() else None,
+        dry_run=args.dry_run,
+    )
+    print(
+        f"SYNC_COMPLETE dry_run={args.dry_run} notes_added={created} notes_tagged={tagged} placeholders={done}/{total} skipped_backed_up={skipped}"
+    )
     return 0
 
 

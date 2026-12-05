@@ -257,10 +257,7 @@ ShellRoot {
                 test.mouseMove(demoCanvas, secondPin.x, secondPin.y)
                 tryVerify(() => demoStage.activeStepIndex === secondPin.index, 1500)
                 if (demoStage.hasVaultMedia) {
-                    demoStage.sourceModeSelected("vault")
-                    check(svc.preferences.demoMode === "vault", "Demo mode preference failed to persist vault")
-                    demoStage.sourceModeSelected("clean")
-                    check(svc.preferences.demoMode === "clean", "Demo mode preference failed to restore clean")
+                    check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer real Vault media")
                 }
                 const backBtn = findChild(view, "exercisesDetailBackButton")
                 check(backBtn !== null && backBtn.visible === true, "exercisesDetailBackButton missing")
