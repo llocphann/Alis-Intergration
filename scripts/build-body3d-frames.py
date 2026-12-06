@@ -218,6 +218,7 @@ def build_gender(
     skip_render: bool,
     resume: bool,
     id_only: bool = False,
+    beauty_only: bool = False,
 ) -> None:
     gender_work = work_dir / gender
     if not skip_render:
@@ -227,6 +228,7 @@ def build_gender(
         cmd = [
             str(blender_bin),
             "--background",
+            "--factory-startup",
             str(bundle_path),
             "--python",
             str(RENDER_SCRIPT),
@@ -246,7 +248,13 @@ def build_gender(
             cmd.append("--skip-existing")
         if id_only:
             cmd.append("--skip-beauty")
-        print(f"RENDER_START gender={gender} frames={frames} samples={samples} threads={threads} resume={resume} id_only={id_only}", flush=True)
+        if beauty_only:
+            cmd.append("--skip-id")
+        print(
+            f"RENDER_START gender={gender} frames={frames} samples={samples} threads={threads} "
+            f"resume={resume} id_only={id_only} beauty_only={beauty_only}",
+            flush=True,
+        )
         proc = subprocess.run(cmd, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"Blender render_body3d failed for {gender} with code {proc.returncode}")
@@ -266,6 +274,19 @@ def build_gender(
     num_sheets = (frames + FRAMES_PER_SHEET - 1) // FRAMES_PER_SHEET
     beauty_sheets = [Image.new("RGBA", (b_cols * bt_w, b_rows * bt_h), (0, 0, 0, 0)) for _ in range(num_sheets)]
     existing_sheet_cache: dict[int, Image.Image] = {}
+    existing_frames_data: list[dict] | None = None
+    existing_mask_sheet_src: Path | None = None
+    if beauty_only:
+        existing_json_path = existing_webp_dir / f"{gender}.json"
+        existing_mask_path = existing_webp_dir / f"{gender}_masks.webp"
+        if not existing_json_path.is_file() or not existing_mask_path.is_file():
+            raise FileNotFoundError(f"beauty-only requires existing {existing_json_path} and {existing_mask_path}")
+        existing_meta_json = json.loads(existing_json_path.read_text(encoding="utf-8"))
+        existing_frames_data = list(existing_meta_json.get("frames", []))
+        if len(existing_frames_data) != frames:
+            raise ValueError(f"Existing {gender}.json has {len(existing_frames_data)} frames, expected {frames}")
+        mask_order = list(existing_meta_json.get("maskOrder", mask_order))
+        existing_mask_sheet_src = existing_mask_path
 
     frames_data: list[dict] = []
     for i in range(frames):
@@ -277,7 +298,7 @@ def build_gender(
         br = local_j // b_cols
         existing_sheet_path = existing_webp_dir / f"{gender}_beauty_{s_idx}.webp"
         id_png = id_dir / f"{gender}_{i:02d}.png"
-        if not id_png.is_file():
+        if not beauty_only and not id_png.is_file():
             raise FileNotFoundError(f"Missing rendered ID frame {i} for {gender}: {id_png}")
         if beauty_png.is_file():
             tile_rgba = _load_beauty_rgba(beauty_png)
@@ -293,11 +314,14 @@ def build_gender(
             tile_rgba = tile_rgba.resize((bt_w, bt_h), Image.Resampling.LANCZOS)
         beauty_sheets[s_idx].paste(tile_rgba, (bc * bt_w, br * bt_h))
 
-        polys, mask_tile = _extract_polygons_and_mask(id_png, meta["muscleColors"], mask_order)
-        c = i % cols
-        r = i // cols
-        mask_sheet_arr[r * tile_h:(r + 1) * tile_h, c * tile_w:(c + 1) * tile_w] = mask_tile
-        frames_data.append({"muscles": polys})
+        if beauty_only and existing_frames_data is not None:
+            frames_data.append(existing_frames_data[i])
+        else:
+            polys, mask_tile = _extract_polygons_and_mask(id_png, meta["muscleColors"], mask_order)
+            c = i % cols
+            r = i // cols
+            mask_sheet_arr[r * tile_h:(r + 1) * tile_h, c * tile_w:(c + 1) * tile_w] = mask_tile
+            frames_data.append({"muscles": polys})
 
     beauty_sheet_names: list[str] = []
     for s_idx, b_sheet in enumerate(beauty_sheets):
@@ -308,7 +332,10 @@ def build_gender(
         print(f"BEAUTY_SHEET path={b_name} kb={b_path.stat().st_size / 1024:.1f}", flush=True)
 
     mask_sheet_name = f"{gender}_masks.webp"
-    Image.fromarray(mask_sheet_arr, mode="L").save(stage_dir / mask_sheet_name, format="WEBP", lossless=True)
+    if beauty_only and existing_mask_sheet_src is not None:
+        shutil.copy2(existing_mask_sheet_src, stage_dir / mask_sheet_name)
+    else:
+        Image.fromarray(mask_sheet_arr, mode="L").save(stage_dir / mask_sheet_name, format="WEBP", lossless=True)
 
     out_json = {
         "version": 1,
@@ -352,6 +379,7 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--skip-render", action="store_true", help="Reuse existing PNGs in --work-dir")
     parser.add_argument("--id-only", action="store_true", help="Re-render ID passes and reuse existing beauty WebPs")
+    parser.add_argument("--beauty-only", action="store_true", help="Re-render beauty passes and reuse existing ID masks")
     parser.add_argument("--resume", action="store_true", help="Preserve existing PNGs and skip rendered frames")
     args = parser.parse_args()
 
@@ -385,6 +413,7 @@ def main() -> int:
                 args.skip_render,
                 args.resume,
                 args.id_only,
+                args.beauty_only,
             )
         (stage_dir / "SOURCE.md").write_text(_source_markdown(args.frames, args.samples, bundle_path), encoding="utf-8")
 

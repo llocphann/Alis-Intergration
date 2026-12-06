@@ -73,12 +73,17 @@ def _mirror_x(v: Vector) -> Vector:
     return Vector((-v.x, v.y, v.z))
 
 
-def sample_anatomical_joints(body: bpy.types.Object, target_h: float) -> dict[str, Vector]:
+def sample_anatomical_joints(
+    body: bpy.types.Object,
+    target_h: float,
+    gender: str = "male",
+) -> dict[str, Vector]:
     """Sample symmetric, volume-centered anatomical joint pivots from the rest mesh.
 
     Uses bounding-box midpoints (immune to facial/hand vertex-density bias) and strict
     limb X-band isolation so hip pivots never capture hanging hand vertices.
     """
+    is_female = str(gender or "").strip().lower() == "female"
     verts = [v.co.copy() for v in body.data.vertices]
 
     def _torso_mid(zn: float, fb_y: float) -> Vector:
@@ -105,46 +110,71 @@ def sample_anatomical_joints(body: bpy.types.Object, target_h: float) -> dict[st
         m = _bbox_mid(pts, fb)
         return Vector((m.x, m.y, z))
 
-    # Hip socket strictly excludes hanging arms/hands (x < 0.22)!
-    hip_L = _left_leg_mid(0.493, 0.215, Vector((0.104, 0.015, 0.493 * target_h)))
-    hip_L = Vector((_clamp(hip_L.x, 0.092, 0.114), _clamp(hip_L.y, -0.010, 0.030), 0.493 * target_h))
-    knee_L = _left_leg_mid(0.284, 0.240, Vector((0.138, 0.036, 0.284 * target_h)))
-    ankle_L = _left_leg_mid(0.055, 0.250, Vector((0.183, 0.080, 0.055 * target_h)))
+    # Hip socket strictly excludes hanging arms/hands!
+    hip_L = _left_leg_mid(0.493, 0.195 if is_female else 0.215, Vector((0.095 if is_female else 0.104, 0.015, 0.493 * target_h)))
+    hip_L = Vector((
+        _clamp(hip_L.x, 0.080 if is_female else 0.092, 0.108 if is_female else 0.114),
+        _clamp(hip_L.y, -0.015, 0.035),
+        0.493 * target_h,
+    ))
+    knee_L = _left_leg_mid(0.284, 0.210 if is_female else 0.240, Vector((0.112 if is_female else 0.138, 0.036, 0.284 * target_h)))
+    ankle_L = _left_leg_mid(0.055, 0.220 if is_female else 0.250, Vector((0.132 if is_female else 0.183, 0.070, 0.055 * target_h)))
 
-    ball_pts = [v for v in verts if v.x > 0.12 and v.z < 0.065 and -0.068 <= v.y <= -0.015]
-    ball_m = _bbox_mid(ball_pts, Vector((0.236, -0.042, 0.025)))
+    foot_x_min = 0.085 if is_female else 0.120
+    ball_pts = [v for v in verts if v.x > foot_x_min and v.z < 0.065 and -0.068 <= v.y <= -0.015]
+    ball_m = _bbox_mid(ball_pts, Vector((0.155 if is_female else 0.236, -0.042, 0.025)))
     ball_L = Vector((ball_m.x, ball_m.y, 0.024))
 
-    toe_pts = [v for v in verts if v.x > 0.12 and v.z < 0.055 and v.y < -0.072]
-    toe_m = _bbox_mid(toe_pts, Vector((0.244, -0.100, 0.018)))
-    toe_tip_L = Vector((toe_m.x, min(toe_m.y, -0.098), 0.018))
+    toe_pts = [v for v in verts if v.x > foot_x_min and v.z < 0.055 and v.y < -0.072]
+    toe_m = _bbox_mid(toe_pts, Vector((0.160 if is_female else 0.244, -0.100, 0.018)))
+    toe_tip_L = Vector((toe_m.x, min(toe_m.y, -0.096), 0.018))
 
     # Left arm & hand (strictly outside torso arm_split_x)
     def _left_arm_mid(zn: float, fb: Vector) -> Vector:
         z = zn * target_h
-        sx = rb._arm_split_x(_clamp(zn, 0.44, 0.84), "male")
+        sx = rb._arm_split_x(_clamp(zn, 0.44, 0.84), "female" if is_female else "male")
         pts = [v for v in verts if abs(v.z - z) <= 0.016 and v.x > sx]
         m = _bbox_mid(pts, fb)
         return Vector((m.x, m.y, z))
 
-    sternum_L = Vector((0.028, chest_base.y - 0.022, 0.768 * target_h))
-    sh_pts = [v for v in verts if 0.758 * target_h <= v.z <= 0.788 * target_h and 0.165 <= v.x <= 0.235]
-    sh_m = _bbox_mid(sh_pts, Vector((0.194, 0.026, 0.772 * target_h)))
-    shoulder_L = Vector((_clamp(sh_m.x, 0.184, 0.204), _clamp(sh_m.y, 0.008, 0.036), 0.772 * target_h))
-    elbow_L = _left_arm_mid(0.640, Vector((0.312, 0.026, 0.640 * target_h)))
-    wrist_pts = [v for v in verts if 0.896 <= v.z <= 0.922 and v.x > 0.355]
-    wrist_L = _bbox_mid(wrist_pts, Vector((0.398, -0.060, 0.908)))
+    sternum_L = Vector((0.024 if is_female else 0.028, chest_base.y - 0.020, 0.768 * target_h))
+    if is_female:
+        sh_pts = [v for v in verts if 0.758 * target_h <= v.z <= 0.788 * target_h and 0.145 <= v.x <= 0.215]
+        sh_m = _bbox_mid(sh_pts, Vector((0.172, 0.032, 0.772 * target_h)))
+        shoulder_L = Vector((_clamp(sh_m.x, 0.152, 0.188), _clamp(sh_m.y, 0.008, 0.040), 0.772 * target_h))
+        elbow_L = _left_arm_mid(0.640, Vector((0.260, 0.050, 0.640 * target_h)))
 
-    knuckle_pts = [v for v in verts if 0.825 <= v.z <= 0.852 and v.x > 0.385 and v.y > -0.118]
-    knuckles_L = _bbox_mid(knuckle_pts, Vector((0.436, -0.072, 0.838)))
+        wrist_pts = [v for v in verts if 0.858 <= v.z <= 0.890 and v.x > 0.318]
+        wrist_L = _bbox_mid(wrist_pts, Vector((0.352, -0.008, 0.874)))
 
-    finger_pts = [v for v in verts if 0.755 <= v.z <= 0.782 and v.x > 0.420]
-    finger_tip_L = _bbox_mid(finger_pts, Vector((0.450, -0.088, 0.766)))
+        knuckle_pts = [v for v in verts if 0.785 <= v.z <= 0.812 and v.x > 0.355 and v.y > -0.092]
+        knuckles_L = _bbox_mid(knuckle_pts, Vector((0.392, -0.036, 0.798)))
 
-    thumb_base_pts = [v for v in verts if 0.865 <= v.z <= 0.895 and v.x > 0.375 and -0.125 <= v.y <= -0.095]
-    thumb_base_L = _bbox_mid(thumb_base_pts, Vector((0.405, -0.106, 0.880)))
-    thumb_tip_pts = [v for v in verts if 0.832 <= v.z <= 0.868 and v.x > 0.380 and v.y < -0.132]
-    thumb_tip_L = _bbox_mid(thumb_tip_pts, Vector((0.420, -0.148, 0.848)))
+        finger_pts = [v for v in verts if 0.708 <= v.z <= 0.742 and v.x > 0.398]
+        finger_tip_L = _bbox_mid(finger_pts, Vector((0.420, -0.042, 0.722)))
+
+        thumb_base_pts = [v for v in verts if 0.828 <= v.z <= 0.858 and v.x > 0.330 and -0.108 <= v.y <= -0.065]
+        thumb_base_L = _bbox_mid(thumb_base_pts, Vector((0.365, -0.082, 0.842)))
+        thumb_tip_pts = [v for v in verts if 0.792 <= v.z <= 0.828 and v.x > 0.340 and v.y < -0.098]
+        thumb_tip_L = _bbox_mid(thumb_tip_pts, Vector((0.378, -0.114, 0.808)))
+    else:
+        sh_pts = [v for v in verts if 0.758 * target_h <= v.z <= 0.788 * target_h and 0.165 <= v.x <= 0.235]
+        sh_m = _bbox_mid(sh_pts, Vector((0.194, 0.026, 0.772 * target_h)))
+        shoulder_L = Vector((_clamp(sh_m.x, 0.184, 0.204), _clamp(sh_m.y, 0.008, 0.036), 0.772 * target_h))
+        elbow_L = _left_arm_mid(0.640, Vector((0.312, 0.026, 0.640 * target_h)))
+        wrist_pts = [v for v in verts if 0.896 <= v.z <= 0.922 and v.x > 0.355]
+        wrist_L = _bbox_mid(wrist_pts, Vector((0.398, -0.060, 0.908)))
+
+        knuckle_pts = [v for v in verts if 0.825 <= v.z <= 0.852 and v.x > 0.385 and v.y > -0.118]
+        knuckles_L = _bbox_mid(knuckle_pts, Vector((0.436, -0.072, 0.838)))
+
+        finger_pts = [v for v in verts if 0.755 <= v.z <= 0.782 and v.x > 0.420]
+        finger_tip_L = _bbox_mid(finger_pts, Vector((0.450, -0.088, 0.766)))
+
+        thumb_base_pts = [v for v in verts if 0.865 <= v.z <= 0.895 and v.x > 0.375 and -0.125 <= v.y <= -0.095]
+        thumb_base_L = _bbox_mid(thumb_base_pts, Vector((0.405, -0.106, 0.880)))
+        thumb_tip_pts = [v for v in verts if 0.832 <= v.z <= 0.868 and v.x > 0.380 and v.y < -0.132]
+        thumb_tip_L = _bbox_mid(thumb_tip_pts, Vector((0.420, -0.148, 0.848)))
 
     joints: dict[str, Vector] = {
         "pelvis_head": pelvis_head,
@@ -196,8 +226,11 @@ def _smooth_and_clean_weights(
     arm_obj: bpy.types.Object,
     joints: dict[str, Vector],
     target_h: float,
+    gender: str = "male",
 ) -> None:
     """Clean cross-gap leakage with smoothstep feathering and mesh-topology Laplacian smoothing."""
+    g_key = "female" if str(gender or "").strip().lower() == "female" else "male"
+    is_female = g_key == "female"
     mesh = body.data
     vgroups = body.vertex_groups
     for bname in ALL_BONE_NAMES:
@@ -240,7 +273,7 @@ def _smooth_and_clean_weights(
         ax = abs(co.x)
         side = "L" if co.x >= 0.0 else "R"
         other = "R" if side == "L" else "L"
-        split_x = rb._arm_split_x(_clamp(zn, 0.44, 0.84), "male")
+        split_x = rb._arm_split_x(_clamp(zn, 0.44, 0.84), g_key)
         w = weights[v.index]
 
         # Never allow opposite-side limb bones to cross the midline past 1.5cm
@@ -308,32 +341,52 @@ def _smooth_and_clean_weights(
                 w.pop(b, None)
 
         # Hand / fingers / thumb anatomical refinement so fingers & thumb curl crisply around grips
-        if ax > 0.355 and co.z < 0.935:
+        hand_ax_min = 0.315 if is_female else 0.355
+        hand_z_top = 0.895 if is_female else 0.935
+        if ax > hand_ax_min and co.z < hand_z_top:
             # Strip everything except distal forearm & hand bones
             allowed_hand = {f"forearm_twist.{side}", f"hand.{side}", f"fingers.{side}", f"thumb.{side}"}
             for b in list(w.keys()):
                 if b not in allowed_hand:
                     w.pop(b, None)
-            # Explicit smooth anatomical blend inside hand (keep index finger z<0.842 / ax>0.432 cleanly off thumb!)
-            if co.z < 0.898:
-                is_thumb = co.y < -0.118 and co.z >= 0.844 and ax <= 0.434
-                if is_thumb:
-                    t_th = _smoothstep(-0.114, -0.132, co.y) * _smoothstep(0.840, 0.854, co.z)
-                    w.clear()
-                    w[f"thumb.{side}"] = t_th
-                    w[f"hand.{side}"] = 1.0 - t_th
-                else:
-                    t_fing = _smoothstep(0.846, 0.820, co.z)
-                    t_wrist = _smoothstep(0.880, 0.910, co.z)
-                    w.clear()
-                    if t_fing > 1e-3:
-                        w[f"fingers.{side}"] = t_fing
-                    if t_wrist > 1e-3:
-                        w[f"forearm_twist.{side}"] = t_wrist * 0.45
-                    w[f"hand.{side}"] = max(0.0, 1.0 - t_fing - t_wrist * 0.45)
+            if is_female:
+                if co.z < 0.858:
+                    is_thumb = co.y < -0.090 and co.z >= 0.795 and ax <= 0.405
+                    if is_thumb:
+                        t_th = _smoothstep(-0.085, -0.105, co.y) * _smoothstep(0.792, 0.810, co.z)
+                        w.clear()
+                        w[f"thumb.{side}"] = t_th
+                        w[f"hand.{side}"] = 1.0 - t_th
+                    else:
+                        t_fing = _smoothstep(0.804, 0.778, co.z)
+                        t_wrist = _smoothstep(0.848, 0.878, co.z)
+                        w.clear()
+                        if t_fing > 1e-3:
+                            w[f"fingers.{side}"] = t_fing
+                        if t_wrist > 1e-3:
+                            w[f"forearm_twist.{side}"] = t_wrist * 0.45
+                        w[f"hand.{side}"] = max(0.0, 1.0 - t_fing - t_wrist * 0.45)
+            else:
+                # Explicit smooth anatomical blend inside hand (keep index finger z<0.842 / ax>0.432 cleanly off thumb!)
+                if co.z < 0.898:
+                    is_thumb = co.y < -0.118 and co.z >= 0.844 and ax <= 0.434
+                    if is_thumb:
+                        t_th = _smoothstep(-0.114, -0.132, co.y) * _smoothstep(0.840, 0.854, co.z)
+                        w.clear()
+                        w[f"thumb.{side}"] = t_th
+                        w[f"hand.{side}"] = 1.0 - t_th
+                    else:
+                        t_fing = _smoothstep(0.846, 0.820, co.z)
+                        t_wrist = _smoothstep(0.880, 0.910, co.z)
+                        w.clear()
+                        if t_fing > 1e-3:
+                            w[f"fingers.{side}"] = t_fing
+                        if t_wrist > 1e-3:
+                            w[f"forearm_twist.{side}"] = t_wrist * 0.45
+                        w[f"hand.{side}"] = max(0.0, 1.0 - t_fing - t_wrist * 0.45)
 
         # Foot / toes anatomical crease refinement at ball of foot (y ~ -0.048)
-        if co.z < 0.085 and ax > 0.10:
+        if co.z < 0.085 and ax > (0.080 if is_female else 0.100):
             allowed_foot = {f"shin.{side}", f"foot.{side}", f"toes.{side}"}
             for b in list(w.keys()):
                 if b not in allowed_foot:
@@ -361,7 +414,7 @@ def _smooth_and_clean_weights(
         zn = co.z / target_h
         ax = abs(co.x)
         side = "L" if co.x >= 0.0 else "R"
-        split_x = rb._arm_split_x(_clamp(zn, 0.44, 0.84), "male")
+        split_x = rb._arm_split_x(_clamp(zn, 0.44, 0.84), g_key)
         is_arm = ax > split_x + 0.008 and zn >= 0.36
         best_b = "pelvis"
         best_d2 = 1e9
@@ -392,7 +445,7 @@ def _smooth_and_clean_weights(
     for v in mesh.vertices:
         co = v.co
         # Keep crisp finger/toe crease transitions lighter, smooth shoulders/hips/elbows/knees generously
-        if abs(co.x) > 0.38 and co.z < 0.89:
+        if abs(co.x) > (0.34 if is_female else 0.38) and co.z < (0.85 if is_female else 0.89):
             smooth_alpha[v.index] = 0.12
         elif co.z < 0.075:
             smooth_alpha[v.index] = 0.14
@@ -442,6 +495,7 @@ def build_internal_skeleton(
     eyes: list[bpy.types.Object],
     joints: dict[str, Vector],
     target_h: float,
+    gender: str = "male",
 ) -> bpy.types.Object:
     """Build the 30-bone internal anatomical skeleton with Delta-Mush corrective smoothing."""
     scene = bpy.context.scene
@@ -524,7 +578,7 @@ def build_internal_skeleton(
         mod.levels = lv
         mod.render_levels = rlv
 
-    _smooth_and_clean_weights(body, arm_obj, joints, target_h)
+    _smooth_and_clean_weights(body, arm_obj, joints, target_h, gender=gender)
 
     # Configure Modifier Stack: ARMATURE (LBS) -> CORRECTIVE_SMOOTH (Base-Cage Delta Mush) -> MULTIRES
     # Using LBS + Base-Cage Delta Mush eliminates Dual-Quaternion overhead armpit/lat ballooning while
@@ -647,6 +701,22 @@ class SkeletonPoser:
     def sync_deps(self) -> None:
         bpy.context.evaluated_depsgraph_get().update()
 
+    def arm_reach(self, side: str = "L") -> float:
+        b = self.arm_obj.data.bones
+        ua = (b[f"upper_arm.{side}"].head_local - b[f"upper_arm_twist.{side}"].tail_local).length
+        fa = (b[f"forearm.{side}"].head_local - b[f"forearm_twist.{side}"].tail_local).length
+        return ua + fa
+
+    def forearm_len(self, side: str = "L") -> float:
+        b = self.arm_obj.data.bones
+        return (b[f"forearm.{side}"].head_local - b[f"forearm_twist.{side}"].tail_local).length
+
+    def ankle_rest_z(self, side: str = "L") -> float:
+        return float(self.arm_obj.data.bones[f"foot.{side}"].head_local.z)
+
+    def shoulder_rest_x(self, side: str = "L") -> float:
+        return abs(float(self.arm_obj.data.bones[f"upper_arm.{side}"].head_local.x))
+
     def bone_world_pt(self, bname: str, frac: float = 0.0) -> Vector:
         pb = self.arm_obj.pose.bones[bname]
         p0 = self.arm_obj.matrix_world @ pb.head
@@ -740,7 +810,7 @@ class SkeletonPoser:
 
         # Scapulohumeral rhythm: elevate clavicle smoothly up to ~28 deg when arm goes overhead
         elev_deg = 26.0 * _smoothstep(-0.15, 0.95, up_comp) + shrug_boost_deg
-        elev_deg = _clamp(elev_deg, -10.0, 34.0)
+        elev_deg = _clamp(elev_deg, -12.0, 38.0)
         prot_deg = 12.0 * _clamp(fwd_comp, -0.5, 1.0) + protract_deg
         prot_deg = _clamp(prot_deg, -14.0, 22.0)
 
@@ -1091,14 +1161,17 @@ def validate_skeleton_integrity(
     body: bpy.types.Object,
     arm_obj: bpy.types.Object,
     target_h: float = 1.78,
+    gender: str = "male",
 ) -> dict[str, float | int | bool]:
     """Audit bone placement, symmetry, weight coverage & extreme-pose mesh edge continuity."""
+    is_female = str(gender or "").strip().lower() == "female"
     bones = arm_obj.data.bones
     missing = [b for b in ALL_BONE_NAMES if b not in bones]
     if missing:
         raise AssertionError(f"Missing skeleton bones: {missing}")
 
     # 1. Verify hip sockets sit cleanly inside the pelvis (NEVER outside near hands!)
+    sh_min_x = 0.145 if is_female else 0.165
     for side, s in (("L", 1.0), ("R", -1.0)):
         hip_h = bones[f"thigh.{side}"].head_local
         if not (0.075 <= hip_h.x * s <= 0.135):
@@ -1106,7 +1179,7 @@ def validate_skeleton_integrity(
         if not (0.45 * target_h <= hip_h.z <= 0.53 * target_h):
             raise AssertionError(f"thigh.{side} head Z out of pelvis range: {hip_h}")
         sh_h = bones[f"upper_arm.{side}"].head_local
-        if not (0.165 <= sh_h.x * s <= 0.220):
+        if not (sh_min_x <= sh_h.x * s <= 0.220):
             raise AssertionError(f"upper_arm.{side} head X out of deltoid range: {sh_h}")
 
     # 2. Verify strict L/R symmetry
@@ -1166,27 +1239,29 @@ def validate_skeleton_integrity(
         ev.to_mesh_clear()
         return worst
 
+    hs = target_h / 1.78
     # Extreme Pose A: Overhead hang (arms straight up with physiological posterior-outward elbow pole)
     poser.reset()
     poser.set_torso_chain(0.0, -3.0)
     for sd, s in (("L", 1.0), ("R", -1.0)):
-        poser.solve_arm_ik(sd, Vector((s * 0.30, -0.02, 2.00)), Vector((s * 0.72, 0.58, -0.38)), Vector((0.0, -0.88, -0.48)), grip_curl=0.85)
+        poser.solve_arm_ik(sd, Vector((s * 0.30 * hs, -0.02, 2.00 * hs)), Vector((s * 0.72, 0.58, -0.38)), Vector((0.0, -0.88, -0.48)), grip_curl=0.85)
     stretch_overhead = _max_stretch()
 
     # Extreme Pose B: Yawed -90 deg Face Pull (previously exploded right shoulder!)
     poser.reset()
     poser.set_torso_chain(yaw_deg=-90.0, pelvis_pitch=-6.0)
-    poser.solve_arm_ik("L", Vector((-0.18, -0.26, 1.54)), Vector((0.35, -0.90, 0.20)), Vector((0.0, 1.0, 0.0)), grip_curl=0.85)
-    poser.solve_arm_ik("R", Vector((-0.18, 0.26, 1.54)), Vector((0.35, 0.90, 0.20)), Vector((0.0, -1.0, 0.0)), grip_curl=0.85)
+    poser.solve_arm_ik("L", Vector((-0.18 * hs, -0.26 * hs, 1.54 * hs)), Vector((0.35, -0.90, 0.20)), Vector((0.0, 1.0, 0.0)), grip_curl=0.85)
+    poser.solve_arm_ik("R", Vector((-0.18 * hs, 0.26 * hs, 1.54 * hs)), Vector((0.35, 0.90, 0.20)), Vector((0.0, -1.0, 0.0)), grip_curl=0.85)
     stretch_facepull = _max_stretch()
 
     # Extreme Pose C: Deep Squat
     poser.reset()
     poser.set_torso_chain(0.0, 26.0, 28.0, 28.0, 26.0, 10.0, 2.0)
-    poser.arm_obj.location = Vector((0.0, 0.14, -0.36))
+    poser.arm_obj.location = Vector((0.0, 0.14 * hs, -0.36 * hs))
+    ank_z = poser.ankle_rest_z("L")
     for sd, s in (("L", 1.0), ("R", -1.0)):
-        poser.solve_leg_ik(sd, Vector((s * 0.19, 0.04, 0.098)), Vector((s * 0.25, -1.0, 0.15)))
-        poser.solve_arm_ik(sd, Vector((s * 0.20, -0.52, 0.96)), Vector((s * 0.4, 0.3, -0.8)), Vector((-s, 0.0, 0.0)), grip_curl=0.35)
+        poser.solve_leg_ik(sd, Vector((s * 0.19 * hs, 0.04, ank_z)), Vector((s * 0.25, -1.0, 0.15)))
+        poser.solve_arm_ik(sd, Vector((s * 0.20 * hs, -0.52 * hs, 0.96 * hs)), Vector((s * 0.4, 0.3, -0.8)), Vector((-s, 0.0, 0.0)), grip_curl=0.35)
     stretch_squat = _max_stretch()
 
     poser.reset()

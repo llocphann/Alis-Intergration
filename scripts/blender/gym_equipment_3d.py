@@ -835,6 +835,17 @@ def update_dynamic_cable(
         if span.length > 0.05:
             d = span.normalized()
             _add_seg(hand_pts[0] - d * 0.06, hand_pts[1] + d * 0.06, 0.017, 1)
+    elif handle_style == "lat_bar" and len(hand_pts) >= 2:
+        _add_seg(pulley_pt, mid_hand, 0.007, 0)
+        span = (hand_pts[1] - hand_pts[0])
+        if span.length > 0.05:
+            d = span.normalized()
+            _add_seg(hand_pts[0] - d * 0.14, hand_pts[1] + d * 0.14, 0.017, 1)
+    elif handle_style == "v_bar" and len(hand_pts) >= 2:
+        _add_seg(pulley_pt, mid_hand, 0.007, 0)
+        for hp in hand_pts:
+            _add_seg(hp - Vector((0.0, 0.0, 0.065)), hp + Vector((0.0, 0.0, 0.065)), 0.015, 1)
+            _add_seg(mid_hand, hp + Vector((0.0, 0.0, 0.065)), 0.011, 1)
     elif handle_style == "rope" and len(hand_pts) >= 2:
         # Pulley -> junction point -> twin rope tails to each hand
         junc = mid_hand.lerp(pulley_pt, 0.22)
@@ -899,3 +910,144 @@ def create_calf_block(name: str = "Equip_CalfBlock") -> bpy.types.Object:
     bpy.context.scene.collection.objects.link(obj)
     _assign_single_mat(obj, mats["primary"])
     return obj
+
+
+def create_lat_pulldown_station(
+    name: str = "Equip_LatPulldown",
+    seat_z: float = 0.44,
+    pulley_z: float = 2.12,
+) -> tuple[bpy.types.Object, Vector]:
+    """Create clay-shaded lat pulldown tower + seat pad + knee pads + overhead pulley boom."""
+    mats = get_equipment_materials()
+    bm = bmesh.new()
+
+    def _box(dims: tuple[float, float, float], loc: tuple[float, float, float]):
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        bmesh.ops.scale(bm, vec=dims, verts=res["verts"])
+        bmesh.ops.translate(bm, vec=loc, verts=res["verts"])
+
+    # Floor rails & tower spine at Y = -0.68
+    _box((0.52, 1.10, 0.05), (0.0, -0.34, 0.025))
+    for sx in (-0.18, 0.18):
+        _box((0.06, 0.06, pulley_z + 0.08), (sx, -0.74, (pulley_z + 0.08) * 0.5))
+    # Overhead top cap & forward pulley cantilever over Y = -0.14
+    _box((0.46, 0.72, 0.07), (0.0, -0.44, pulley_z + 0.05))
+    for k in range(8):
+        _box((0.30, 0.22, 0.066), (0.0, -0.70, 0.14 + k * 0.086))
+    # Pulley wheel at (0, -0.14, pulley_z)
+    bmesh.ops.create_cone(
+        bm, cap_ends=True, cap_tris=False, segments=18, radius1=0.052, radius2=0.052, depth=0.028,
+        matrix=Matrix.Translation(Vector((0.0, -0.14, pulley_z))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
+    )
+    # Seat post + upholstered seat pad (top at seat_z=0.44)
+    _box((0.065, 0.065, seat_z - 0.05), (0.0, -0.02, (seat_z - 0.05) * 0.5))
+    _box((0.30, 0.36, 0.068), (0.0, -0.02, seat_z - 0.034))
+    # Knee-roller support upright & horizontal thigh rollers
+    _box((0.055, 0.055, 0.54), (0.0, -0.34, 0.27))
+    _box((0.05, 0.12, 0.05), (0.0, -0.28, 0.54))
+    bmesh.ops.create_cone(
+        bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.048, radius2=0.048, depth=0.42,
+        matrix=Matrix.Translation(Vector((0.0, -0.22, 0.55))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
+    )
+
+    bmesh.ops.bevel(
+        bm,
+        geom=[e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > 1.2],
+        offset=0.005, segments=1, affect="EDGES", clamp_overlap=True,
+    )
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    for p in mesh.polygons:
+        p.use_smooth = True
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    es = obj.modifiers.new("AutoSmoothSplit", type="EDGE_SPLIT")
+    es.use_edge_angle = True
+    es.split_angle = math.radians(38.0)
+
+    obj.data.materials.clear()
+    obj.data.materials.append(mats["primary"])
+    obj.data.materials.append(mats["accent"])
+    for p in obj.data.polygons:
+        is_pad = (p.center.y > -0.30 and p.center.z > 0.37 and p.center.z < 0.65) or (p.center.y < -0.56 and p.center.z < 0.85)
+        p.material_index = 1 if is_pad else 0
+
+    return obj, Vector((0.0, -0.14, pulley_z - 0.04))
+
+
+def create_low_row_station(
+    name: str = "Equip_LowRow",
+    seat_z: float = 0.44,
+    pulley_z: float = 0.56,
+) -> tuple[bpy.types.Object, Vector]:
+    """Create clay-shaded seated cable row tower + bench + angled footplates facing -X."""
+    mats = get_equipment_materials()
+    bm = bmesh.new()
+
+    def _box(dims: tuple[float, float, float], loc: tuple[float, float, float], rot_y_deg: float = 0.0):
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        m = (
+            Matrix.Translation(Vector(loc))
+            @ Matrix.Rotation(math.radians(rot_y_deg), 4, "Y")
+            @ Matrix.Diagonal((dims[0], dims[1], dims[2], 1.0))
+        )
+        bmesh.ops.transform(bm, matrix=m, verts=res["verts"])
+
+    # Horizontal main rail along X + rear cable tower at X = -0.96
+    _box((1.56, 0.10, 0.05), (-0.22, 0.0, 0.025))
+    _box((0.40, 0.54, 0.055), (-0.94, 0.0, 0.0275))
+    _box((0.36, 0.50, 0.065), (-0.94, 0.0, 2.04))
+    for sy in (-0.20, 0.20):
+        _box((0.065, 0.065, 2.06), (-1.04, sy, 1.03))
+    _box((0.055, 0.065, 2.06), (-0.80, 0.0, 1.03))
+    for k in range(8):
+        _box((0.20, 0.34, 0.068), (-0.96, 0.0, 0.14 + k * 0.088))
+    # Low pulley carriage & wheel at (-0.74, 0, pulley_z)
+    _box((0.12, 0.11, 0.13), (-0.76, 0.0, pulley_z))
+    bmesh.ops.create_cone(
+        bm, cap_ends=True, cap_tris=False, segments=18, radius1=0.048, radius2=0.048, depth=0.028,
+        matrix=Matrix.Translation(Vector((-0.71, 0.0, pulley_z))) @ Matrix.Rotation(math.radians(90.0), 4, "X"),
+    )
+    # Angled footplates at X = -0.52 (cleanly tilted for feet at Z=0.22..0.46)
+    _box((0.04, 0.42, 0.30), (-0.54, 0.0, 0.28), rot_y_deg=-26.0)
+    # Bench post + cushioned row seat (top at Z=seat_z, spanning X=-0.02..+0.46)
+    _box((0.065, 0.065, seat_z - 0.05), (0.22, 0.0, (seat_z - 0.05) * 0.5))
+    _box((0.52, 0.30, 0.068), (0.22, 0.0, seat_z - 0.034))
+    _box((0.07, 0.42, 0.045), (0.44, 0.0, 0.0225))
+
+    bmesh.ops.bevel(
+        bm,
+        geom=[e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > 1.2],
+        offset=0.005, segments=1, affect="EDGES", clamp_overlap=True,
+    )
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    for p in mesh.polygons:
+        p.use_smooth = True
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    es = obj.modifiers.new("AutoSmoothSplit", type="EDGE_SPLIT")
+    es.use_edge_angle = True
+    es.split_angle = math.radians(38.0)
+
+    obj.data.materials.clear()
+    obj.data.materials.append(mats["primary"])
+    obj.data.materials.append(mats["accent"])
+    for p in obj.data.polygons:
+        is_accent = (p.center.x > -0.06 and p.center.z >= seat_z - 0.07) or (p.center.x < -0.84 and 0.08 < p.center.z < 0.86)
+        p.material_index = 1 if is_accent else 0
+
+    return obj, Vector((-0.70, 0.0, pulley_z))
+
+
+def create_inverted_row_bar(
+    name: str = "Equip_InvertedRowBar",
+    bar_z: float = 1.14,
+    width_x: float = 1.24,
+) -> bpy.types.Object:
+    """Create sleek low horizontal calisthenics bar matching pullup station geometry."""
+    return create_pullup_station(name=name, bar_z=bar_z, width_x=width_x)

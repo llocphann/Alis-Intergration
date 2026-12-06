@@ -22,6 +22,8 @@ Rectangle {
     property string animationUrl: ""
     property var primaryMuscles: []
     property var secondaryMuscles: []
+    property string gender: "male"
+    readonly property string _normalizedGender: String(root.gender || "").trim().toLowerCase() === "female" ? "female" : "male"
     property bool showCues: true
     property bool playing: true
     property bool externalPlayingControl: false
@@ -95,26 +97,86 @@ Rectangle {
         const entry = mf.archetypes[key]
         return (entry && typeof entry === "object") ? entry : null
     }
-    readonly property var _activeDemo3dEntry: root._demo3dEntry || root._archetypeDemo3dEntry || null
+    readonly property var _activeDemo3dEntry: {
+        const e = root._demo3dEntry || root._archetypeDemo3dEntry || null
+        if (!e || typeof e !== "object")
+            return null
+        const archKey = typeof e.archetype === "string" ? e.archetype : ""
+        const archEntry = (archKey && root.demo3dManifest && root.demo3dManifest.archetypes && typeof root.demo3dManifest.archetypes === "object")
+            ? root.demo3dManifest.archetypes[archKey]
+            : null
+        if (!archEntry || typeof archEntry !== "object" || archEntry === e)
+            return e
+        const sameMaleSheet = !e.sheet || e.sheet === archEntry.sheet
+        const merged = Object.assign({}, archEntry, e)
+        if (!sameMaleSheet) {
+            merged.atlasGrid = Array.isArray(e.atlasGrid) ? e.atlasGrid : undefined
+            merged.rowOffset = (e.rowOffset !== undefined) ? e.rowOffset : 0
+        }
+        if (e.femaleSheet && archEntry.femaleSheet && e.femaleSheet !== archEntry.femaleSheet) {
+            merged.femaleAtlasGrid = Array.isArray(e.femaleAtlasGrid) ? e.femaleAtlasGrid : undefined
+            merged.femaleRowOffset = (e.femaleRowOffset !== undefined) ? e.femaleRowOffset : 0
+        }
+        return merged
+    }
     readonly property bool usingDemo3d: root._activeDemo3dEntry !== null
     readonly property bool usingDemo3dSheet: Boolean(
         root._activeDemo3dEntry
         && typeof root._activeDemo3dEntry.sheet === "string"
         && root._activeDemo3dEntry.sheet.length > 0
     )
+    readonly property bool _useFemaleSheet: root._normalizedGender === "female"
+        && Boolean(root._activeDemo3dEntry && typeof root._activeDemo3dEntry.femaleSheet === "string" && root._activeDemo3dEntry.femaleSheet.length > 0)
+    readonly property string _activeSheetRel: !root.usingDemo3dSheet
+        ? ""
+        : (root._useFemaleSheet ? String(root._activeDemo3dEntry.femaleSheet) : String(root._activeDemo3dEntry.sheet))
+    readonly property string _activeMaskSheetRel: {
+        if (!root.usingDemo3dSheet || !root._activeDemo3dEntry)
+            return ""
+        if (root._useFemaleSheet && typeof root._activeDemo3dEntry.femaleMaskSheet === "string" && root._activeDemo3dEntry.femaleMaskSheet.length > 0)
+            return String(root._activeDemo3dEntry.femaleMaskSheet)
+        return root._activeDemo3dEntry.maskSheet ? String(root._activeDemo3dEntry.maskSheet) : ""
+    }
 
-    readonly property string _sheetUrl: root.usingDemo3dSheet
-        ? String(Qt.resolvedUrl("demo3d/" + root._activeDemo3dEntry.sheet))
+    readonly property string _sheetUrl: root._activeSheetRel.length > 0
+        ? String(Qt.resolvedUrl("demo3d/" + root._activeSheetRel))
         : ""
-    readonly property string _maskSheetUrl: (root.usingDemo3dSheet && root._activeDemo3dEntry?.maskSheet)
-        ? String(Qt.resolvedUrl("demo3d/" + root._activeDemo3dEntry.maskSheet))
+    readonly property string _maskSheetUrl: root._activeMaskSheetRel.length > 0
+        ? String(Qt.resolvedUrl("demo3d/" + root._activeMaskSheetRel))
         : ""
-    readonly property int _sheetCols: (root.usingDemo3dSheet && Array.isArray(root._activeDemo3dEntry?.grid) && root._activeDemo3dEntry.grid.length >= 2)
-        ? Math.max(1, Number(root._activeDemo3dEntry.grid[0]) || 4)
+    readonly property var _activeGridArr: (root._useFemaleSheet && Array.isArray(root._activeDemo3dEntry?.femaleGrid) && root._activeDemo3dEntry.femaleGrid.length >= 2)
+        ? root._activeDemo3dEntry.femaleGrid
+        : root._activeDemo3dEntry?.grid
+    readonly property var _activeAtlasGridArr: {
+        const e = root._activeDemo3dEntry
+        if (root._useFemaleSheet && Array.isArray(e?.femaleAtlasGrid) && e.femaleAtlasGrid.length >= 2)
+            return e.femaleAtlasGrid
+        if (Array.isArray(e?.atlasGrid) && e.atlasGrid.length >= 2)
+            return e.atlasGrid
+        return root._activeGridArr
+    }
+    readonly property int _sheetCols: (root.usingDemo3dSheet && Array.isArray(root._activeGridArr) && root._activeGridArr.length >= 2)
+        ? Math.max(1, Number(root._activeGridArr[0]) || 4)
         : 4
-    readonly property int _sheetRows: (root.usingDemo3dSheet && Array.isArray(root._activeDemo3dEntry?.grid) && root._activeDemo3dEntry.grid.length >= 2)
-        ? Math.max(1, Number(root._activeDemo3dEntry.grid[1]) || 3)
+    readonly property int _sheetRows: (root.usingDemo3dSheet && Array.isArray(root._activeGridArr) && root._activeGridArr.length >= 2)
+        ? Math.max(1, Number(root._activeGridArr[1]) || 3)
         : 3
+    readonly property int _atlasCols: (root.usingDemo3dSheet && Array.isArray(root._activeAtlasGridArr) && root._activeAtlasGridArr.length >= 2)
+        ? Math.max(root._sheetCols, Number(root._activeAtlasGridArr[0]) || root._sheetCols)
+        : root._sheetCols
+    readonly property int _atlasRows: (root.usingDemo3dSheet && Array.isArray(root._activeAtlasGridArr) && root._activeAtlasGridArr.length >= 2)
+        ? Math.max(root._sheetRows, Number(root._activeAtlasGridArr[1]) || root._sheetRows)
+        : root._sheetRows
+    readonly property int _atlasRowOffset: {
+        if (!root.usingDemo3dSheet || !root._activeDemo3dEntry)
+            return 0
+        if (root._useFemaleSheet) {
+            const fo = Number(root._activeDemo3dEntry.femaleRowOffset ?? 0) || 0
+            return Math.max(0, Math.min(root._atlasRows - root._sheetRows, fo))
+        }
+        const mo = Number(root._activeDemo3dEntry.rowOffset ?? 0) || 0
+        return Math.max(0, Math.min(root._atlasRows - root._sheetRows, mo))
+    }
     readonly property int _sheetTileW: (root.usingDemo3dSheet && Array.isArray(root._activeDemo3dEntry?.tileSize) && root._activeDemo3dEntry.tileSize.length >= 2)
         ? Math.max(1, Number(root._activeDemo3dEntry.tileSize[0]) || 384)
         : 384
@@ -144,12 +206,12 @@ Rectangle {
         return ((root._demo3dFrameIdx % root._sheetFrames) + root._sheetFrames) % root._sheetFrames
     }
     readonly property int _sheetCol: root._activeSheetFrameIdx % root._sheetCols
-    readonly property int _sheetRow: Math.floor(root._activeSheetFrameIdx / root._sheetCols)
+    readonly property int _sheetRow: root._atlasRowOffset + Math.floor(root._activeSheetFrameIdx / root._sheetCols)
     readonly property vector4d _maskTileVec: Qt.vector4d(
         root._sheetCol,
         root._sheetRow,
-        root._sheetCols,
-        root._sheetRows
+        root._atlasCols,
+        root._atlasRows
     )
     readonly property bool _shaderSupported: GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Null
     readonly property var _maskOrder: (root.demo3dManifest && Array.isArray(root.demo3dManifest.maskOrder))
@@ -260,30 +322,46 @@ Rectangle {
         const stripped = u.replace(/-preview\.(?:webp|png|jpg|jpeg)$/i, "").replace(/\.(?:gif|webp|png|jpg|jpeg)$/i, "")
         return stripped.length > 0 ? (stripped + ".anchors.json") : ""
     }
+    readonly property var _activeFrameAnchors: (root._useFemaleSheet && Array.isArray(root._activeDemo3dEntry?.femaleFrameAnchors) && root._activeDemo3dEntry.femaleFrameAnchors.length > 0)
+        ? root._activeDemo3dEntry.femaleFrameAnchors
+        : (Array.isArray(root._activeDemo3dEntry?.frameAnchors) ? root._activeDemo3dEntry.frameAnchors : null)
     readonly property var _inlineDemo3dAnchors: {
         const e = root._activeDemo3dEntry
         if (!e || typeof e !== "object")
             return null
         let rawAnch = null
-        if (Array.isArray(e.frameAnchors) && e.frameAnchors.length > 0) {
-            const fIdx = Math.max(0, Math.min(e.frameAnchors.length - 1, root._activeSheetFrameIdx))
-            if (e.frameAnchors[fIdx] && typeof e.frameAnchors[fIdx] === "object")
-                rawAnch = e.frameAnchors[fIdx]
+        if (Array.isArray(root._activeFrameAnchors) && root._activeFrameAnchors.length > 0) {
+            const fIdx = Math.max(0, Math.min(root._activeFrameAnchors.length - 1, root._activeSheetFrameIdx))
+            if (root._activeFrameAnchors[fIdx] && typeof root._activeFrameAnchors[fIdx] === "object")
+                rawAnch = root._activeFrameAnchors[fIdx]
         }
         if (!rawAnch) {
-            rawAnch = (e.inlineAnchors && typeof e.inlineAnchors === "object")
-                ? e.inlineAnchors
-                : ((e.anchors && typeof e.anchors === "object") ? e.anchors : null)
+            if (root._useFemaleSheet) {
+                rawAnch = (e.femaleInlineAnchors && typeof e.femaleInlineAnchors === "object")
+                    ? e.femaleInlineAnchors
+                    : ((e.femaleAnchors && typeof e.femaleAnchors === "object") ? e.femaleAnchors : null)
+            }
+            if (!rawAnch) {
+                rawAnch = (e.inlineAnchors && typeof e.inlineAnchors === "object")
+                    ? e.inlineAnchors
+                    : ((e.anchors && typeof e.anchors === "object") ? e.anchors : null)
+            }
         }
         if (!rawAnch)
             return null
+        const bbox = (root._useFemaleSheet && Array.isArray(e.femaleSubjectBbox) && e.femaleSubjectBbox.length >= 4)
+            ? e.femaleSubjectBbox
+            : (e.subjectBbox || [0.2, 0.05, 0.8, 0.95])
+        const mArrow = (root._useFemaleSheet && e.femaleMotionArrow && typeof e.femaleMotionArrow === "object")
+            ? e.femaleMotionArrow
+            : (e.motionArrow || null)
         return {
             version: 2,
             id: String(e.id || ""),
             status: "render3d",
-            subjectBbox: e.subjectBbox || [0.2, 0.05, 0.8, 0.95],
+            subjectBbox: bbox,
             anchors: rawAnch,
-            motionArrow: e.motionArrow || null
+            motionArrow: mArrow
         }
     }
     readonly property var effectiveAnchorsData: (root.usingDemo3dSheet && root._inlineDemo3dAnchors)
@@ -358,8 +436,9 @@ Rectangle {
     onEffectiveSourceModeChanged: demoCanvas.requestPaint()
     onUsingDemo3dSheetChanged: demoCanvas.requestPaint()
     onEffectiveAnchorsDataChanged: if (visible) demoCanvas.requestPaint()
+    on_NormalizedGenderChanged: if (visible) demoCanvas.requestPaint()
     on_ActiveSheetFrameIdxChanged: {
-        if (visible && root.showCues && root.usingDemo3dSheet && Array.isArray(root._activeDemo3dEntry?.frameAnchors))
+        if (visible && root.showCues && root.usingDemo3dSheet && Array.isArray(root._activeFrameAnchors))
             demoCanvas.requestPaint()
     }
     on_SheetRectChanged: if (visible) demoCanvas.requestPaint()
@@ -446,12 +525,12 @@ Rectangle {
         id: demo3dBeautySheetImg
         visible: false
         source: root._sheetUrl
-        width: root._sheetCols * root._sheetTileW
-        height: root._sheetRows * root._sheetTileH
+        width: root._atlasCols * root._sheetTileW
+        height: root._atlasRows * root._sheetTileH
         asynchronous: true
         cache: true
         smooth: true
-        sourceSize: Qt.size(root._sheetCols * root._sheetTileW, root._sheetRows * root._sheetTileH)
+        sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
         onStatusChanged: {
             if (status === Image.Ready && root.visible)
                 demoCanvas.requestPaint()
@@ -462,13 +541,13 @@ Rectangle {
         id: demo3dMaskSheetImg
         visible: false
         source: root._maskSheetUrl
-        width: root._sheetCols * root._sheetMaskTileW
-        height: root._sheetRows * root._sheetMaskTileH
+        width: root._atlasCols * root._sheetMaskTileW
+        height: root._atlasRows * root._sheetMaskTileH
         smooth: false
         mipmap: false
         asynchronous: true
         cache: true
-        sourceSize: Qt.size(root._sheetCols * root._sheetMaskTileW, root._sheetRows * root._sheetMaskTileH)
+        sourceSize: Qt.size(root._atlasCols * root._sheetMaskTileW, root._atlasRows * root._sheetMaskTileH)
     }
 
     ShaderEffectSource {
@@ -494,7 +573,7 @@ Rectangle {
         smooth: false
         mipmap: false
         live: root._tintShaderActive
-        textureSize: Qt.size(root._sheetCols * root._sheetMaskTileW, root._sheetRows * root._sheetMaskTileH)
+        textureSize: Qt.size(root._atlasCols * root._sheetMaskTileW, root._atlasRows * root._sheetMaskTileH)
         sourceItem: root._tintShaderActive ? demo3dMaskSheetImg : null
     }
 
@@ -624,13 +703,13 @@ Rectangle {
                 Image {
                     x: -root._sheetCol * root._sheetRect.w
                     y: -root._sheetRow * root._sheetRect.h
-                    width: root._sheetRect.w * root._sheetCols
-                    height: root._sheetRect.h * root._sheetRows
+                    width: root._sheetRect.w * root._atlasCols
+                    height: root._sheetRect.h * root._atlasRows
                     source: demo3dFallbackTile.visible ? root._sheetUrl : ""
                     asynchronous: true
                     cache: true
                     smooth: true
-                    sourceSize: Qt.size(root._sheetCols * root._sheetTileW, root._sheetRows * root._sheetTileH)
+                    sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
                 }
             }
 
@@ -698,6 +777,7 @@ Rectangle {
                 id: demoCanvas
                 objectName: "exerciseDemoCanvas"
                 anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
                 visible: root.effectiveSourceMode === "clean" || root.showCues
                 onWidthChanged: if (visible) requestPaint()
                 onHeightChanged: if (visible) requestPaint()

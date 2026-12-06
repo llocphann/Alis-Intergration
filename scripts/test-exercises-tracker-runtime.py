@@ -275,16 +275,81 @@ ShellRoot {
                 if (demoStage.hasVaultMedia) {
                     check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer 3D/Vault media")
                 }
-                // Expand modal must open cleanly and dismissing via Escape must NOT pause detailDemoPlaying
+                // Female profile must switch Detail 3D demo to female atlas automatically
+                const origGenderMain = String(svc.bodyProfile?.gender || "male")
+                svc.updateBodyProfile({ gender: "female" })
+                tryVerify(() => demoStage._useFemaleSheet === true && String(demoStage._sheetUrl).indexOf("female_atlas_") !== -1, 2000)
+                if (String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim().length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    tryVerify(() => demoStage._sheetReady, 2000)
+                    wait(80)
+                    let dsf = false
+                    findChild(view, "exercisesDetailPanel").grabToImage(res => {
+                        res.saveToFile(String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim() + "/detail_merged_demo3d_female.png")
+                        dsf = true
+                    })
+                    tryVerify(() => dsf, 2000)
+                }
+                svc.updateBodyProfile({ gender: origGenderMain })
+                tryVerify(() => demoStage._normalizedGender === (origGenderMain === "female" ? "female" : "male"), 1500)
+
+                // Full-Dashboard Large Demo opens in place of Tracker (exact Dashboard size, zero popup/scrim)
                 view.detailDemoPlaying = true
                 const expandBtn = findChild(view, "exercisesDetailExpandDemoButton")
                 check(expandBtn !== null, "exercisesDetailExpandDemoButton missing")
                 expandBtn.clicked()
                 tryVerify(() => view.expandedDemoMeta !== null, 1500)
-                check(view.handleEscape() === true, "handleEscape() must dismiss expanded demo modal first")
-                tryVerify(() => view.expandedDemoMeta === null, 1500)
-                check(view.detailDemoPlaying === true, "Closing expanded demo modal must preserve detailDemoPlaying=true")
-                check(findChild(view, "exercisesDetailPanel")?.visible === true, "Detail panel should remain open after dismissing expanded demo modal")
+                const largeView = findChild(view, "expandedExerciseDemoView")
+                const largeStage = findChild(view, "exercisesLargeDemoStage")
+                const largeOrbit = findChild(view, "exercisesLargeDemoOrbitCanvas")
+                const largeBackBtn = findChild(view, "exercisesLargeDemoBackButton")
+                const largeModeOrbitBtn = findChild(view, "exercisesLargeDemoModeOrbitButton")
+                const largeModeDemoBtn = findChild(view, "exercisesLargeDemoModeDemoButton")
+                check(largeView !== null && largeView.visible === true && largeStage !== null && largeBackBtn !== null,
+                    "Full-Dashboard expandedExerciseDemoView controls missing")
+                check(Math.abs(largeView.width - view.width) < 1 && Math.abs(largeView.height - view.height) < 1,
+                    "Large Demo must fill full Dashboard view (" + view.width + "x" + view.height + "), got " + largeView.width + "x" + largeView.height)
+                check(findChild(view, "exercisesWorkoutCard")?.visible === false && findChild(view, "exercisesBodyTrackerCard")?.visible === false,
+                    "Tracker cards should be hidden when Large Demo fills Dashboard")
+                largeModeOrbitBtn.clicked()
+                tryVerify(() => largeOrbit.visible === true && largeStage.visible === false, 1500)
+                largeModeDemoBtn.clicked()
+                tryVerify(() => largeStage.visible === true && largeOrbit.visible === false, 1500)
+                svc.updateBodyProfile({ gender: "female" })
+                tryVerify(() => largeStage._useFemaleSheet === true && String(largeStage._sheetUrl).indexOf("female_atlas_") !== -1, 2000)
+                const shotDirLarge = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
+                if (shotDirLarge.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    tryVerify(() => largeStage._sheetReady, 2500)
+                    wait(100)
+                    let lf = false
+                    view.grabToImage(res => { res.saveToFile(shotDirLarge + "/large_demo_female.png"); lf = true })
+                    tryVerify(() => lf, 2000)
+                }
+                svc.updateBodyProfile({ gender: origGenderMain })
+                tryVerify(() => largeStage._normalizedGender === (origGenderMain === "female" ? "female" : "male"), 1500)
+                if (shotDirLarge.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    tryVerify(() => largeStage._sheetReady, 2500)
+                    wait(100)
+                    let lm = false
+                    view.grabToImage(res => { res.saveToFile(shotDirLarge + "/large_demo_male.png"); lm = true })
+                    tryVerify(() => lm, 2000)
+                }
+                const savedLargeWinW = win.width
+                for (const lw of [600, 768, 880, 1382, 1728]) {
+                    win.width = lw
+                    wait(20)
+                    const bPt = largeBackBtn.mapToItem(largeView, 0, 0)
+                    check(Math.abs(largeView.width - view.width) < 1 && bPt.x >= 0 && (bPt.x + largeBackBtn.width) <= largeView.width,
+                        "Large Demo overflowed at width " + lw)
+                }
+                win.width = savedLargeWinW
+                wait(20)
+                check(view.handleEscape() === true, "handleEscape() must exit Large Demo view first")
+                tryVerify(() => view.expandedDemoMeta === null && largeView.visible === false, 1500)
+                expandBtn.clicked()
+                tryVerify(() => largeView.visible === true, 1500)
+                largeBackBtn.clicked()
+                tryVerify(() => view.expandedDemoMeta === null && findChild(view, "exercisesDetailPanel")?.visible === true, 1500)
+                check(view.detailDemoPlaying === true, "Exiting Large Demo must preserve detailDemoPlaying=true")
 
                 // Boundary-size collision checks on unified 3D Detail stage across min/default/max widths (both Demo & 360° Map)
                 const savedDetailWinW = win.width
@@ -453,11 +518,14 @@ ShellRoot {
                 test.mouseRelease(dragTarget, dragTarget.width * 0.5 + 36, dragTarget.height * 0.5, Qt.LeftButton)
                 tryVerify(() => Math.abs(man3d.yawDeg - initYaw) > 5, 1500)
                 tryVerify(() => man3d._shownFrameIdx === man3d._targetFrameIdx, 1500)
-                const bufA = findChild(man3d, "body3dFrameBufferA")
-                const bufB = findChild(man3d, "body3dFrameBufferB")
+                const sBuf0 = findChild(man3d, "body3dSheetBuffer_0")
+                const sBuf1 = findChild(man3d, "body3dSheetBuffer_1")
+                const sBuf2 = findChild(man3d, "body3dSheetBuffer_2")
+                const sBuf3 = findChild(man3d, "body3dSheetBuffer_3")
                 if (man3d._hasTurntableData) {
-                    check(bufA !== null && bufB !== null, "Double-buffer Image nodes missing")
-                    tryVerify(() => Boolean(bufA.visible) !== Boolean(bufB.visible), 1500)
+                    check(sBuf0 !== null && sBuf1 !== null && sBuf2 !== null && sBuf3 !== null, "4-sheet preloaded Image nodes missing")
+                    const visCount = [sBuf0, sBuf1, sBuf2, sBuf3].filter(b => b.visible).length
+                    check(visCount === 1, "Exactly one turntable sheet buffer must be visible, got " + visCount)
                 }
                 const orbitRightBtn = findChild(view, "bodyOrbitRightButton")
                 check(orbitRightBtn !== null, "bodyOrbitRightButton missing")
@@ -970,6 +1038,22 @@ ShellRoot {
                 check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
                 findChild(view, "exercisesDetailModeOrbitButton").clicked()
                 tryVerify(() => detailBodyMapOff.visible === true && demoStageOff.visible === false, 1500)
+                demoModeBtn.clicked()
+                tryVerify(() => demoStage.visible === true && detailBodyMap.visible === false, 1500)
+                // Verify Full-Dashboard Large Demo + Female mode in standalone harness too
+                const expandBtnOff = findChild(view, "exercisesDetailExpandDemoButton")
+                check(expandBtnOff !== null, "exercisesDetailExpandDemoButton missing (offscreen)")
+                expandBtnOff.clicked()
+                tryVerify(() => view.expandedDemoMeta !== null, 1500)
+                const largeViewOff = findChild(view, "expandedExerciseDemoView")
+                const largeStageOff = findChild(view, "exercisesLargeDemoStage")
+                check(largeViewOff?.visible === true && Math.abs(largeViewOff.width - view.width) < 1 && Math.abs(largeViewOff.height - view.height) < 1,
+                    "Full-Dashboard Large Demo sizing mismatch (offscreen)")
+                svc.updateBodyProfile({ gender: "female" })
+                tryVerify(() => largeStageOff._useFemaleSheet === true && String(largeStageOff._sheetUrl).indexOf("female_atlas_") !== -1, 2000)
+                svc.updateBodyProfile({ gender: "male" })
+                findChild(view, "exercisesLargeDemoBackButton").clicked()
+                tryVerify(() => view.expandedDemoMeta === null && largeViewOff.visible === false, 1500)
                 findChild(view, "exercisesDetailModeDemoButton").clicked()
                 tryVerify(() => demoStageOff.visible === true && detailBodyMapOff.visible === false, 1500)
                 check(view.handleEscape() === true, "handleEscape() did not dismiss detail inspector")
@@ -1073,11 +1157,14 @@ ShellRoot {
                 test.mouseRelease(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, Qt.LeftButton)
                 tryVerify(() => Math.abs(man3d.yawDeg - initYaw) > 5, 1500)
                 tryVerify(() => man3d._shownFrameIdx === man3d._targetFrameIdx, 1500)
-                const bufA = findChild(man3d, "body3dFrameBufferA")
-                const bufB = findChild(man3d, "body3dFrameBufferB")
+                const sBuf0 = findChild(man3d, "body3dSheetBuffer_0")
+                const sBuf1 = findChild(man3d, "body3dSheetBuffer_1")
+                const sBuf2 = findChild(man3d, "body3dSheetBuffer_2")
+                const sBuf3 = findChild(man3d, "body3dSheetBuffer_3")
                 if (man3d._hasTurntableData) {
-                    check(bufA !== null && bufB !== null, "Double-buffer Image nodes missing (offscreen)")
-                    tryVerify(() => Boolean(bufA.visible) !== Boolean(bufB.visible), 1500)
+                    check(sBuf0 !== null && sBuf1 !== null && sBuf2 !== null && sBuf3 !== null, "4-sheet preloaded Image nodes missing (offscreen)")
+                    const visCountOff = [sBuf0, sBuf1, sBuf2, sBuf3].filter(b => b.visible).length
+                    check(visCountOff === 1, "Exactly one turntable sheet buffer must be visible (offscreen), got " + visCountOff)
                 }
                 const orbitRightBtn = findChild(view, "bodyOrbitRightButton")
                 check(orbitRightBtn !== null, "bodyOrbitRightButton missing (offscreen)")

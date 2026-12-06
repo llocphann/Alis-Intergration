@@ -114,6 +114,19 @@ var ROUTINE_TEMPLATES = {
             { name: "Hip Flexor & Hamstring Stretch", category: "mobility", sets: 2, reps: "1", weight: 0, weightUnit: "kg", durationSec: 120, restSec: 30 }
         ]
     },
+    calisthenics: {
+        id: "calisthenics",
+        label: "Calisthenics",
+        title: "Calisthenics Strength & Skill",
+        exercises: [
+            { name: "Pull-Ups", category: "back", sets: 4, reps: "8", weight: 0, weightUnit: "kg", durationSec: 0, restSec: 90 },
+            { name: "Parallel Bar Dips", category: "chest", sets: 4, reps: "10", weight: 0, weightUnit: "kg", durationSec: 0, restSec: 90 },
+            { name: "Inverted Row", category: "back", sets: 3, reps: "12", weight: 0, weightUnit: "kg", durationSec: 0, restSec: 75 },
+            { name: "Pistol Squat", category: "legs", sets: 3, reps: "8", weight: 0, weightUnit: "kg", durationSec: 0, restSec: 90 },
+            { name: "Handstand Push-Up", category: "shoulders", sets: 3, reps: "6", weight: 0, weightUnit: "kg", durationSec: 0, restSec: 90 },
+            { name: "L-Sit Hold", category: "core", sets: 3, reps: "1", weight: 0, weightUnit: "kg", durationSec: 30, restSec: 60 }
+        ]
+    },
     custom: {
         id: "custom",
         label: "Custom",
@@ -1608,7 +1621,29 @@ function searchExercisesCatalog(query, nexusLibrary, state, maxResults) {
         { name: "Scapular Wall Slide", category: "mobility", primaryMuscles: ["shoulders", "middle back"], secondaryMuscles: ["traps"], equipment: "body only", level: "beginner", sets: 2, reps: "12", weight: 0, restSec: 30 },
         { name: "90-90 Hip Switch", category: "mobility", primaryMuscles: ["glutes", "adductors"], secondaryMuscles: ["abductors"], equipment: "body only", level: "beginner", sets: 2, reps: "10", weight: 0, restSec: 30 },
         { name: "Bird Dog", category: "core", primaryMuscles: ["lower back", "glutes"], secondaryMuscles: ["abdominals"], equipment: "body only", level: "beginner", sets: 3, reps: "12", weight: 0, restSec: 45 },
-        { name: "Pigeon Stretch", category: "mobility", primaryMuscles: ["glutes"], secondaryMuscles: ["hamstrings", "adductors"], equipment: "body only", level: "beginner", sets: 2, reps: "1", weight: 0, durationSec: 60, restSec: 30 }
+        { name: "Pigeon Stretch", category: "mobility", primaryMuscles: ["glutes"], secondaryMuscles: ["hamstrings", "adductors"], equipment: "body only", level: "beginner", sets: 2, reps: "1", weight: 0, durationSec: 60, restSec: 30 },
+        { name: "Lat Pulldown", category: "back", primaryMuscles: ["lats", "middle back"], secondaryMuscles: ["biceps", "shoulders"], equipment: "cable", level: "beginner", sets: 3, reps: "10", weight: 50, restSec: 75 },
+        { name: "Seated Cable Row", category: "back", primaryMuscles: ["middle back", "lats"], secondaryMuscles: ["biceps", "shoulders"], equipment: "cable", level: "beginner", sets: 3, reps: "12", weight: 45, restSec: 75 },
+        { name: "Conventional Barbell Deadlift", category: "back", primaryMuscles: ["lower back", "hamstrings", "glutes"], secondaryMuscles: ["quadriceps", "traps", "forearms"], equipment: "barbell", level: "intermediate", sets: 4, reps: "5", weight: 100, restSec: 120 },
+        { name: "Barbell Shrug", category: "shoulders", primaryMuscles: ["traps"], secondaryMuscles: ["forearms"], equipment: "barbell", level: "beginner", sets: 3, reps: "12", weight: 60, restSec: 60 },
+        { name: "Lying Barbell Skull Crusher", category: "arms", primaryMuscles: ["triceps"], secondaryMuscles: ["forearms"], equipment: "barbell", level: "intermediate", sets: 3, reps: "10", weight: 25, restSec: 75 },
+        { name: "Kettlebell Swing", category: "legs", primaryMuscles: ["glutes", "hamstrings"], secondaryMuscles: ["lower back", "abdominals", "shoulders"], equipment: "kettlebell", level: "intermediate", sets: 3, reps: "15", weight: 20, restSec: 60 },
+        { name: "Floor Crunch", category: "core", primaryMuscles: ["abdominals"], secondaryMuscles: [], equipment: "body only", level: "beginner", sets: 3, reps: "15", weight: 0, restSec: 45 },
+        { name: "Australian Pull-Up", category: "back", primaryMuscles: ["middle back", "lats"], secondaryMuscles: ["biceps", "shoulders"], equipment: "body only", level: "beginner", sets: 3, reps: "12", weight: 0, restSec: 60 },
+        { name: "Chin-Up", category: "back", primaryMuscles: ["lats", "biceps"], secondaryMuscles: ["middle back", "forearms"], equipment: "body only", level: "intermediate", sets: 3, reps: "8", weight: 0, restSec: 90 },
+        { name: "Bar Muscle-Up", category: "back", primaryMuscles: ["lats", "chest"], secondaryMuscles: ["triceps", "biceps", "abdominals"], equipment: "body only", level: "expert", sets: 3, reps: "5", weight: 0, restSec: 120 },
+        { name: "Pike Push-Up", category: "shoulders", primaryMuscles: ["shoulders"], secondaryMuscles: ["triceps", "chest"], equipment: "body only", level: "intermediate", sets: 3, reps: "10", weight: 0, restSec: 75 },
+        { name: "Archer Push-Up", category: "chest", primaryMuscles: ["chest"], secondaryMuscles: ["triceps", "shoulders", "abdominals"], equipment: "body only", level: "intermediate", sets: 3, reps: "10", weight: 0, restSec: 60 },
+        { name: "Decline Bench Press", category: "chest", primaryMuscles: ["chest"], secondaryMuscles: ["triceps", "shoulders"], equipment: "barbell", level: "intermediate", sets: 3, reps: "10", weight: 55, restSec: 90 },
+        { name: "Barbell Hip Thrust", category: "legs", primaryMuscles: ["glutes"], secondaryMuscles: ["hamstrings", "quadriceps"], equipment: "barbell", level: "intermediate", sets: 4, reps: "10", weight: 80, restSec: 90 },
+        { name: "Dumbbell Chest Fly", category: "chest", primaryMuscles: ["chest"], secondaryMuscles: ["shoulders"], equipment: "dumbbell", level: "beginner", sets: 3, reps: "12", weight: 14, restSec: 60 },
+        { name: "Overhead Cable Triceps Extension", category: "arms", primaryMuscles: ["triceps"], secondaryMuscles: ["shoulders"], equipment: "cable", level: "beginner", sets: 3, reps: "12", weight: 20, restSec: 60 },
+        { name: "EZ-Bar Preacher Curl", category: "arms", primaryMuscles: ["biceps"], secondaryMuscles: ["forearms"], equipment: "barbell", level: "beginner", sets: 3, reps: "10", weight: 25, restSec: 60 },
+        { name: "Seated Calf Raise", category: "legs", primaryMuscles: ["calves"], secondaryMuscles: [], equipment: "machine", level: "beginner", sets: 4, reps: "15", weight: 35, restSec: 60 },
+        { name: "Hanging Knee Raise", category: "core", primaryMuscles: ["abdominals"], secondaryMuscles: ["forearms"], equipment: "body only", level: "beginner", sets: 3, reps: "12", weight: 0, restSec: 60 },
+        { name: "Reverse Back Extension", category: "back", primaryMuscles: ["lower back", "glutes"], secondaryMuscles: ["hamstrings"], equipment: "body only", level: "beginner", sets: 3, reps: "12", weight: 0, restSec: 60 },
+        { name: "Dumbbell Step-Up", category: "legs", primaryMuscles: ["quadriceps", "glutes"], secondaryMuscles: ["hamstrings", "calves"], equipment: "dumbbell", level: "beginner", sets: 3, reps: "10", weight: 14, restSec: 60 },
+        { name: "Single-Leg Shrimp Squat", category: "legs", primaryMuscles: ["quadriceps", "glutes"], secondaryMuscles: ["hamstrings", "abdominals"], equipment: "body only", level: "expert", sets: 3, reps: "8", weight: 0, restSec: 75 }
     ];
 
     var tplKeys = Object.keys(ROUTINE_TEMPLATES);

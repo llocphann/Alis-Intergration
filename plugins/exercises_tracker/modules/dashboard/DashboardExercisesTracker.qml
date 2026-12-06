@@ -178,6 +178,11 @@ Item {
     property string inspectedExerciseId: ""
     property bool detailDemoPlaying: true
     property var expandedDemoMeta: null
+    property string largeDemoStageMode: "demo"
+    onExpandedDemoMetaChanged: {
+        if (root.expandedDemoMeta !== null)
+            root.largeDemoStageMode = "demo"
+    }
     property string activeMuscleFilter: ""
 
     property string stagedPhotoPath: ""
@@ -691,7 +696,10 @@ Item {
     }
 
     ColumnLayout {
+        id: mainTrackerLayout
+        objectName: "exercisesMainTrackerLayout"
         anchors.fill: parent
+        visible: root.expandedDemoMeta === null
         spacing: 10
 
         // ── 1. Top Date, Week Strip, Rest Timer & Cross-Surface Bridges ──
@@ -2756,86 +2764,506 @@ Item {
         }
     }
 
-    // ── Expanded Exercise Demo Stage Modal ──
-    Rectangle {
-        objectName: "expandedExerciseDemoModal"
+    // ── Full-Dashboard Large Exercise Demo View (switches seamlessly from Tracker, zero modal popup) ──
+    Item {
+        id: largeDemoView
+        objectName: "expandedExerciseDemoView"
         anchors.fill: parent
-        z: 252
         visible: root.expandedDemoMeta !== null
-        color: Qt.rgba(0, 0, 0, 0.72)
 
-        MouseArea {
+        readonly property bool compactHeader: root.width < 760
+        readonly property bool splitRow: root.width >= 820
+        readonly property var primaryMusclesList: root.expandedDemoMeta?.primaryMuscles ?? []
+        readonly property var secondaryMusclesList: root.expandedDemoMeta?.secondaryMuscles ?? []
+
+        ColumnLayout {
             anchors.fill: parent
-            onClicked: root.expandedDemoMeta = null
-        }
+            spacing: 10
 
-        Rectangle {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 36, 680)
-            height: Math.min(parent.height - 36, 520)
-            radius: Appearance.rounding.large
-            color: root.colCard
-            border.width: 1
-            border.color: root.colBorder
-            clip: true
-
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {}
-            }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
+            // Top View Switcher & Transport Bar
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: largeHeaderRow.implicitHeight + 16
+                radius: Appearance.rounding.small
+                color: root.colCard
+                border.width: 0
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    StyledText {
+                    id: largeHeaderRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 8
+
+                    PillButton {
+                        objectName: "exercisesLargeDemoBackButton"
+                        iconName: "arrow_back"
+                        label: largeDemoView.compactHeader ? "" : Translation.tr("Back")
+                        onClicked: root.expandedDemoMeta = null
+                        StyledToolTip { text: Translation.tr("Return to Exercises Tracker") }
+                    }
+
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: String(root.expandedDemoMeta?.name ?? "")
-                        font.pixelSize: Appearance.font.pixelSize.normal
-                        font.weight: Font.Bold
-                        color: root.colText
-                        elide: Text.ElideRight
+                        spacing: 1
+
+                        StyledText {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: String(root.expandedDemoMeta?.name ?? "")
+                            font.pixelSize: Appearance.font.pixelSize.normal
+                            font.weight: Font.Bold
+                            color: root.colText
+                            elide: Text.ElideRight
+                        }
+
+                        StyledText {
+                            visible: String(root.expandedDemoMeta?.subtitle ?? "").length > 0
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: String(root.expandedDemoMeta?.subtitle ?? "")
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: root.colSubtext
+                            elide: Text.ElideRight
+                        }
                     }
+
+                    // Mode switcher: 3D Demo | 360° Map
+                    Rectangle {
+                        objectName: "exercisesLargeDemoModeToggle"
+                        implicitHeight: 32
+                        implicitWidth: largeModeRow.implicitWidth + 6
+                        radius: 16
+                        color: root.colCardElevated
+
+                        Row {
+                            id: largeModeRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            RippleButton {
+                                id: largeModeDemoBtn
+                                objectName: "exercisesLargeDemoModeDemoButton"
+                                implicitHeight: 26
+                                implicitWidth: largeModeDemoInner.implicitWidth + (largeDemoView.compactHeader ? 10 : 14)
+                                buttonRadius: 13
+                                toggled: root.largeDemoStageMode === "demo"
+                                colBackground: "transparent"
+                                colBackgroundHover: root.colCardHover
+                                colBackgroundToggled: root.colAccentFill
+                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                onClicked: root.largeDemoStageMode = "demo"
+                                contentItem: Item {
+                                    implicitWidth: largeModeDemoInner.implicitWidth
+                                    implicitHeight: largeModeDemoInner.implicitHeight
+                                    Row {
+                                        id: largeModeDemoInner
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        MaterialSymbol {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "play_circle"
+                                            iconSize: 15
+                                            color: largeModeDemoBtn.toggled ? root.colOnAccent : root.colSubtext
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: !largeDemoView.compactHeader
+                                            text: Translation.tr("3D Demo")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: largeModeDemoBtn.toggled ? Font.Bold : Font.Medium
+                                            color: largeModeDemoBtn.toggled ? root.colOnAccent : root.colText
+                                        }
+                                    }
+                                }
+                                StyledToolTip { text: Translation.tr("3D animated exercise demonstration") }
+                            }
+
+                            RippleButton {
+                                id: largeModeOrbitBtn
+                                objectName: "exercisesLargeDemoModeOrbitButton"
+                                implicitHeight: 26
+                                implicitWidth: largeModeOrbitInner.implicitWidth + (largeDemoView.compactHeader ? 10 : 14)
+                                buttonRadius: 13
+                                toggled: root.largeDemoStageMode === "orbit"
+                                colBackground: "transparent"
+                                colBackgroundHover: root.colCardHover
+                                colBackgroundToggled: root.colAccentFill
+                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                onClicked: root.largeDemoStageMode = "orbit"
+                                contentItem: Item {
+                                    implicitWidth: largeModeOrbitInner.implicitWidth
+                                    implicitHeight: largeModeOrbitInner.implicitHeight
+                                    Row {
+                                        id: largeModeOrbitInner
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        MaterialSymbol {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "360"
+                                            iconSize: 15
+                                            color: largeModeOrbitBtn.toggled ? root.colOnAccent : root.colSubtext
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: !largeDemoView.compactHeader
+                                            text: Translation.tr("360° Map")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: largeModeOrbitBtn.toggled ? Font.Bold : Font.Medium
+                                            color: largeModeOrbitBtn.toggled ? root.colOnAccent : root.colText
+                                        }
+                                    }
+                                }
+                                StyledToolTip { text: Translation.tr("Inspect 360° target muscle anatomy") }
+                            }
+                        }
+                    }
+
                     PillButton {
-                        iconName: "close"
-                        onClicked: root.expandedDemoMeta = null
+                        visible: root.largeDemoStageMode === "demo"
+                        objectName: "exercisesLargeDemoPlayPauseButton"
+                        iconName: root.detailDemoPlaying ? "pause" : "play_arrow"
+                        toggled: root.detailDemoPlaying
+                        onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
+                        StyledToolTip { text: root.detailDemoPlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
+                    }
+
+                    PillButton {
+                        visible: root.largeDemoStageMode === "demo"
+                        objectName: "exercisesLargeDemoCuesButton"
+                        iconName: largeDemoStage.showCues ? "pin_drop" : "visibility_off"
+                        label: largeDemoView.compactHeader ? "" : Translation.tr("Cues")
+                        toggled: largeDemoStage.showCues
+                        onClicked: largeDemoStage.showCues = !largeDemoStage.showCues
+                        StyledToolTip { text: largeDemoStage.showCues ? Translation.tr("Hide form anchor pins & cues") : Translation.tr("Show form anchor pins & cues") }
+                    }
+
+                    PillButton {
+                        visible: Number(root.expandedDemoMeta?.restSec ?? 0) > 0
+                        iconName: "timer"
+                        label: Number(root.expandedDemoMeta?.restSec ?? 0) + "s"
+                        onClicked: {
+                            if (root.expandedDemoMeta && Number(root.expandedDemoMeta.restSec) > 0)
+                                root.backend?.startRestTimer(Number(root.expandedDemoMeta.restSec), String(root.expandedDemoMeta.name || ""))
+                        }
+                        StyledToolTip { text: Translation.tr("Start rest countdown on Timer Edgebar") }
+                    }
+                }
+            }
+
+            // Full-Dashboard Content Area (Stage + Guidance Sidebar)
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                columns: largeDemoView.splitRow ? 2 : 1
+                columnSpacing: 10
+                rowSpacing: 10
+
+                // Main 3D Stage Card (~70% width)
+                Rectangle {
+                    objectName: "exercisesLargeDemoStageCard"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 0
+                    Layout.minimumHeight: 240
+                    radius: Appearance.rounding.small
+                    color: root.colCardElevated
+                    border.width: 0
+                    clip: true
+
+                    ExComp.ExerciseDemoStage {
+                        id: largeDemoStage
+                        objectName: "exercisesLargeDemoStage"
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "demo"
+                        embedded: true
+                        hideTopToolbar: true
+                        prefer3DArchetype: true
+                        gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                        topSafeInset: 10
+                        exerciseMeta: root.expandedDemoMeta?.exerciseMeta ?? null
+                        steps: root.expandedDemoMeta?.steps ?? []
+                        primaryMuscles: largeDemoView.primaryMusclesList
+                        secondaryMuscles: largeDemoView.secondaryMusclesList
+                        previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
+                        animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
+                        playing: largeDemoView.visible && root.largeDemoStageMode === "demo" && root.detailDemoPlaying
+                        externalPlayingControl: true
+                        allowExpand: false
+                        stageBgColor: root.colCardElevated
+                        surfaceCardColor: root.colCard
+                        pillBgColor: root.colInputBg
+                        pillHoverColor: root.colCardHover
+                        pillToggledColor: root.colToggledBg
+                        pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                        textColor: root.colText
+                        mutedColor: root.colSubtext
+                        accentColor: root.colAccent
+                        primaryColor: root.colAccent
+                        secondaryColor: root.colSecondaryMuscle
+                        toggledTextColor: root.colOnToggled
+                        activePinColor: root.colErrorText
+                        borderColor: root.colBorder
+                        onTogglePlayRequested: root.detailDemoPlaying = !root.detailDemoPlaying
+                    }
+
+                    ExComp.BodyMannequin3DCanvas {
+                        id: largeDemoOrbitCanvas
+                        objectName: "exercisesLargeDemoOrbitCanvas"
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit"
+                        mode: "muscle"
+                        gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                        primaryMuscles: largeDemoView.primaryMusclesList
+                        secondaryMuscles: largeDemoView.secondaryMusclesList
+                        surfaceColor: root.colCardElevated
+                        outlineColor: root.colSubtext
+                        primaryColor: root.colAccent
+                        secondaryColor: root.colSecondaryMuscle
+                        accentColor: root.colAccentFill
+                        textColor: root.colText
+                        labelBgColor: root.colCard
+                        onMuscleClicked: muscleKey => {
+                            if (typeof root.toggleMuscleFilter === "function")
+                                root.toggleMuscleFilter(muscleKey)
+                        }
+                    }
+
+                    ExComp.BodyOrbitControls {
+                        target: largeDemoOrbitCanvas
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit"
+                        z: 12
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.topMargin: 10
+                        anchors.rightMargin: 10
+                        surfaceColor: root.colCard
+                        iconColor: root.colText
+                        hoverColor: root.colCardHover
+                        accentColor: root.colAccent
                     }
                 }
 
-                ExComp.ExerciseDemoStage {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: root.expandedDemoMeta !== null
-                    prefer3DArchetype: true
-                    exerciseMeta: root.expandedDemoMeta?.exerciseMeta ?? null
-                    steps: root.expandedDemoMeta?.steps ?? []
-                    primaryMuscles: root.expandedDemoMeta?.primaryMuscles ?? []
-                    secondaryMuscles: root.expandedDemoMeta?.secondaryMuscles ?? []
-                    previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
-                    animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
-                    playing: root.expandedDemoMeta !== null && root.detailDemoPlaying
-                    externalPlayingControl: true
-                    allowExpand: false
-                    stageBgColor: root.colSurfaceBase
-                    surfaceCardColor: root.colCardElevated
-                    pillBgColor: root.colInputBg
-                    pillHoverColor: root.colCardHover
-                    pillToggledColor: root.colToggledBg
-                    pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
-                    textColor: root.colText
-                    mutedColor: root.colSubtext
-                    accentColor: root.colAccent
-                    primaryColor: root.colAccent
-                    secondaryColor: root.colSecondaryMuscle
-                    toggledTextColor: root.colOnToggled
-                    activePinColor: root.colErrorText
-                    borderColor: root.colBorder
-                    onTogglePlayRequested: root.detailDemoPlaying = !root.detailDemoPlaying
+                // Target Muscles, Equipment & Interactive Form Cues Sidebar
+                Rectangle {
+                    Layout.preferredWidth: largeDemoView.splitRow ? 310 : -1
+                    Layout.preferredHeight: largeDemoView.splitRow ? -1 : 210
+                    Layout.fillWidth: !largeDemoView.splitRow
+                    Layout.fillHeight: largeDemoView.splitRow
+                    Layout.minimumWidth: 0
+                    radius: Appearance.rounding.small
+                    color: root.colCardElevated
+                    border.width: 0
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        contentWidth: width
+                        contentHeight: largeGuidanceCol.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+
+                        ColumnLayout {
+                            id: largeGuidanceCol
+                            width: parent.width
+                            spacing: 10
+
+                            // Target Muscles Legend + Chips
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        text: Translation.tr("Target Muscles")
+                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                        font.weight: Font.DemiBold
+                                        color: root.colText
+                                    }
+
+                                    Row {
+                                        spacing: 6
+                                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: root.colAccent }
+                                        StyledText { anchors.verticalCenter: parent.verticalCenter; text: Translation.tr("Primary"); font.pixelSize: 10; color: root.colSubtext }
+                                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: root.colSecondaryMuscle }
+                                        StyledText { anchors.verticalCenter: parent.verticalCenter; text: Translation.tr("Secondary"); font.pixelSize: 10; color: root.colSubtext }
+                                    }
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 5
+
+                                    Repeater {
+                                        model: largeDemoView.primaryMusclesList
+                                        delegate: Rectangle {
+                                            required property string modelData
+                                            radius: 10
+                                            implicitHeight: 22
+                                            implicitWidth: lpChipTxt.implicitWidth + 14
+                                            color: root.colBannerBg
+                                            StyledText {
+                                                id: lpChipTxt
+                                                anchors.centerIn: parent
+                                                text: Translation.tr("Primary") + ": " + modelData
+                                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                                font.weight: Font.Medium
+                                                color: root.colOnBanner
+                                            }
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: largeDemoView.secondaryMusclesList
+                                        delegate: Rectangle {
+                                            required property string modelData
+                                            radius: 10
+                                            implicitHeight: 22
+                                            implicitWidth: lsChipTxt.implicitWidth + 14
+                                            color: root.colInputBg
+                                            StyledText {
+                                                id: lsChipTxt
+                                                anchors.centerIn: parent
+                                                text: Translation.tr("Secondary") + ": " + modelData
+                                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                                color: root.colText
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Equipment & Profile Meta
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                implicitHeight: largeMetaFlow.implicitHeight + 12
+                                radius: 8
+                                color: root.colCard
+
+                                Flow {
+                                    id: largeMetaFlow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 6
+                                    spacing: 12
+
+                                    Column {
+                                        spacing: 1
+                                        StyledText { text: Translation.tr("Equipment"); font.pixelSize: 10; color: root.colSubtext }
+                                        StyledText {
+                                            text: String(root.expandedDemoMeta?.equipment || "") || Translation.tr("Body only")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: Font.DemiBold
+                                            color: root.colText
+                                        }
+                                    }
+                                    Column {
+                                        visible: String(root.expandedDemoMeta?.force || "").length > 0
+                                        spacing: 1
+                                        StyledText { text: Translation.tr("Force"); font.pixelSize: 10; color: root.colSubtext }
+                                        StyledText { text: String(root.expandedDemoMeta?.force || ""); font.pixelSize: Appearance.font.pixelSize.smallest; font.weight: Font.DemiBold; color: root.colText }
+                                    }
+                                    Column {
+                                        visible: String(root.expandedDemoMeta?.mechanic || "").length > 0
+                                        spacing: 1
+                                        StyledText { text: Translation.tr("Mechanic"); font.pixelSize: 10; color: root.colSubtext }
+                                        StyledText { text: String(root.expandedDemoMeta?.mechanic || ""); font.pixelSize: Appearance.font.pixelSize.smallest; font.weight: Font.DemiBold; color: root.colText }
+                                    }
+                                    Column {
+                                        visible: String(root.expandedDemoMeta?.level || "").length > 0
+                                        spacing: 1
+                                        StyledText { text: Translation.tr("Level"); font.pixelSize: 10; color: root.colSubtext }
+                                        StyledText { text: String(root.expandedDemoMeta?.level || ""); font.pixelSize: Appearance.font.pixelSize.smallest; font.weight: Font.DemiBold; color: root.colText }
+                                    }
+                                }
+                            }
+
+                            // Interactive Form Steps
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 5
+
+                                StyledText {
+                                    text: Translation.tr("Form Steps & Cues")
+                                    font.pixelSize: Appearance.font.pixelSize.smaller
+                                    font.weight: Font.DemiBold
+                                    color: root.colText
+                                }
+
+                                Repeater {
+                                    model: largeDemoStage.pins
+                                    delegate: RippleButton {
+                                        id: stepCueCard
+                                        required property var modelData
+                                        readonly property bool isActiveStep: largeDemoStage.clampedStepIndex === modelData.index
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        implicitHeight: stepCueRow.implicitHeight + 12
+                                        buttonRadius: 8
+                                        colBackground: stepCueCard.isActiveStep ? root.colBannerBg : root.colCard
+                                        colBackgroundHover: root.colCardHover
+                                        onClicked: {
+                                            largeDemoStage.activeStepIndex = modelData.index
+                                            root.detailDemoPlaying = false
+                                        }
+                                        contentItem: Item {
+                                            implicitHeight: stepCueRow.implicitHeight
+                                            RowLayout {
+                                                id: stepCueRow
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.margins: 6
+                                                spacing: 8
+
+                                                Rectangle {
+                                                    Layout.alignment: Qt.AlignTop
+                                                    implicitWidth: 20
+                                                    implicitHeight: 20
+                                                    radius: 10
+                                                    color: stepCueCard.isActiveStep ? root.colAccentFill : root.colInputBg
+                                                    StyledText {
+                                                        anchors.centerIn: parent
+                                                        text: String(stepCueCard.modelData.number)
+                                                        font.pixelSize: 10
+                                                        font.weight: Font.Bold
+                                                        color: stepCueCard.isActiveStep ? root.colOnAccent : root.colText
+                                                    }
+                                                }
+
+                                                StyledText {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    text: String(stepCueCard.modelData.text || "")
+                                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                                    font.weight: stepCueCard.isActiveStep ? Font.DemiBold : Font.Normal
+                                                    color: stepCueCard.isActiveStep ? root.colOnBanner : root.colText
+                                                    wrapMode: Text.WordWrap
+                                                }
+                                            }
+                                        }
+                                        StyledToolTip { text: Translation.tr("Pause and inspect this movement cue") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

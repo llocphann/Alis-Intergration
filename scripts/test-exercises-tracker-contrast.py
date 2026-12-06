@@ -74,6 +74,9 @@ ShellRoot {
         function walkItems(item, fn) {
             if (!item)
                 return
+            // PopupToolTip hosts contentItem in its own floating PopupWindow surface, not on its parent's background
+            if (item.anchorEdges !== undefined && item.anchorGravity !== undefined)
+                return
             fn(item)
             if (item.contentItem && item.contentItem !== item)
                 walkItems(item.contentItem, fn)
@@ -86,7 +89,7 @@ ShellRoot {
             const found = []
             const seen = new Set()
             walkItems(rootItem, (node) => {
-                if (node && node.objectName && node.toggled === true && node.buttonColor !== undefined && !seen.has(node.objectName)) {
+                if (node && node.visible === true && node.objectName && node.toggled === true && node.buttonColor !== undefined && !seen.has(node.objectName)) {
                     seen.add(node.objectName)
                     found.push(node)
                 }

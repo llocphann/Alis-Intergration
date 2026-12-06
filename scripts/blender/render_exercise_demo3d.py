@@ -370,6 +370,149 @@ EXERCISE_SPECS: dict[str, dict] = {
         "previewFraction": 0.45,
         "motionArrowJoint": "hand.L",
     },
+    "lat_pulldown": {
+        "name": "Wide-Grip Lat Pulldown",
+        "primaryMuscles": ["lats", "middle back"],
+        "secondaryMuscles": ["biceps", "shoulders"],
+        "prop": "lat_pulldown",
+        "ground": "floor",
+        "camAzDeg": 38.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.38,
+        "aimZ": 1.12,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "elbow.L",
+    },
+    "seated_cable_row": {
+        "name": "Seated Cable Row",
+        "primaryMuscles": ["middle back", "lats"],
+        "secondaryMuscles": ["biceps", "shoulders", "lower back"],
+        "prop": "seated_cable_row",
+        "ground": "floor",
+        "camAzDeg": 28.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.36,
+        "aimZ": 0.72,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "elbow.L",
+    },
+    "deadlift": {
+        "name": "Conventional Barbell Deadlift",
+        "primaryMuscles": ["lower back", "hamstrings", "glutes"],
+        "secondaryMuscles": ["quadriceps", "traps", "forearms"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 48.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "shrug": {
+        "name": "Barbell Shrug",
+        "primaryMuscles": ["traps"],
+        "secondaryMuscles": ["forearms", "shoulders"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 32.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.02,
+        "aimZ": 1.02,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "skull_crusher": {
+        "name": "Lying Barbell Skull Crusher",
+        "primaryMuscles": ["triceps"],
+        "secondaryMuscles": ["forearms", "shoulders"],
+        "prop": "flat_bench_barbell",
+        "ground": "floor",
+        "camAzDeg": 72.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.68,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "kettlebell_swing": {
+        "name": "Kettlebell Swing",
+        "primaryMuscles": ["glutes", "hamstrings"],
+        "secondaryMuscles": ["lower back", "shoulders", "abdominals"],
+        "prop": "kettlebell",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.92,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "crunch_situp": {
+        "name": "Floor Crunch",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": [],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 68.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.00,
+        "aimZ": 0.34,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "head",
+    },
+    "inverted_row": {
+        "name": "Inverted Body Row",
+        "primaryMuscles": ["middle back", "lats"],
+        "secondaryMuscles": ["biceps", "forearms", "shoulders"],
+        "prop": "inverted_row",
+        "ground": "floor",
+        "camAzDeg": 74.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimZ": 0.54,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "chest",
+    },
+    "pistol_squat": {
+        "name": "Single-Leg Pistol Squat",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["hamstrings", "calves", "abdominals"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 54.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.08,
+        "aimZ": 0.84,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "handstand_pushup": {
+        "name": "Handstand Push-Up",
+        "primaryMuscles": ["shoulders", "triceps"],
+        "secondaryMuscles": ["chest", "traps", "abdominals"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 46.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.42,
+        "aimZ": 1.02,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "l_sit": {
+        "name": "Parallel Bar L-Sit Hold",
+        "primaryMuscles": ["abdominals", "quadriceps"],
+        "secondaryMuscles": ["shoulders", "triceps", "forearms"],
+        "prop": "dip_bars",
+        "ground": "floor",
+        "camAzDeg": 52.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.32,
+        "aimZ": 1.14,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
 }
 
 # Explicit pilot aliases kept for 100% compatibility with existing demo3d manifest tests
@@ -388,6 +531,7 @@ def _parse_args() -> argparse.Namespace:
         argv = []
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exercises", type=str, default="woodchopper")
+    parser.add_argument("--gender", type=str, default="male", choices=("male", "female"))
     parser.add_argument("--bundle", type=str, default="")
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_demo3d_render"))
     parser.add_argument("--rig-cache-dir", type=Path, default=Path("/tmp/alis_demo3d_rig_cache"))
@@ -440,17 +584,23 @@ def _bake_body_world(
         eye.data.update()
 
 
-def _classify_body_faces(body: bpy.types.Object, target_h: float, min_island: int = 8) -> list[str]:
+def _classify_body_faces(
+    body: bpy.types.Object,
+    target_h: float,
+    min_island: int = 8,
+    gender: str = "male",
+) -> list[str]:
     """Classify each rest-pose polygon into canonical muscle groups with bmesh smoothing.
 
     Preserves all 17 canonical muscle groups (never lets island pruning erase an entire group).
     """
+    g_key = "female" if str(gender or "").strip().lower() == "female" else "male"
     mesh = body.data
     labels: list[str] = []
     locked_neutral: list[bool] = []
     for poly in mesh.polygons:
-        labels.append(rb._classify_face(poly.center, poly.normal, target_h, "male"))
-        locked_neutral.append(rb._is_neutral_extremity(poly.center, target_h, "male"))
+        labels.append(rb._classify_face(poly.center, poly.normal, target_h, g_key))
+        locked_neutral.append(rb._is_neutral_extremity(poly.center, target_h, g_key))
 
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -728,6 +878,28 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
             "single" if prop_kind == "cable_woodchopper"
             else ("rope" if prop_kind == "cable_face_pull" else "bar")
         )
+    elif prop_kind == "lat_pulldown":
+        st, pulley_pt = eq.create_lat_pulldown_station("Equip_LatPulldown", seat_z=0.44, pulley_z=2.12)
+        cable_line = eq.create_dynamic_cable("Equip_CableLine")
+        equip_objs.extend([st, cable_line])
+        ctx["pulley_pt"] = pulley_pt
+        ctx["cable_line"] = cable_line
+        ctx["handle_style"] = "lat_bar"
+    elif prop_kind == "seated_cable_row":
+        st, pulley_pt = eq.create_low_row_station("Equip_LowRow", seat_z=0.44, pulley_z=0.56)
+        cable_line = eq.create_dynamic_cable("Equip_CableLine")
+        equip_objs.extend([st, cable_line])
+        ctx["pulley_pt"] = pulley_pt
+        ctx["cable_line"] = cable_line
+        ctx["handle_style"] = "v_bar"
+    elif prop_kind == "inverted_row":
+        st = eq.create_inverted_row_bar("Equip_InvertedRowBar", bar_z=0.94, width_x=1.36)
+        equip_objs.append(st)
+        ctx["bar_z"] = 0.94
+    elif prop_kind == "kettlebell":
+        kb = eq.create_kettlebell("Equip_Kettlebell")
+        equip_objs.append(kb)
+        ctx["kettlebell"] = kb
 
     return equip_objs, ctx
 
@@ -904,45 +1076,53 @@ def _build_mask_mesh(
     return mask_obj
 
 
-def _load_or_build_rigged_male(
-    bundle_path: str, rig_cache_dir: Path
+def _load_or_build_rigged_body(
+    bundle_path: str, rig_cache_dir: Path, gender: str = "male"
 ) -> tuple[bpy.types.Object, bpy.types.Object, list[bpy.types.Object], bpy.types.Object, list[str], list[str]]:
-    """Cache the auto-rigged male mesh + Level-1 anatomical mask mesh once."""
+    """Cache the auto-rigged body mesh + Level-1 anatomical mask mesh per gender."""
+    g_key = "female" if str(gender or "").strip().lower() == "female" else "male"
+    body_name = f"GEO-body_{g_key}_realistic"
     rig_cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_blend = rig_cache_dir / "rigged_male_v4.blend"
-    cached_labels = rig_cache_dir / "rigged_male_v4_labels.json"
+    cached_blend = rig_cache_dir / f"rigged_{g_key}_v5.blend"
+    cached_labels = rig_cache_dir / f"rigged_{g_key}_v5_labels.json"
 
     if cached_blend.is_file() and cached_labels.is_file():
         bpy.ops.wm.open_mainfile(filepath=str(cached_blend))
-        body = bpy.data.objects["GEO-body_male_realistic"]
+        body = bpy.data.objects[body_name]
         body_mask = bpy.data.objects["BodyMaskMesh"]
-        eyes = [bpy.data.objects["GEO-body_male_realistic.eye.L"], bpy.data.objects["GEO-body_male_realistic.eye.R"]]
+        eyes = [bpy.data.objects[f"{body_name}.eye.L"], bpy.data.objects[f"{body_name}.eye.R"]]
         arm_obj = bpy.data.objects["DemoArmature"]
         doc = json.loads(cached_labels.read_text(encoding="utf-8"))
         return body, body_mask, eyes, arm_obj, doc["base"], doc["mask"]
 
     bpy.ops.wm.open_mainfile(filepath=bundle_path)
     bpy.context.view_layer.update()
-    raw_body_mw = bpy.data.objects["GEO-body_male_realistic"].matrix_world.copy()
+    raw_body_mw = bpy.data.objects[body_name].matrix_world.copy()
     raw_eye_mws = {
         name: bpy.data.objects[name].matrix_world.copy()
-        for name in ("GEO-body_male_realistic.eye.L", "GEO-body_male_realistic.eye.R")
+        for name in (f"{body_name}.eye.L", f"{body_name}.eye.R")
         if name in bpy.data.objects
     }
-    pivot, body, eyes, target_h, _r_max = rb._clear_scene_and_prepare("male")
+    pivot, body, eyes, target_h, _r_max = rb._clear_scene_and_prepare(g_key)
     norm_xform = body.matrix_world @ raw_body_mw.inverted()
     _bake_body_world(pivot, body, eyes, norm_xform=norm_xform, raw_eye_mws=raw_eye_mws)
-    base_labels = _classify_body_faces(body, target_h, min_island=4)
-    joints = sk.sample_anatomical_joints(body, target_h)
-    arm_obj = sk.build_internal_skeleton(body, eyes, joints, target_h)
-    metrics = sk.validate_skeleton_integrity(body, arm_obj, target_h)
-    print(f"SKELETON_V4_READY {json.dumps(metrics)}", flush=True)
+    base_labels = _classify_body_faces(body, target_h, min_island=4, gender=g_key)
+    joints = sk.sample_anatomical_joints(body, target_h, gender=g_key)
+    arm_obj = sk.build_internal_skeleton(body, eyes, joints, target_h, gender=g_key)
+    metrics = sk.validate_skeleton_integrity(body, arm_obj, target_h, gender=g_key)
+    print(f"SKELETON_V5_READY gender={g_key} {json.dumps(metrics)}", flush=True)
     body_mask = _build_mask_mesh(body, arm_obj)
-    mask_labels = _classify_body_faces(body_mask, target_h, min_island=10)
+    mask_labels = _classify_body_faces(body_mask, target_h, min_island=10, gender=g_key)
     bpy.data.objects.remove(pivot, do_unlink=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(cached_blend))
     cached_labels.write_text(json.dumps({"base": base_labels, "mask": mask_labels}), encoding="utf-8")
     return body, body_mask, eyes, arm_obj, base_labels, mask_labels
+
+
+def _load_or_build_rigged_male(
+    bundle_path: str, rig_cache_dir: Path
+) -> tuple[bpy.types.Object, bpy.types.Object, list[bpy.types.Object], bpy.types.Object, list[str], list[str]]:
+    return _load_or_build_rigged_body(bundle_path, rig_cache_dir, gender="male")
 
 
 def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> dict:
@@ -950,9 +1130,10 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
     if arch not in EXERCISE_SPECS:
         raise KeyError(f"Unknown exercise/archetype key: {ex_key}")
     spec = EXERCISE_SPECS[arch]
+    g_key = "female" if str(getattr(args, "gender", "male") or "").strip().lower() == "female" else "male"
 
-    body, body_mask, eyes, arm_obj, base_labels, mask_labels = _load_or_build_rigged_male(
-        bundle_path, args.rig_cache_dir
+    body, body_mask, eyes, arm_obj, base_labels, mask_labels = _load_or_build_rigged_body(
+        bundle_path, args.rig_cache_dir, gender=g_key
     )
     body.hide_render = False
     body_mask.hide_render = True
@@ -1042,6 +1223,7 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
 
     meta = {
         "id": ex_key,
+        "gender": g_key,
         "archetype": arch,
         "name": spec["name"],
         "width": args.width,

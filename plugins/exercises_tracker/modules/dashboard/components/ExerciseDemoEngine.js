@@ -485,6 +485,182 @@ var ARCHETYPES = {
             "Pause 2-3 seconds per rep while keeping pelvis aligned."
         ],
         zoneMap: { setup: "hip", mid: "shoulder", peak: "hand", brace: "knee", foot: "foot" }
+    },
+    lat_pulldown: {
+        prop: "cable_high",
+        poses: [
+            { head: [0.02, -0.44], neck: [0.00, -0.32], shoulder: [-0.02, -0.22], elbow: [-0.04, -0.40], hand: [-0.06, -0.56], hip: [-0.04, 0.22], knee: [-0.26, 0.22], foot: [-0.28, 0.56] },
+            { head: [0.06, -0.42], neck: [0.03, -0.30], shoulder: [0.00, -0.20], elbow: [0.06, 0.02], hand: [-0.04, -0.08], hip: [-0.04, 0.22], knee: [-0.26, 0.22], foot: [-0.28, 0.56] }
+        ],
+        arrows: [
+            { from: [-0.14, -0.54], to: [-0.14, -0.08], label: "Pull elbows down", bi: true }
+        ],
+        defaultCues: [
+            "Lock thighs beneath pads and set an active chest without shrugging.",
+            "Pull elbows down smoothly toward your ribs instead of yanking with wrists.",
+            "Control the bar back overhead to full lat stretch."
+        ],
+        zoneMap: { setup: "hand", mid: "elbow", peak: "shoulder", brace: "hip", foot: "knee" }
+    },
+    seated_cable_row: {
+        prop: "cable_high",
+        poses: [
+            { head: [0.08, -0.34], neck: [0.06, -0.22], shoulder: [0.04, -0.10], elbow: [-0.16, -0.04], hand: [-0.36, -0.02], hip: [0.08, 0.28], knee: [-0.20, 0.34], foot: [-0.46, 0.44] },
+            { head: [0.12, -0.36], neck: [0.10, -0.24], shoulder: [0.08, -0.12], elbow: [0.24, 0.04], hand: [-0.02, 0.04], hip: [0.08, 0.28], knee: [-0.20, 0.34], foot: [-0.46, 0.44] }
+        ],
+        arrows: [
+            { from: [-0.34, -0.10], to: [-0.04, -0.02], label: "Row to lower ribs", bi: true }
+        ],
+        defaultCues: [
+            "Brace feet firmly on platforms and sit tall with a neutral spine.",
+            "Drive elbows straight back beside your torso and squeeze shoulder blades.",
+            "Extend arms forward under control without rounding the lower back."
+        ],
+        zoneMap: { setup: "foot", mid: "elbow", peak: "shoulder", brace: "hip", foot: "hand" }
+    },
+    deadlift: {
+        prop: "floor_bar",
+        poses: [
+            { head: [-0.24, 0.02], neck: [-0.14, 0.08], shoulder: [-0.06, 0.12], elbow: [-0.10, 0.30], hand: [-0.12, 0.48], hip: [0.18, 0.26], knee: [-0.06, 0.36], foot: [-0.04, 0.56], propA: [-0.12, 0.48], propB: [-0.12, 0.44] },
+            { head: [-0.02, -0.48], neck: [-0.02, -0.36], shoulder: [-0.02, -0.26], elbow: [-0.05, -0.06], hand: [-0.08, 0.14], hip: [-0.02, 0.12], knee: [-0.02, 0.34], foot: [-0.04, 0.56], propA: [-0.08, 0.14], propB: [-0.08, 0.10] }
+        ],
+        arrows: [
+            { from: [-0.22, 0.48], to: [-0.22, 0.14], label: "Vertical bar pull", bi: true }
+        ],
+        defaultCues: [
+            "Position bar over midfoot with flat back and lats wedged tight.",
+            "Push the floor away evenly while keeping the bar close to shins.",
+            "Lock hips through cleanly at the top without hyperextending."
+        ],
+        zoneMap: { setup: "foot", mid: "hip", peak: "shoulder", brace: "knee", foot: "hand" }
+    },
+    shrug: {
+        prop: "floor_bar",
+        poses: [
+            { head: [-0.02, -0.48], neck: [-0.02, -0.36], shoulder: [-0.02, -0.24], elbow: [-0.04, -0.02], hand: [-0.06, 0.16], hip: [-0.02, 0.12], knee: [-0.02, 0.34], foot: [-0.02, 0.56], propA: [-0.06, 0.16], propB: [-0.06, 0.12] },
+            { head: [-0.02, -0.48], neck: [-0.02, -0.36], shoulder: [-0.02, -0.30], elbow: [-0.04, -0.08], hand: [-0.06, 0.10], hip: [-0.02, 0.12], knee: [-0.02, 0.34], foot: [-0.02, 0.56], propA: [-0.06, 0.10], propB: [-0.06, 0.06] }
+        ],
+        arrows: [
+            { from: [0.10, -0.22], to: [0.10, -0.32], label: "Elevate traps", bi: true }
+        ],
+        defaultCues: [
+            "Keep arms straight and torso tall with core braced.",
+            "Elevate shoulders straight upward toward ears without rolling joints.",
+            "Pause briefly at the peak squeeze and lower smoothly."
+        ],
+        zoneMap: { setup: "hand", mid: "shoulder", peak: "shoulder", brace: "hip", foot: "foot" }
+    },
+    skull_crusher: {
+        prop: "bench_bar",
+        poses: [
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.34, -0.04], hand: [-0.46, 0.06], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.46, 0.06], propB: [-0.46, -0.02] },
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.33, -0.04], hand: [-0.35, -0.26], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.35, -0.26], propB: [-0.35, -0.34] }
+        ],
+        arrows: [
+            { from: [-0.48, 0.04], to: [-0.38, -0.26], label: "Hinge elbows only", bi: true }
+        ],
+        defaultCues: [
+            "Angle upper arms slightly back above forehead and keep shoulders still.",
+            "Bend only at the elbows to lower bar just above crown.",
+            "Extend triceps smoothly to lockout while keeping elbows tucked."
+        ],
+        zoneMap: { setup: "shoulder", mid: "elbow", peak: "hand", brace: "hip", foot: "foot" }
+    },
+    kettlebell_swing: {
+        prop: "floor",
+        poses: [
+            { head: [-0.28, -0.10], neck: [-0.18, -0.02], shoulder: [-0.12, 0.04], elbow: [0.02, 0.20], hand: [0.14, 0.30], hip: [0.22, 0.20], knee: [-0.02, 0.36], foot: [-0.02, 0.56] },
+            { head: [-0.02, -0.48], neck: [-0.02, -0.36], shoulder: [-0.02, -0.26], elbow: [-0.22, -0.20], hand: [-0.42, -0.18], hip: [-0.02, 0.12], knee: [-0.02, 0.34], foot: [-0.02, 0.56] }
+        ],
+        arrows: [
+            { from: [0.10, 0.28], to: [-0.42, -0.18], label: "Explosive hip drive", bi: true }
+        ],
+        defaultCues: [
+            "Hinge hips back with flat spine and let forearms tuck high between thighs.",
+            "Snap hips and glutes forcefully to float kettlebell to chest height.",
+            "Keep arms relaxed as guides and hinge late on the downswing."
+        ],
+        zoneMap: { setup: "foot", mid: "hip", peak: "hand", brace: "shoulder", foot: "knee" }
+    },
+    crunch_situp: {
+        prop: "floor",
+        poses: [
+            { head: [-0.46, 0.42], neck: [-0.36, 0.46], shoulder: [-0.26, 0.46], elbow: [-0.32, 0.34], hand: [-0.44, 0.38], hip: [0.12, 0.48], knee: [0.34, 0.24], foot: [0.54, 0.55] },
+            { head: [-0.18, 0.08], neck: [-0.14, 0.18], shoulder: [-0.10, 0.24], elbow: [-0.18, 0.16], hand: [-0.20, 0.06], hip: [0.12, 0.48], knee: [0.34, 0.24], foot: [0.54, 0.55] }
+        ],
+        arrows: [
+            { from: [-0.44, 0.36], to: [-0.18, 0.08], label: "Curl ribs to pelvis", bi: true }
+        ],
+        defaultCues: [
+            "Plant feet flat and rest fingertips lightly by temples without pulling neck.",
+            "Exhale to curl upper ribs toward pelvis rather than swinging hips.",
+            "Lower back under tension before starting the next rep."
+        ],
+        zoneMap: { setup: "foot", mid: "hip", peak: "shoulder", brace: "head", foot: "knee" }
+    },
+    inverted_row: {
+        prop: "overhead_bar",
+        poses: [
+            { head: [-0.26, -0.02], neck: [-0.16, 0.06], shoulder: [-0.08, 0.12], elbow: [-0.08, -0.10], hand: [-0.08, -0.32], hip: [0.22, 0.32], knee: [0.42, 0.44], foot: [0.62, 0.56] },
+            { head: [-0.28, -0.22], neck: [-0.18, -0.14], shoulder: [-0.08, -0.08], elbow: [0.06, -0.04], hand: [-0.08, -0.32], hip: [0.24, 0.18], knee: [0.44, 0.36], foot: [0.62, 0.56] }
+        ],
+        arrows: [
+            { from: [-0.24, 0.12], to: [-0.24, -0.14], label: "Chest to bar", bi: true }
+        ],
+        defaultCues: [
+            "Brace glutes and abs so heels, hips, and shoulders form one plank.",
+            "Pull lower chest smoothly toward the bar with elbows tight.",
+            "Lower under control to full arm hang without sagging."
+        ],
+        zoneMap: { setup: "foot", mid: "elbow", peak: "shoulder", brace: "hip", foot: "hand" }
+    },
+    pistol_squat: {
+        prop: "floor",
+        poses: [
+            { head: [-0.02, -0.48], neck: [-0.02, -0.36], shoulder: [-0.02, -0.26], elbow: [-0.20, -0.24], hand: [-0.36, -0.24], hip: [0.00, 0.10], knee: [-0.04, 0.34], foot: [0.00, 0.56], kneeBack: [-0.16, 0.30], footBack: [-0.32, 0.44] },
+            { head: [0.04, -0.12], neck: [0.06, 0.00], shoulder: [0.08, 0.08], elbow: [-0.12, 0.08], hand: [-0.32, 0.08], hip: [0.16, 0.38], knee: [-0.08, 0.32], foot: [0.00, 0.56], kneeBack: [-0.12, 0.36], footBack: [-0.42, 0.38] }
+        ],
+        arrows: [
+            { from: [0.24, 0.10], to: [0.24, 0.38], label: "Controlled single-leg descent", bi: true }
+        ],
+        defaultCues: [
+            "Keep stance heel planted and extend free leg straight ahead.",
+            "Reach arms forward for counterbalance while descending deep.",
+            "Drive through midfoot cleanly without knee caving inward."
+        ],
+        zoneMap: { setup: "foot", mid: "knee", peak: "hip", brace: "hand", foot: "shoulder" }
+    },
+    handstand_pushup: {
+        prop: "floor",
+        poses: [
+            { head: [-0.02, 0.30], neck: [-0.02, 0.22], shoulder: [-0.02, 0.14], elbow: [-0.02, 0.34], hand: [-0.02, 0.55], hip: [0.00, -0.14], knee: [0.02, -0.34], foot: [0.04, -0.52] },
+            { head: [-0.02, 0.44], neck: [-0.02, 0.34], shoulder: [-0.02, 0.26], elbow: [0.12, 0.40], hand: [-0.02, 0.55], hip: [0.02, -0.02], knee: [0.04, -0.22], foot: [0.06, -0.40] }
+        ],
+        arrows: [
+            { from: [-0.18, 0.14], to: [-0.18, 0.40], label: "Vertical press path", bi: true }
+        ],
+        defaultCues: [
+            "Press palms firmly into floor and stack hips cleanly above wrists.",
+            "Lower crown smoothly forward of hands with tucked elbows.",
+            "Push overhead cleanly to active shoulder lockout."
+        ],
+        zoneMap: { setup: "hand", mid: "elbow", peak: "shoulder", brace: "hip", foot: "foot" }
+    },
+    l_sit: {
+        prop: "dip_bars",
+        poses: [
+            { head: [-0.02, -0.44], neck: [-0.04, -0.32], shoulder: [-0.04, -0.22], elbow: [-0.04, -0.04], hand: [-0.04, 0.14], hip: [-0.02, 0.14], knee: [-0.14, 0.28], foot: [0.04, 0.40] },
+            { head: [0.00, -0.44], neck: [-0.02, -0.32], shoulder: [-0.04, -0.22], elbow: [-0.04, -0.04], hand: [-0.04, 0.14], hip: [-0.04, 0.14], knee: [-0.28, 0.14], foot: [-0.52, 0.14] }
+        ],
+        arrows: [
+            { from: [-0.14, 0.32], to: [-0.50, 0.14], label: "Lock straight L-hold", bi: true }
+        ],
+        defaultCues: [
+            "Push straight down through bars to keep shoulders depressed away from ears.",
+            "Compress hip flexors and abs to lift straight knees and toes horizontally.",
+            "Hold steady breath with locked elbows and pointed toes."
+        ],
+        zoneMap: { setup: "hand", mid: "shoulder", peak: "hip", brace: "knee", foot: "foot" }
     }
 };
 
@@ -494,6 +670,14 @@ function resolveArchetypeKey(exerciseMeta) {
     if (!text.trim())
         text = String(m.category || "").toLowerCase();
 
+    if (/\bl-?sit\b|\bv-?sit\b|tuck planche|support hold/.test(text))
+        return "l_sit";
+    if (/handstand|pike push-?up|wall walk|\bhspu\b/.test(text))
+        return "handstand_pushup";
+    if (/pistol|shrimp squat|single[- ]leg squat|skater squat/.test(text))
+        return "pistol_squat";
+    if (/inverted row|australian pull|bodyweight row|ring row|front lever/.test(text))
+        return "inverted_row";
     if (/\bdead hang\b/.test(text))
         return "dead_hang";
     if (/nordic|leg curl|glute ham|hamstring curl/.test(text))
@@ -502,25 +686,31 @@ function resolveArchetypeKey(exerciseMeta) {
         return "hip_thrust";
     if (/\bcalf\b|\bcalves\b/.test(text))
         return "calf_raise";
-    if (/pull-?up|pullup|chin-?up|pulldown|muscle-?up/.test(text))
+    if (/pulldown|pull[- ]down/.test(text))
+        return "lat_pulldown";
+    if (/pull-?up|pullup|chin-?up|muscle-?up/.test(text))
         return "pullup_lat";
     if (/face pull|reverse pec|rear delt|pull-?apart|external rotation|internal rotation/.test(text))
         return "face_pull";
     if (/lateral raise|y-?raise|front raise|upright row|deltoid raise|scaption|cuban press/.test(text))
         return "lateral_raise";
+    if (/seated.*row|cable row|low row|machine row|v-?bar row|t-?bar|chest[- ]supported.*row/.test(text))
+        return "seated_cable_row";
+    if (/\bdips?\b/.test(text))
+        return "dip";
+    if (/skull\s?crusher|lying tricep|french press|overhead.*tricep|tate press|jm press/.test(text))
+        return "skull_crusher";
     if (/\bcurls?\b|\bcurl\b|preacher/.test(text))
         return "bicep_curl";
-    if (/tricep|pushdown|skull\s?crusher|kickback|french press|tate press|jm press/.test(text))
+    if (/tricep|pushdown|kickback/.test(text))
         return "tricep_pushdown";
     if (/pec deck|chest fly|cable crossover|dumbbell fly|butterfly|\bflye?s?\b/.test(text))
         return "chest_fly";
-    if (/\brows?\b|\brow\b|pendlay|meadows|inverted row|t-bar|kroc|seal row/.test(text))
+    if (/\brows?\b|\brow\b|pendlay|meadows|kroc|seal row/.test(text))
         return "row_bent";
     if (/push-?up|pushup/.test(text))
         return "pushup";
-    if (/\bdips?\b/.test(text))
-        return "dip";
-    if (/overhead press|military press|shoulder press|landmine press|arnold|push press|\bjerk\b|handstand/.test(text))
+    if (/overhead press|military press|shoulder press|landmine press|arnold|push press|\bjerk\b/.test(text))
         return "overhead_press";
     if (/\b(incline|decline)\b.*\b(bench|press|chest)\b/.test(text))
         return "incline_press";
@@ -530,13 +720,21 @@ function resolveArchetypeKey(exerciseMeta) {
         return "split_squat";
     if (/squat|wall sit|thruster|leg press|leg extension|sissy/.test(text))
         return "squat";
-    if (/romanian|rdl|deadlift|good morning|kettlebell swing|\bclean\b|\bsnatch\b|hyperextension|back extension|rack pull|\bshrug/.test(text))
+    if (/kettlebell swing|\bkb swing\b|russian swing|american swing/.test(text))
+        return "kettlebell_swing";
+    if (/\bshrugs?\b|trap raise|farmer'?s? walk|farmer carry/.test(text))
+        return "shrug";
+    if (/romanian|rdl|stiff[- ]leg|straight[- ]leg.*deadlift|good morning|hyperextension|back extension/.test(text))
         return "hinge_rdl";
+    if (/\bdeadlift\b|rack pull|sumo pull|trap bar|\bclean\b|\bsnatch\b/.test(text))
+        return "deadlift";
     if (/ab roller|rollout|ab wheel/.test(text))
         return "ab_wheel";
     if (/woodchop|wood chop|pallof|russian twist|oblique|windmill|side bend|heel toucher/.test(text))
         return "woodchopper";
-    if (/leg raise|dragon flag|toes? to bar|knee raise|v-up|sit-?up|crunch|cocoon|jackknife|flutter/.test(text))
+    if (/crunch|sit-?up|situp|v-?up|jackknife|bicycle|toe touch|cocoon|ab tuck|decline ab/.test(text))
+        return "crunch_situp";
+    if (/leg raise|dragon flag|toes? to bar|knee raise|flutter|scissor/.test(text))
         return "leg_raise_dragon";
     if (/plank|dead bug|hollow body|bird dog/.test(text))
         return "plank_hold";
@@ -851,9 +1049,9 @@ function paintDemoStage(ctx, width, height, opts) {
             var hLen = Math.max(8, Math.min(13, segLen * 0.16));
 
             ctx.save();
-            ctx.strokeStyle = _rgba(colActive, 0.94);
-            ctx.fillStyle = _rgba(colActive, 0.96);
-            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = _rgba(colActive, 0.82);
+            ctx.fillStyle = _rgba(colActive, 0.88);
+            ctx.lineWidth = 1.9;
             ctx.setLineDash([6, 4]);
             ctx.beginPath();
             ctx.moveTo(pFromM.x, pFromM.y);
@@ -919,69 +1117,146 @@ function paintDemoStage(ctx, width, height, opts) {
         }
     }
 
-    // Numbered Interactive Step Anchor Pins (1, 2, 3...)
+    // Numbered Interactive Step Anchor Pins placed in clean outer margins (never covering the 3D body)
     var pinHitZones = [];
-    var minPinY = Math.max(16, topSafe + 14);
+    var minPinY = Math.max(18, topSafe + 14);
+    var maxPinY = Math.max(minPinY, height - 18);
     if (showCues) {
         var maxPins = Math.min(pins.length, 6);
-        var placedPts = [];
+        var bbox = (anchorsObj && Array.isArray(anchorsObj.subjectBbox) && anchorsObj.subjectBbox.length >= 4)
+            ? anchorsObj.subjectBbox
+            : [0.22, 0.06, 0.78, 0.94];
+        var bodyLeft = options.overlayOnly
+            ? (mRect.x + _clamp(Number(bbox[0]) || 0.22, 0.04, 0.85) * mRect.w)
+            : (cx - scale * 0.42);
+        var bodyRight = options.overlayOnly
+            ? (mRect.x + _clamp(Number(bbox[2]) || 0.78, 0.15, 0.96) * mRect.w)
+            : (cx + scale * 0.42);
+        var bodyMidX = (bodyLeft + bodyRight) * 0.5;
+        var leftRailX = _clamp(Math.min(bodyLeft - 22, mRect.x + 18), 18, Math.max(18, bodyLeft - 14));
+        var rightRailX = _clamp(Math.max(bodyRight + 22, mRect.x + mRect.w - 18), Math.min(width - 18, bodyRight + 14), width - 18);
+
+        var leftBucket = [];
+        var rightBucket = [];
+        var fallbackBucket = [];
+
         for (var pi = 0; pi < maxPins; pi++) {
             var pin = pins[pi];
             var baseP = null;
-            var px = 18;
-            var py = Math.max(22, topSafe + 16) + pi * 26;
             var drawAnchorConnector = false;
 
             if (options.overlayOnly && anchorsObj && anchorsObj.anchors) {
                 var aMap = anchorsObj.anchors;
                 var normAnchor = aMap[pin.joint] || aMap.shoulder || aMap.chest || [0.5, 0.42];
                 baseP = mapNormPt(normAnchor);
-                px = baseP.x + (pi % 2 === 0 ? -18 : 18);
-                py = baseP.y - 16 - Math.floor(pi / 2) * 8;
                 drawAnchorConnector = true;
             } else if (options.overlayOnly) {
                 // Fallback left-edge pin rail when real photo lacks calibrated anchors JSON
-                px = 18;
-                py = Math.min(height - 16, Math.max(22, topSafe + 16) + pi * 26);
-                drawAnchorConnector = false;
+                fallbackBucket.push({
+                    pi: pi,
+                    pin: pin,
+                    baseP: null,
+                    drawAnchorConnector: false,
+                    onRight: false,
+                    px: 18,
+                    py: _clamp(Math.max(22, topSafe + 16) + pi * 26, minPinY, maxPinY)
+                });
+                continue;
             } else {
                 var jxy = pose[pin.joint] || pose.shoulder || [0, 0];
                 baseP = pt(jxy);
-                px = baseP.x + (pi % 2 === 0 ? -18 : 18);
-                py = baseP.y - 16 - Math.floor(pi / 2) * 8;
                 drawAnchorConnector = true;
             }
 
-            // Gentle collision de-overlap against previous pins (not needed for sorted vertical rail)
-            if (drawAnchorConnector) {
-                for (var q = 0; q < placedPts.length; q++) {
-                    if (Math.hypot(px - placedPts[q].x, py - placedPts[q].y) < 23) {
-                        px += (pi % 2 === 0 ? -20 : 20);
-                        py -= 16;
-                    }
-                }
-            }
-            px = _clamp(px, 16, width - 16);
-            py = _clamp(py, minPinY, Math.max(minPinY, height - 16));
-            placedPts.push({ x: px, y: py });
+            var assignRight = baseP.x > bodyMidX;
+            var rec = {
+                pi: pi,
+                pin: pin,
+                baseP: baseP,
+                drawAnchorConnector: drawAnchorConnector,
+                onRight: assignRight,
+                px: assignRight ? rightRailX : leftRailX,
+                py: _clamp(baseP.y, minPinY, maxPinY)
+            };
+            if (assignRight)
+                rightBucket.push(rec);
+            else
+                leftBucket.push(rec);
+        }
 
-            var isCurrent = pi === activeStep;
+        // Balance rails only if one side gets crowded while the opposite rail is under-utilized
+        while (leftBucket.length > 3 && rightBucket.length < 2) {
+            leftBucket.sort(function(a, b) { return b.baseP.x - a.baseP.x; });
+            var mvR = leftBucket.shift();
+            mvR.onRight = true;
+            mvR.px = rightRailX;
+            rightBucket.push(mvR);
+        }
+        while (rightBucket.length > 3 && leftBucket.length < 2) {
+            rightBucket.sort(function(a, b) { return a.baseP.x - b.baseP.x; });
+            var mvL = rightBucket.shift();
+            mvL.onRight = false;
+            mvL.px = leftRailX;
+            leftBucket.push(mvL);
+        }
+
+        function resolvePinStack(bucket) {
+            bucket.sort(function(a, b) { return a.py - b.py || a.pi - b.pi; });
+            var gapY = 28;
+            if (bucket.length === 0)
+                return;
+            bucket[0].py = _clamp(bucket[0].py, minPinY, maxPinY);
+            for (var k = 1; k < bucket.length; k++) {
+                if (bucket[k].py < bucket[k - 1].py + gapY)
+                    bucket[k].py = bucket[k - 1].py + gapY;
+            }
+            var last = bucket[bucket.length - 1];
+            if (last.py > maxPinY)
+                last.py = maxPinY;
+            for (var rev = bucket.length - 2; rev >= 0; rev--) {
+                var maxAllowed = bucket[rev + 1].py - gapY;
+                if (bucket[rev].py > maxAllowed)
+                    bucket[rev].py = Math.max(minPinY, maxAllowed);
+            }
+        }
+        resolvePinStack(leftBucket);
+        resolvePinStack(rightBucket);
+
+        var allPinsToDraw = fallbackBucket.concat(leftBucket, rightBucket);
+        allPinsToDraw.sort(function(a, b) { return a.pi - b.pi; });
+
+        for (var pdi = 0; pdi < allPinsToDraw.length; pdi++) {
+            var pRec = allPinsToDraw[pdi];
+            var curIdx = pRec.pi;
+            var curPin = pRec.pin;
+            var curBaseP = pRec.baseP;
+            var px = Math.round(pRec.px);
+            var py = Math.round(pRec.py);
+            var isCurrent = curIdx === activeStep;
             var r = isCurrent ? 11.5 : 9.5;
 
             ctx.save();
-            // Connector line from joint/anchor dot to pin
-            if (drawAnchorConnector && baseP) {
+            // Thin outer-to-joint elbow leader line (keeps 3D figure uncovered)
+            if (pRec.drawAnchorConnector && curBaseP) {
+                var badgeEdgeX = pRec.onRight ? (px - r) : (px + r);
+                var elbowX = pRec.onRight
+                    ? Math.min(badgeEdgeX - 8, (badgeEdgeX + curBaseP.x) * 0.5)
+                    : Math.max(badgeEdgeX + 8, (badgeEdgeX + curBaseP.x) * 0.5);
+                if ((pRec.onRight && elbowX < curBaseP.x) || (!pRec.onRight && elbowX > curBaseP.x))
+                    elbowX = (badgeEdgeX + curBaseP.x) * 0.5;
+
                 ctx.beginPath();
-                ctx.moveTo(baseP.x, baseP.y);
-                ctx.lineTo(px, py);
-                ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.90 : 0.62);
-                ctx.lineWidth = isCurrent ? 1.6 : 1.1;
+                ctx.moveTo(curBaseP.x, curBaseP.y);
+                ctx.lineTo(elbowX, py);
+                ctx.lineTo(badgeEdgeX, py);
+                ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.85 : 0.42);
+                ctx.lineWidth = isCurrent ? 1.5 : 1.0;
                 ctx.stroke();
 
                 if (options.overlayOnly) {
                     ctx.beginPath();
-                    ctx.arc(baseP.x, baseP.y, 3.0, 0, Math.PI * 2);
-                    ctx.fillStyle = _rgba(isCurrent ? colActive : colAccent, 0.92);
+                    ctx.arc(curBaseP.x, curBaseP.y, 3.0, 0, Math.PI * 2);
+                    ctx.fillStyle = _rgba(isCurrent ? colActive : colAccent, 0.90);
                     ctx.fill();
                 }
             }
@@ -999,11 +1274,11 @@ function paintDemoStage(ctx, width, height, opts) {
             ctx.fillStyle = _rgba(isCurrent ? colPinBg : colFg, 0.98);
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(String(pin.number), px, py + 0.5);
+            ctx.fillText(String(curPin.number), px, py + 0.5);
             ctx.restore();
 
             pinHitZones.push({
-                index: pi,
+                index: curIdx,
                 x: px,
                 y: py,
                 r: r + 6

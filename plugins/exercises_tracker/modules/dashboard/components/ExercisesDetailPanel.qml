@@ -197,6 +197,7 @@ ColumnLayout {
                             embedded: true
                             hideTopToolbar: true
                             prefer3DArchetype: true
+                            gender: String(root.backend?.bodyProfile?.gender ?? "male")
                             topSafeInset: 38
                             exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise
                             steps: exerciseDetailPanel.detail?.steps ?? []
@@ -225,6 +226,17 @@ ColumnLayout {
                             onExpandRequested: {
                                 root.expandedDemoMeta = ({
                                     name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",
+                                    subtitle: [
+                                        exerciseDetailPanel.detail?.isLinkedToNexus ? Translation.tr("Nexus Exercise") : Translation.tr("Custom Exercise"),
+                                        exerciseDetailPanel.detail?.level || "",
+                                        root.inspectedExercise ? (root.backend?.formatExerciseTarget(root.inspectedExercise) ?? "") : ""
+                                    ].filter(p => String(p).length > 0).join(" · "),
+                                    restSec: Number(root.inspectedExercise?.restSec) || 0,
+                                    equipment: String(exerciseDetailPanel.detail?.equipment || ""),
+                                    force: String(exerciseDetailPanel.detail?.force || ""),
+                                    mechanic: String(exerciseDetailPanel.detail?.mechanic || ""),
+                                    level: String(exerciseDetailPanel.detail?.level || ""),
+                                    category: String(root.inspectedExercise?.category || ""),
                                     exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise,
                                     steps: exerciseDetailPanel.detail?.steps ?? [],
                                     primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? [],

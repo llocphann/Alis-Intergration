@@ -53,7 +53,7 @@ UNMAPPED_RGB = (128, 128, 128)
 RING_SPECS: list[tuple[str, float, str]] = [
     ("neckCm", 0.855, "center"),
     ("shouldersCm", 0.790, "center"),
-    ("chestCm", 0.725, "center"),
+    ("chestCm", 0.715, "center"),
     ("waistCm", 0.585, "center"),
     ("hipCm", 0.495, "center"),
     ("armCm", 0.675, "arm_pos_x"),
@@ -272,10 +272,11 @@ def _clear_scene_and_prepare(gender: str) -> tuple[bpy.types.Object, bpy.types.O
 
     deps = bpy.context.evaluated_depsgraph_get()
     deps.update()
+    raw_body_mw = body.matrix_world.copy()
+    raw_eye_mws = [eye.matrix_world.copy() for eye in eyes]
     ev = body.evaluated_get(deps)
     mesh = ev.to_mesh()
-    mat = body.matrix_world
-    pts = [mat @ v.co for v in mesh.vertices]
+    pts = [raw_body_mw @ v.co for v in mesh.vertices]
     ev.to_mesh_clear()
 
     min_x = min(p.x for p in pts)
@@ -290,12 +291,8 @@ def _clear_scene_and_prepare(gender: str) -> tuple[bpy.types.Object, bpy.types.O
     target_h = TARGET_HEIGHTS[gender]
     scale = target_h / raw_h
 
-    # Rebase body and eyes identically using a pivot empty centered at feet (0, 0, 0)
+    # Rebase body and eyes identically using captured raw world matrices so parent resets never snap eyes away
     xform = Matrix.Scale(scale, 4) @ Matrix.Translation(Vector((-cx, -cy, -min_z)))
-    body.matrix_world = xform @ body.matrix_world
-    for eye in eyes:
-        eye.matrix_world = xform @ eye.matrix_world
-
     pivot = bpy.data.objects.new("TurntablePivot", None)
     scene.collection.objects.link(pivot)
     pivot.location = (0.0, 0.0, 0.0)
@@ -303,11 +300,22 @@ def _clear_scene_and_prepare(gender: str) -> tuple[bpy.types.Object, bpy.types.O
 
     body.parent = pivot
     body.matrix_parent_inverse = Matrix.Identity(4)
-    for eye in eyes:
+    body.matrix_world = xform @ raw_body_mw
+    for eye, raw_eye_mw in zip(eyes, raw_eye_mws):
+        eye.parent = None
         eye.parent = pivot
         eye.matrix_parent_inverse = Matrix.Identity(4)
+        eye.matrix_world = xform @ raw_eye_mw
 
     deps.update()
+    # Sanity check: verify both eyes remain seated inside the head's upper-front eye-socket region
+    for eye in eyes:
+        e_pts = [eye.matrix_world @ v.co for v in eye.data.vertices]
+        e_mid = sum(e_pts, Vector()) / max(1, len(e_pts))
+        if not (0.895 <= e_mid.z / target_h <= 0.965 and abs(e_mid.x) < 0.06 and -0.125 <= e_mid.y <= -0.065):
+            raise RuntimeError(
+                f"Eye socket alignment failed for {eye.name}: mid={tuple(round(c, 4) for c in e_mid)} target_h={target_h}"
+            )
     ev2 = body.evaluated_get(deps)
     mesh2 = ev2.to_mesh()
     pts2 = [body.matrix_world @ v.co for v in mesh2.vertices]
@@ -456,28 +464,42 @@ def _extract_bisected_rings(body: bpy.types.Object, target_h: float) -> dict[str
             adj.setdefault(v0.index, []).append(v1.index)
             adj.setdefault(v1.index, []).append(v0.index)
 
-        # Extract connected edge loops
+        # Extract connected edge loops ordered smoothly along the bisected perimeter
         visited: set[int] = set()
         loops: list[list[Vector]] = []
         for start_vid in adj:
             if start_vid in visited:
                 continue
             stack = [start_vid]
-            comp: list[int] = []
+            comp_set: set[int] = set()
             visited.add(start_vid)
             while stack:
                 cur = stack.pop()
-                comp.append(cur)
+                comp_set.add(cur)
                 for nxt in adj.get(cur, ()):
                     if nxt not in visited:
                         visited.add(nxt)
                         stack.append(nxt)
-            if len(comp) < 6:
+            if len(comp_set) < 6:
                 continue
-            pts_comp = [coord_map[vid] for vid in comp]
-            cx_l = sum(p.x for p in pts_comp) / len(pts_comp)
-            cy_l = sum(p.y for p in pts_comp) / len(pts_comp)
-            pts_comp.sort(key=lambda p: math.atan2(p.y - cy_l, p.x - cx_l))
+            # Walk degree-2 loop along connected edges; fall back to angle order if branched
+            walked: list[int] = [start_vid]
+            walked_set: set[int] = {start_vid}
+            cur_v = start_vid
+            while len(walked) < len(comp_set):
+                cands = [n for n in adj.get(cur_v, ()) if n in comp_set and n not in walked_set]
+                if not cands:
+                    break
+                cur_v = cands[0]
+                walked.append(cur_v)
+                walked_set.add(cur_v)
+            if len(walked) == len(comp_set) and start_vid in adj.get(cur_v, ()):
+                pts_comp = [coord_map[vid] for vid in walked]
+            else:
+                pts_comp = [coord_map[vid] for vid in comp_set]
+                cx_l = sum(p.x for p in pts_comp) / len(pts_comp)
+                cy_l = sum(p.y for p in pts_comp) / len(pts_comp)
+                pts_comp.sort(key=lambda p: math.atan2(p.y - cy_l, p.x - cx_l))
             loops.append(pts_comp)
 
         if not loops:

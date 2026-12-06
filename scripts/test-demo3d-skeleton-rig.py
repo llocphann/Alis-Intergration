@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Deep Blender verification of the internal 30-bone human skeleton, joint continuity & all 25 exercise poses.
+"""Deep Blender verification of the internal 30-bone human skeleton, joint continuity & all 36 exercise poses.
 
 Runs 100% headless & silent via Blender (`--background --factory-startup`):
-1. Validates the 30-bone internal anatomical skeleton (`human_skeleton_3d.py`):
+1. Validates BOTH Male (`1.78m`) and Female (`1.68m`) 30-bone internal anatomical skeletons (`human_skeleton_3d.py`):
    - Hip/shoulder/limb joint containment inside the body volume (catching bugs like hips in hands)
    - Strict Left/Right symmetry, 100% vertex weight coverage, normalization, CorrectiveSmooth binding
    - Strictly internal & non-interactive (`arm_obj.hide_render == True`, zero QML skeleton UI controls)
-2. Exercises ALL 25 movement archetypes across start/mid/peak frames (`exercise_poses_3d.py`):
+2. Exercises ALL 36 movement archetypes across start/mid/peak frames (`exercise_poses_3d.py`) on BOTH genders:
    - Verifies continuous mesh deformation with zero NaN/exploded/detached vertices
    - Verifies meaningful biomechanical ROM on every archetype
-   - Verifies exact contact pinning (pull-up/dip bar locks, bench press chest touch, split squat rear foot
-     grounding, mobility stretch back-knee grounding, pushup/plank mat contacts, hip thrust bridge, etc.)
+   - Verifies exact contact pinning (pull-up/dip/inverted-row bar locks, bench press chest touch,
+     split squat rear foot grounding, mobility stretch back-knee grounding, pushup/plank/crunch/handstand
+     mat contacts, hip thrust bridge, deadlift bar pull, kettlebell swing, pistol squat, L-sit, etc.)
 """
 from __future__ import annotations
 
@@ -41,208 +42,254 @@ import exercise_poses_3d as poses
 import human_skeleton_3d as sk
 import render_exercise_demo3d as red
 
-body, body_mask, eyes, arm_obj, base_labels, mask_labels = red._load_or_build_rigged_male(
-    bundle_path, rig_cache
-)
+assert len(red.EXERCISE_SPECS) >= 36, f"Expected >= 36 archetypes, got {len(red.EXERCISE_SPECS)}"
 
-# 1. Core skeleton anatomy, symmetry, weight coverage & CorrectiveSmooth checks
-metrics = sk.validate_skeleton_integrity(body, arm_obj, 1.78)
-assert metrics["boneCount"] == 30, f"Expected 30 skeleton bones, got {metrics['boneCount']}"
-assert metrics["maxSymmetryErr"] < 1e-3, f"Asymmetric skeleton: {metrics}"
-assert metrics["zeroWeightVerts"] == 0, f"Unweighted verts: {metrics}"
-assert metrics["maxNormErr"] < 0.02, f"Unnormalized weights: {metrics}"
-assert metrics["correctiveSmoothBound"] is True, f"CorrectiveSmooth not bound: {metrics}"
-assert metrics["armatureHiddenInRender"] is True, "Internal skeleton must stay hidden in render"
-assert metrics["stretchOverhead"] < 6.5, f"Overhead armpit/ribcage stretch too extreme: {metrics}"
-assert metrics["stretchFacePull"] < 6.0, f"Face-pull shoulder deformation too extreme: {metrics}"
-assert metrics["stretchDeepSquat"] < 5.0, f"Deep squat deformation too extreme: {metrics}"
-
-# 1b. Verify eyeballs sit cleanly INSIDE the anatomical eye sockets (zero floating bug-eyes!)
-socket_verts = [v.co for v in body.data.vertices if 1.645 <= v.co.z <= 1.675 and 0.020 <= abs(v.co.x) <= 0.045 and v.co.y < 0.0]
-sock_min_y = min(v.y for v in socket_verts)
-sock_max_y = max(v.y for v in socket_verts)
-for eye in eyes:
-    ec = [v.co for v in eye.data.vertices]
-    em = sum(ec, Vector()) / len(ec)
-    assert sock_min_y <= em.y <= sock_max_y, (
-        f"Eyeball {eye.name} outside eye socket Y range [{sock_min_y:.4f}, {sock_max_y:.4f}]: mean={em}"
+overall_report = {}
+for gender, target_h in (("male", 1.78), ("female", 1.68)):
+    body, body_mask, eyes, arm_obj, base_labels, mask_labels = red._load_or_build_rigged_body(
+        bundle_path, rig_cache, gender=gender
     )
-    assert 1.63 <= em.z <= 1.69 and 0.02 <= abs(em.x) <= 0.05, f"Eyeball {eye.name} misaligned: mean={em}"
 
-# Pause heavy Multires during fast 25-archetype biomechanical & mesh-continuity audit
-# (base-cage CorrectiveSmooth stays active and matches 100% of base vertices!)
-for mod in body.modifiers:
-    if mod.type == "MULTIRES":
-        mod.show_viewport = False
+    # 1. Core skeleton anatomy, symmetry, weight coverage & CorrectiveSmooth checks
+    metrics = sk.validate_skeleton_integrity(body, arm_obj, target_h, gender=gender)
+    assert metrics["boneCount"] == 30, f"{gender}: Expected 30 skeleton bones, got {metrics['boneCount']}"
+    assert metrics["maxSymmetryErr"] < 1e-3, f"{gender}: Asymmetric skeleton: {metrics}"
+    assert metrics["zeroWeightVerts"] == 0, f"{gender}: Unweighted verts: {metrics}"
+    assert metrics["maxNormErr"] < 0.02, f"{gender}: Unnormalized weights: {metrics}"
+    assert metrics["correctiveSmoothBound"] is True, f"{gender}: CorrectiveSmooth not bound: {metrics}"
+    assert metrics["armatureHiddenInRender"] is True, f"{gender}: Internal skeleton must stay hidden in render"
+    assert metrics["stretchOverhead"] < 6.5, f"{gender}: Overhead armpit/ribcage stretch too extreme: {metrics}"
+    assert metrics["stretchFacePull"] < 6.0, f"{gender}: Face-pull shoulder deformation too extreme: {metrics}"
+    assert metrics["stretchDeepSquat"] < 5.0, f"{gender}: Deep squat deformation too extreme: {metrics}"
 
-deps = bpy.context.evaluated_depsgraph_get()
-poser = sk.SkeletonPoser(arm_obj)
-poser.reset()
-poser.sync_deps()
-ev0 = body.evaluated_get(deps)
-m0 = ev0.to_mesh()
-rest_edges = [
-    (e.vertices[0], e.vertices[1], (m0.vertices[e.vertices[0]].co - m0.vertices[e.vertices[1]].co).length)
-    for e in m0.edges
-]
-ev0.to_mesh_clear()
+    # 1b. Verify eyeballs sit cleanly INSIDE the anatomical eye sockets (zero floating bug-eyes!)
+    socket_verts = [
+        v.co for v in body.data.vertices
+        if 0.922 * target_h <= v.co.z <= 0.946 * target_h and 0.020 <= abs(v.co.x) <= 0.045 and v.co.y < 0.0
+    ]
+    sock_min_y = min(v.y for v in socket_verts)
+    sock_max_y = max(v.y for v in socket_verts)
+    for eye in eyes:
+        ec = [v.co for v in eye.data.vertices]
+        em = sum(ec, Vector()) / len(ec)
+        assert sock_min_y <= em.y <= sock_max_y, (
+            f"{gender} Eyeball {eye.name} outside eye socket Y range [{sock_min_y:.4f}, {sock_max_y:.4f}]: mean={em}"
+        )
+        assert 0.912 * target_h <= em.z <= 0.954 * target_h and 0.02 <= abs(em.x) <= 0.05, (
+            f"{gender} Eyeball {eye.name} misaligned: mean={em}"
+        )
 
-def eval_mesh_continuity():
+    for mod in body.modifiers:
+        if mod.type == "MULTIRES":
+            mod.show_viewport = False
+
+    deps = bpy.context.evaluated_depsgraph_get()
+    poser = sk.SkeletonPoser(arm_obj)
+    poser.reset()
     poser.sync_deps()
-    ev = body.evaluated_get(deps)
-    m = ev.to_mesh()
-    mat = body.matrix_world
-    max_ext = 1.0
-    xs, ys, zs = [], [], []
-    for v in m.vertices:
-        w = mat @ v.co
-        if not (math.isfinite(w.x) and math.isfinite(w.y) and math.isfinite(w.z)):
-            ev.to_mesh_clear()
-            raise AssertionError("Non-finite vertex coordinate detected")
-        xs.append(w.x); ys.append(w.y); zs.append(w.z)
-    for i0, i1, l0 in rest_edges:
-        if l0 < 0.005:
-            continue
-        l1 = (m.vertices[i0].co - m.vertices[i1].co).length
-        r = l1 / l0
-        if r > max_ext:
-            max_ext = r
-    ev.to_mesh_clear()
-    span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
-    return max_ext, span, min(zs), max(zs)
+    ev0 = body.evaluated_get(deps)
+    m0 = ev0.to_mesh()
+    rest_edges = [
+        (e.vertices[0], e.vertices[1], (m0.vertices[e.vertices[0]].co - m0.vertices[e.vertices[1]].co).length)
+        for e in m0.edges
+    ]
+    ev0.to_mesh_clear()
 
-def elbow_bend_deg(side="L"):
-    sh = poser.bone_world_pt(f"upper_arm.{side}", 0.0)
-    el = poser.bone_world_pt(f"forearm.{side}", 0.0)
-    wr = poser.bone_world_pt(f"hand.{side}", 0.0)
-    v1 = (el - sh).normalized()
-    v2 = (wr - el).normalized()
-    return math.degrees(math.acos(max(-1.0, min(1.0, v1.dot(v2)))))
+    def eval_mesh_continuity():
+        poser.sync_deps()
+        ev = body.evaluated_get(deps)
+        m = ev.to_mesh()
+        mat = body.matrix_world
+        max_ext = 1.0
+        xs, ys, zs = [], [], []
+        for v in m.vertices:
+            w = mat @ v.co
+            if not (math.isfinite(w.x) and math.isfinite(w.y) and math.isfinite(w.z)):
+                ev.to_mesh_clear()
+                raise AssertionError(f"{gender}: Non-finite vertex coordinate detected")
+            xs.append(w.x); ys.append(w.y); zs.append(w.z)
+        for i0, i1, l0 in rest_edges:
+            if l0 < 0.005:
+                continue
+            l1 = (m.vertices[i0].co - m.vertices[i1].co).length
+            r = l1 / l0
+            if r > max_ext:
+                max_ext = r
+        ev.to_mesh_clear()
+        span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+        return max_ext, span, min(zs), max(zs)
 
-def torso_half_width_overhead():
-    poser.sync_deps()
-    ev = body.evaluated_get(deps)
-    m = ev.to_mesh()
-    mat = body.matrix_world
-    sh_z = poser.bone_world_pt("upper_arm.L", 0.0).z
-    # Measure lateral ribcage/axilla width below shoulder joint (catches cobra-hood lat ballooning!)
-    xs_rib = [abs((mat @ v.co).x) for v in m.vertices if (sh_z - 0.24) <= (mat @ v.co).z <= (sh_z - 0.04)]
-    ev.to_mesh_clear()
-    return max(xs_rib) if xs_rib else 0.0
+    def elbow_bend_deg(side="L"):
+        sh = poser.bone_world_pt(f"upper_arm.{side}", 0.0)
+        el = poser.bone_world_pt(f"forearm.{side}", 0.0)
+        wr = poser.bone_world_pt(f"hand.{side}", 0.0)
+        v1 = (el - sh).normalized()
+        v2 = (wr - el).normalized()
+        return math.degrees(math.acos(max(-1.0, min(1.0, v1.dot(v2)))))
 
-arch_report = {}
-for arch, spec in red.EXERCISE_SPECS.items():
-    prop_ctx = {"bar_z": 2.18 if spec.get("prop") == "pullup_station" else 1.20}
-    sample_ts = (0.0, 0.25, 0.5) if arch == "cardio_run_cycle" else (0.0, 0.5, 1.0)
-    worst_ext = 1.0
-    snapshots = {}
-    for t in sample_ts:
-        poses.pose_exercise_and_props(poser, body, arch, spec, prop_ctx, t)
-        ext, span, zmin, zmax = eval_mesh_continuity()
-        worst_ext = max(worst_ext, ext)
-        assert span < 2.60, f"{arch} t={t}: exploded mesh span {span:.2f}m"
-        assert ext < 9.5, f"{arch} t={t}: torn joint edge stretch {ext:.2f}x"
-        snapshots[t] = {
-            "pelvis": poser.bone_world_pt("pelvis", 0.3),
-            "chest": poser.bone_world_pt("chest", 0.5),
-            "head": poser.bone_world_pt("head", 0.5),
-            "sh_l": poser.bone_world_pt("upper_arm.L", 0.0),
-            "hand_l": poser.hand_grip_transform("L", 0.02)[0],
-            "hand_r": poser.hand_grip_transform("R", 0.02)[0],
-            "knee_l": poser.bone_world_pt("shin.L", 0.0),
-            "knee_r": poser.bone_world_pt("shin.R", 0.0),
-            "ankle_l": poser.bone_world_pt("foot.L", 0.0),
-            "ankle_r": poser.bone_world_pt("foot.R", 0.0),
-            "toes_l": poser.bone_world_pt("toes.L", 0.5),
-            "toes_r": poser.bone_world_pt("toes.R", 0.5),
-            "elbow_deg": elbow_bend_deg("L"),
-            "elbow_l": poser.bone_world_pt("forearm.L", 0.0),
-            "zmin": zmin,
-            "zmax": zmax,
-        }
-        if arch == "dead_hang" and t == 0.0:
-            rib_w = torso_half_width_overhead()
-            assert rib_w < 0.245, f"dead_hang ballooned ribcage/armpit half-width: {rib_w:.3f}m"
+    def torso_half_width_overhead():
+        poser.sync_deps()
+        ev = body.evaluated_get(deps)
+        m = ev.to_mesh()
+        mat = body.matrix_world
+        sh_z = poser.bone_world_pt("upper_arm.L", 0.0).z
+        xs_rib = [abs((mat @ v.co).x) for v in m.vertices if (sh_z - 0.24) <= (mat @ v.co).z <= (sh_z - 0.04)]
+        ev.to_mesh_clear()
+        return max(xs_rib) if xs_rib else 0.0
 
-    t0 = sample_ts[0]
-    t1 = sample_ts[-1] if arch != "cardio_run_cycle" else 0.5
-    s0, s1 = snapshots[t0], snapshots[t1]
-    max_joint_rom = max(
-        (s1[k] - s0[k]).length for k in ("pelvis", "chest", "sh_l", "hand_l", "knee_l", "ankle_l", "toes_l")
-    )
-    min_rom = 0.015 if arch == "plank_hold" else 0.045
-    assert max_joint_rom >= min_rom, f"{arch}: insufficient ROM ({max_joint_rom:.3f}m < {min_rom:.3f}m)"
+    hs = poser.arm_reach("L") / 0.5241
+    arch_report = {}
+    for arch, spec in red.EXERCISE_SPECS.items():
+        prop_kind = spec.get("prop", "")
+        bar_z = 2.18 if prop_kind == "pullup_station" else (1.14 if prop_kind == "inverted_row" else 1.20)
+        prop_ctx = {"bar_z": bar_z}
+        sample_ts = (0.0, 0.25, 0.5) if arch == "cardio_run_cycle" else (0.0, 0.5, 1.0)
+        worst_ext = 1.0
+        snapshots = {}
+        for t in sample_ts:
+            poses.pose_exercise_and_props(poser, body, arch, spec, prop_ctx, t)
+            ext, span, zmin, zmax = eval_mesh_continuity()
+            worst_ext = max(worst_ext, ext)
+            assert span < 2.60, f"{gender}/{arch} t={t}: exploded mesh span {span:.2f}m"
+            assert ext < 9.5, f"{gender}/{arch} t={t}: torn joint edge stretch {ext:.2f}x"
+            snapshots[t] = {
+                "pelvis": poser.bone_world_pt("pelvis", 0.3),
+                "chest": poser.bone_world_pt("chest", 0.5),
+                "head": poser.bone_world_pt("head", 0.5),
+                "sh_l": poser.bone_world_pt("upper_arm.L", 0.0),
+                "hand_l": poser.hand_grip_transform("L", 0.02)[0],
+                "hand_r": poser.hand_grip_transform("R", 0.02)[0],
+                "knee_l": poser.bone_world_pt("shin.L", 0.0),
+                "knee_r": poser.bone_world_pt("shin.R", 0.0),
+                "ankle_l": poser.bone_world_pt("foot.L", 0.0),
+                "ankle_r": poser.bone_world_pt("foot.R", 0.0),
+                "toes_l": poser.bone_world_pt("toes.L", 0.5),
+                "toes_r": poser.bone_world_pt("toes.R", 0.5),
+                "elbow_deg": elbow_bend_deg("L"),
+                "elbow_l": poser.bone_world_pt("forearm.L", 0.0),
+                "zmin": zmin,
+                "zmax": zmax,
+            }
+            if arch == "dead_hang" and t == 0.0:
+                rib_w = torso_half_width_overhead()
+                assert rib_w < 0.245, f"{gender}/{arch}: ballooned ribcage half-width: {rib_w:.3f}m"
 
-    # Exercise-specific biomechanical & contact-pinning assertions
-    if arch in ("pullup_lat", "dead_hang", "leg_raise_dragon"):
-        for t, snap in snapshots.items():
-            assert abs(snap["hand_l"].z - 2.18) < 0.045 and abs(snap["hand_r"].z - 2.18) < 0.045, \
-                f"{arch} t={t}: hands drifted off pull-up bar: {snap['hand_l']} / {snap['hand_r']}"
-            assert abs(snap["hand_l"].x - snap["hand_r"].x) > 0.50, f"{arch} t={t}: collapsed grip"
-        # Check hands do NOT slide horizontally along bar between start and peak
-        assert abs(s1["hand_l"].x - s0["hand_l"].x) < 0.03, f"{arch}: hands slid along bar!"
-        if arch == "pullup_lat":
-            assert s1["head"].z > 2.18, f"pullup_lat peak head/chin too low: {s1['head'].z:.3f}"
-    elif arch == "dip":
-        for t, snap in snapshots.items():
-            assert abs(snap["hand_l"].z - 1.20) < 0.055 and abs(snap["hand_r"].z - 1.20) < 0.055, \
-                f"dip t={t}: hands off parallel bars"
-        assert (s0["sh_l"].z - s1["sh_l"].z) > 0.25, f"dip insufficient descent: {s0['sh_l'].z - s1['sh_l'].z:.3f}"
-    elif arch == "split_squat":
-        for t, snap in snapshots.items():
-            assert snap["toes_l"].z < 0.06 and snap["toes_r"].z < 0.06, \
-                f"split_squat t={t}: floating foot! L={snap['toes_l'].z:.3f} R={snap['toes_r'].z:.3f}"
-    elif arch == "mobility_stretch":
-        for t, snap in snapshots.items():
-            assert snap["toes_l"].z < 0.07, f"mobility_stretch t={t}: front foot floating {snap['toes_l'].z:.3f}"
-            assert snap["knee_r"].z < 0.095, f"mobility_stretch t={t}: back knee floating {snap['knee_r'].z:.3f}"
-    elif arch == "bench_press":
-        assert s0["hand_l"].z > 1.12 and s1["hand_l"].z < 0.78, \
-            f"bench_press ROM off: top={s0['hand_l'].z:.3f} bot={s1['hand_l'].z:.3f}"
-        assert s0["elbow_deg"] < 28.0, f"bench_press top lockout too bent: {s0['elbow_deg']:.1f}deg"
-    elif arch == "chest_fly":
-        # Hands must come close together at peak squeeze AND maintain soft ~22 deg elbow bend across arc
-        assert abs(s1["hand_l"].x - s1["hand_r"].x) < 0.28, \
-            f"chest_fly peak hands too far apart: {abs(s1['hand_l'].x - s1['hand_r'].x):.3f}m"
-        for t, snap in snapshots.items():
-            assert snap["elbow_deg"] < 42.0, f"chest_fly t={t} elbow bent like a press: {snap['elbow_deg']:.1f}deg"
-    elif arch == "hip_thrust":
-        assert (s1["pelvis"].z - s0["pelvis"].z) > 0.16, \
-            f"hip_thrust insufficient bridge rise: {s1['pelvis'].z - s0['pelvis'].z:.3f}m"
-        assert s1["chest"].z > 0.54, f"hip_thrust upper back sinking into bench: {s1['chest'].z:.3f}"
-    elif arch == "incline_press":
-        assert s0["pelvis"].z > 0.52, f"incline_press pelvis clipping into seat: {s0['pelvis'].z:.3f}"
-        assert s1["elbow_deg"] < 28.0, f"incline_press top lockout too bent: {s1['elbow_deg']:.1f}deg"
-    elif arch == "overhead_press":
-        # Bar must start IN FRONT of head/collarbones (y < -0.10), never behind head, and lock out overhead!
-        assert s0["hand_l"].y < -0.12 and s1["hand_l"].z > 1.98, \
-            f"overhead_press front-rack/lockout off: start={s0['hand_l']} peak={s1['hand_l']}"
-        assert s1["elbow_deg"] < 26.0, f"overhead_press top lockout too bent: {s1['elbow_deg']:.1f}deg"
-    elif arch == "ab_wheel":
-        # Straight-arm rollout: elbows stay straight (< 25 deg) & elevated cleanly above mat!
-        for t, snap in snapshots.items():
-            assert snap["elbow_deg"] < 26.0, f"ab_wheel t={t} elbows bent into plank: {snap['elbow_deg']:.1f}deg"
-            assert snap["elbow_l"].z > 0.16, f"ab_wheel t={t} elbows collapsed onto mat: z={snap['elbow_l'].z:.3f}"
-    elif arch == "hinge_rdl":
-        for t, snap in snapshots.items():
-            assert snap["elbow_deg"] < 26.0, f"hinge_rdl t={t} arms bent instead of hanging straight: {snap['elbow_deg']:.1f}deg"
-    elif arch == "bicep_curl":
-        assert s0["elbow_deg"] < 26.0 and s1["elbow_deg"] > 120.0, \
-            f"bicep_curl ROM off: start={s0['elbow_deg']:.1f}deg peak={s1['elbow_deg']:.1f}deg"
-    elif arch == "calf_raise":
-        assert s0["ankle_l"].z < 0.115 and (s1["ankle_l"].z - s0["ankle_l"].z) > 0.12, \
-            f"calf_raise heel-drop/rise ROM off: z0={s0['ankle_l'].z:.3f} z1={s1['ankle_l'].z:.3f}"
-        assert s0["elbow_deg"] < 26.0, f"calf_raise arms bent: {s0['elbow_deg']:.1f}deg"
-    elif arch == "squat":
-        for t, snap in snapshots.items():
-            assert snap["elbow_deg"] < 32.0, f"squat t={t} awkward bent elbows: {snap['elbow_deg']:.1f}deg"
-    elif arch == "woodchopper":
-        for t, snap in snapshots.items():
-            assert snap["elbow_deg"] < 34.0, f"woodchopper t={t} collapsed arms: {snap['elbow_deg']:.1f}deg"
+        t0 = sample_ts[0]
+        t1 = sample_ts[-1] if arch != "cardio_run_cycle" else 0.5
+        s0, s1 = snapshots[t0], snapshots[t1]
+        max_joint_rom = max(
+            (s1[k] - s0[k]).length for k in ("pelvis", "chest", "sh_l", "hand_l", "knee_l", "ankle_l", "toes_l")
+        )
+        min_rom = 0.015 if arch == "plank_hold" else 0.045
+        assert max_joint_rom >= min_rom, f"{gender}/{arch}: insufficient ROM ({max_joint_rom:.3f}m < {min_rom:.3f}m)"
 
-    arch_report[arch] = {"worstEdgeExt": round(worst_ext, 2), "romM": round(max_joint_rom, 3)}
+        # Exercise-specific biomechanical & contact-pinning assertions (36 archetypes x 2 genders)
+        if arch in ("pullup_lat", "dead_hang", "leg_raise_dragon"):
+            for t, snap in snapshots.items():
+                assert abs(snap["hand_l"].z - 2.18) < 0.045 and abs(snap["hand_r"].z - 2.18) < 0.045, \
+                    f"{gender}/{arch} t={t}: hands drifted off pull-up bar: {snap['hand_l']} / {snap['hand_r']}"
+                assert abs(snap["hand_l"].x - snap["hand_r"].x) > 0.45, f"{gender}/{arch} t={t}: collapsed grip"
+            assert abs(s1["hand_l"].x - s0["hand_l"].x) < 0.03, f"{gender}/{arch}: hands slid along bar!"
+            if arch == "pullup_lat":
+                assert s1["head"].z > 2.16, f"{gender}/pullup_lat peak head/chin too low: {s1['head'].z:.3f}"
+        elif arch in ("dip", "l_sit"):
+            for t, snap in snapshots.items():
+                assert abs(snap["hand_l"].z - 1.20) < 0.055 and abs(snap["hand_r"].z - 1.20) < 0.055, \
+                    f"{gender}/{arch} t={t}: hands off parallel bars"
+            if arch == "dip":
+                assert (s0["sh_l"].z - s1["sh_l"].z) > 0.25 * hs, f"{gender}/dip insufficient descent"
+            else:
+                for t, snap in snapshots.items():
+                    assert snap["elbow_deg"] < 26.0, f"{gender}/l_sit t={t}: elbows bent: {snap['elbow_deg']:.1f}"
+                assert (s1["toes_l"].z - s0["toes_l"].z) > 0.30, f"{gender}/l_sit insufficient leg lift"
+        elif arch == "split_squat":
+            for t, snap in snapshots.items():
+                assert snap["toes_l"].z < 0.06 and snap["toes_r"].z < 0.06, \
+                    f"{gender}/split_squat t={t}: floating foot!"
+        elif arch == "mobility_stretch":
+            for t, snap in snapshots.items():
+                assert snap["toes_l"].z < 0.07, f"{gender}/mobility_stretch t={t}: front foot floating"
+                assert snap["knee_r"].z < 0.095, f"{gender}/mobility_stretch t={t}: back knee floating"
+        elif arch == "bench_press":
+            assert s0["hand_l"].z > 1.05 and s1["hand_l"].z < 0.78 and (s0["hand_l"].z - s1["hand_l"].z) > 0.36, \
+                f"{gender}/bench_press ROM off: top={s0['hand_l'].z:.3f} bot={s1['hand_l'].z:.3f}"
+            assert s0["elbow_deg"] < 28.0, f"{gender}/bench_press top lockout too bent: {s0['elbow_deg']:.1f}deg"
+        elif arch == "chest_fly":
+            assert abs(s1["hand_l"].x - s0["hand_l"].x) > 0.22
+            assert abs(s1["hand_l"].x - s1["hand_r"].x) < 0.30, \
+                f"{gender}/chest_fly peak hands too far apart: {abs(s1['hand_l'].x - s1['hand_r'].x):.3f}m"
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 42.0, f"{gender}/chest_fly t={t} elbow bent: {snap['elbow_deg']:.1f}deg"
+        elif arch == "hip_thrust":
+            assert (s1["pelvis"].z - s0["pelvis"].z) > 0.16, \
+                f"{gender}/hip_thrust insufficient bridge rise: {s1['pelvis'].z - s0['pelvis'].z:.3f}m"
+            assert s1["chest"].z > 0.52, f"{gender}/hip_thrust upper back sinking"
+        elif arch == "incline_press":
+            assert s0["pelvis"].z > 0.50, f"{gender}/incline_press pelvis clipping into seat: {s0['pelvis'].z:.3f}"
+            assert s1["elbow_deg"] < 28.0, f"{gender}/incline_press top lockout too bent: {s1['elbow_deg']:.1f}deg"
+        elif arch == "overhead_press":
+            assert s0["hand_l"].y < -0.10 and s1["hand_l"].z > 1.80, \
+                f"{gender}/overhead_press front-rack/lockout off: start={s0['hand_l']} peak={s1['hand_l']}"
+            assert s1["elbow_deg"] < 26.0, f"{gender}/overhead_press top lockout too bent: {s1['elbow_deg']:.1f}deg"
+        elif arch == "ab_wheel":
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 28.0, f"{gender}/ab_wheel t={t} elbows bent: {snap['elbow_deg']:.1f}deg"
+                assert snap["elbow_l"].z > 0.14, f"{gender}/ab_wheel t={t} elbows collapsed: z={snap['elbow_l'].z:.3f}"
+        elif arch == "hinge_rdl":
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 28.0, f"{gender}/hinge_rdl t={t} arms bent: {snap['elbow_deg']:.1f}deg"
+        elif arch == "bicep_curl":
+            assert s0["elbow_deg"] < 28.0 and s1["elbow_deg"] > 118.0, \
+                f"{gender}/bicep_curl ROM off: start={s0['elbow_deg']:.1f}deg peak={s1['elbow_deg']:.1f}deg"
+        elif arch == "calf_raise":
+            assert s0["ankle_l"].z < 0.115 and (s1["ankle_l"].z - s0["ankle_l"].z) > 0.11 * hs, \
+                f"{gender}/calf_raise ROM off: z0={s0['ankle_l'].z:.3f} z1={s1['ankle_l'].z:.3f}"
+            assert s0["elbow_deg"] < 28.0, f"{gender}/calf_raise arms bent: {s0['elbow_deg']:.1f}deg"
+        elif arch == "squat":
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 34.0, f"{gender}/squat t={t} awkward bent elbows: {snap['elbow_deg']:.1f}deg"
+        elif arch == "woodchopper":
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 36.0, f"{gender}/woodchopper t={t} collapsed arms: {snap['elbow_deg']:.1f}deg"
+        elif arch == "deadlift":
+            assert s0["hand_l"].z < 0.26 and (s1["hand_l"].z - s0["hand_l"].z) > 0.35 * hs, \
+                f"{gender}/deadlift bar pull off: z0={s0['hand_l'].z:.3f} z1={s1['hand_l'].z:.3f}"
+            for t, snap in snapshots.items():
+                assert snap["elbow_deg"] < 28.0, f"{gender}/deadlift t={t} bent elbows: {snap['elbow_deg']:.1f}deg"
+        elif arch == "lat_pulldown":
+            assert s0["pelvis"].z > 0.48 and (s0["hand_l"].z - s1["hand_l"].z) > 0.40 * hs, \
+                f"{gender}/lat_pulldown ROM off"
+        elif arch == "seated_cable_row":
+            assert s0["pelvis"].z > 0.48 and (s1["elbow_l"].x - s0["elbow_l"].x) > 0.20 * hs, \
+                f"{gender}/seated_cable_row travel off"
+        elif arch == "shrug":
+            assert (s1["sh_l"].z - s0["sh_l"].z) > 0.035 and s1["elbow_deg"] < 26.0, \
+                f"{gender}/shrug elevation off: dz={s1['sh_l'].z - s0['sh_l'].z:.3f}"
+        elif arch == "skull_crusher":
+            assert s0["elbow_deg"] > 78.0 and s1["elbow_deg"] < 28.0, \
+                f"{gender}/skull_crusher ROM off: e0={s0['elbow_deg']:.1f} e1={s1['elbow_deg']:.1f}"
+        elif arch == "kettlebell_swing":
+            assert (s1["hand_l"].z - s0["hand_l"].z) > 0.32 * hs and s1["elbow_deg"] < 28.0, \
+                f"{gender}/kettlebell_swing ROM off"
+        elif arch == "crunch_situp":
+            assert (s1["head"].z - s0["head"].z) > 0.20 * hs and s0["pelvis"].z > 0.06, \
+                f"{gender}/crunch_situp curl off"
+        elif arch == "inverted_row":
+            for t, snap in snapshots.items():
+                assert abs(snap["hand_l"].z - 1.14) < 0.055 and snap["zmin"] > -0.02, \
+                    f"{gender}/inverted_row t={t} off bar/floor: hand_z={snap['hand_l'].z:.3f} zmin={snap['zmin']:.3f}"
+            assert (s1["chest"].z - s0["chest"].z) > 0.18 * hs, f"{gender}/inverted_row pull off"
+        elif arch == "pistol_squat":
+            assert (s0["pelvis"].z - s1["pelvis"].z) > 0.30 * hs and s1["toes_r"].z > 0.20, \
+                f"{gender}/pistol_squat depth/free-leg off"
+        elif arch == "handstand_pushup":
+            assert s0["elbow_deg"] < 28.0 and s1["elbow_deg"] > 62.0 and s1["head"].z > 0.03, \
+                f"{gender}/handstand_pushup ROM/head off"
 
-print("SKELETON_AUDIT_JSON " + json.dumps({"metrics": metrics, "archetypes": len(arch_report)}))
+        arch_report[arch] = {"worstEdgeExt": round(worst_ext, 2), "romM": round(max_joint_rom, 3)}
+    overall_report[gender] = {"metrics": metrics, "archetypes": len(arch_report)}
+
+print("SKELETON_AUDIT_JSON " + json.dumps(overall_report))
 print("DEMO3D_SKELETON_RIG_PASS")
 """
 

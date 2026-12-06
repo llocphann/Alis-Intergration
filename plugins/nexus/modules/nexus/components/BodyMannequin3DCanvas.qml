@@ -6,6 +6,7 @@ import "BodyMannequin3DEngine.js" as Mannequin3D
 
 Canvas {
     id: root
+    renderStrategy: Canvas.Cooperative
 
     property string mode: "muscle" // "muscle" | "body"
     property string gender: "male" // "male" | "female"
@@ -51,8 +52,20 @@ Canvas {
     readonly property real _exactFrame: _normYawDeg / _degPerFrame
     readonly property int _targetFrameIdx: ((Math.round(_exactFrame) % _frameCount) + _frameCount) % _frameCount
     property int _shownFrameIdx: 0
-    property bool _frontIsA: true
-    readonly property Image _activeBeautyBuf: root._frontIsA ? bufImgA : bufImgB
+    property int _sheetsRevision: 0
+    readonly property int _sheetCount: (root._hasTurntableData && Array.isArray(root._turntableData?.beautySheets))
+        ? Math.max(1, root._turntableData.beautySheets.length)
+        : 4
+    readonly property int _targetSheetIdx: root._sheetIdx(root._targetFrameIdx)
+    readonly property int _shownSheetIdx: root._sheetIdx(root._shownFrameIdx)
+    function _sheetImgAt(idx: int): Image {
+        void(root._sheetsRevision)
+        if (!sheetRepeater || idx < 0 || idx >= sheetRepeater.count)
+            return null
+        const slot = sheetRepeater.itemAt(idx)
+        return slot ? slot.sheetImg : null
+    }
+    readonly property Image _activeBeautyBuf: root._sheetImgAt(root._shownSheetIdx)
     readonly property int _framesPerSheet: root._hasTurntableData
         ? Math.max(1, Number(root._turntableData?.framesPerSheet) || 15)
         : 15
@@ -149,8 +162,9 @@ Canvas {
         && root._slotVecs.activeCount > 0
         && tintEffect.status !== ShaderEffect.Error
     readonly property bool _frameReady: root._hasTurntableData
-        && ((root._frontIsA ? bufImgA.status : bufImgB.status) === Image.Ready)
-        && (String(root._frontIsA ? bufImgA.source : bufImgB.source) === String(root._sheetUrl(root._targetFrameIdx)))
+        && root._activeBeautyBuf !== null
+        && root._activeBeautyBuf.status === Image.Ready
+        && String(root._activeBeautyBuf.source) === String(root._sheetUrlForSheet(root._shownSheetIdx))
         && (root._shownFrameIdx === root._targetFrameIdx)
 
     readonly property bool _showRings: root.showMeasurements === true || root.mode === "body"
@@ -200,15 +214,18 @@ Canvas {
         return Math.floor((Math.max(0, Number(idx) || 0) % root._framesPerSheet) / root._beautyCols)
     }
 
-    function _sheetUrl(idx): string {
+    function _sheetUrlForSheet(sIdx: int): string {
         const data = root._turntableData
         if (!data || !Array.isArray(data.frames) || data.frames.length <= 0)
             return ""
-        const sIdx = root._sheetIdx(idx)
         const sheets = data.beautySheets
-        if (Array.isArray(sheets) && sIdx < sheets.length)
-            return Qt.resolvedUrl("body3d/" + String(sheets[sIdx]))
-        return Qt.resolvedUrl("body3d/" + root._normalizedGender + "_beauty_" + sIdx + ".webp")
+        if (Array.isArray(sheets) && sIdx >= 0 && sIdx < sheets.length)
+            return String(Qt.resolvedUrl("body3d/" + String(sheets[sIdx])))
+        return String(Qt.resolvedUrl("body3d/" + root._normalizedGender + "_beauty_" + Math.max(0, sIdx) + ".webp"))
+    }
+
+    function _sheetUrl(idx): string {
+        return root._sheetUrlForSheet(root._sheetIdx(idx))
     }
 
     NumberAnimation {
@@ -260,44 +277,19 @@ Canvas {
             root.requestPaint()
     }
 
-    function _promoteIfReady(buf: Item, img: Image, isBufA: bool): void {
-        if (!root._hasTurntableData)
-            return
-        const wantIdx = root._targetFrameIdx
-        const wantUrl = String(root._sheetUrl(wantIdx))
-        if (String(img.source) !== wantUrl || img.status !== Image.Ready)
-            return
-        buf.frameIndex = wantIdx
-        if (root._frontIsA === isBufA && root._shownFrameIdx === wantIdx)
-            return
-        root._frontIsA = isBufA
-        root._shownFrameIdx = wantIdx
-        root.requestPaint()
-    }
-
     function _syncFrameBuffers(): void {
         if (!root._hasTurntableData)
             return
         const target = root._targetFrameIdx
-        const wantUrl = String(root._sheetUrl(target))
-        const frontBuf = root._frontIsA ? bufA : bufB
-        const backBuf = root._frontIsA ? bufB : bufA
-        const frontImg = root._frontIsA ? bufImgA : bufImgB
-        const backImg = root._frontIsA ? bufImgB : bufImgA
-        const backIsA = !root._frontIsA
-        if (String(frontImg.source) === wantUrl && frontImg.status === Image.Ready) {
-            if (root._shownFrameIdx !== target || frontBuf.frameIndex !== target) {
-                frontBuf.frameIndex = target
+        const sIdx = root._sheetIdx(target)
+        const img = root._sheetImgAt(sIdx)
+        const wantUrl = root._sheetUrlForSheet(sIdx)
+        if (img && String(img.source) === wantUrl && img.status === Image.Ready) {
+            if (root._shownFrameIdx !== target) {
                 root._shownFrameIdx = target
                 root.requestPaint()
             }
-            return
         }
-        backBuf.frameIndex = target
-        if (String(backImg.source) !== wantUrl)
-            backImg.source = wantUrl
-        if (backImg.status === Image.Ready)
-            root._promoteIfReady(backBuf, backImg, backIsA)
     }
 
     function _colorStr(c): string {
@@ -315,7 +307,11 @@ Canvas {
         if (visible && !root._hasTurntableData)
             requestPaint()
     }
-    on_TurntableDataChanged: _syncFrameBuffers()
+    on_TurntableDataChanged: {
+        _syncFrameBuffers()
+        if (visible)
+            requestPaint()
+    }
     on_TargetFrameIdxChanged: _syncFrameBuffers()
     on_HasTurntableDataChanged: _syncFrameBuffers()
     onPrimaryMusclesChanged: if (visible) requestPaint()
@@ -419,62 +415,43 @@ Canvas {
         }
     }
 
-    Item {
-        id: bufA
-        objectName: "body3dFrameBufferA"
-        z: -1
-        x: root._imageRect.x
-        y: root._imageRect.y
-        width: root._imageRect.w
-        height: root._imageRect.h
-        clip: true
-        property int frameIndex: 0
-        visible: root._hasTurntableData && root._frontIsA && bufImgA.status === Image.Ready
+    Repeater {
+        id: sheetRepeater
+        model: root._sheetCount
+        onItemAdded: root._sheetsRevision += 1
+        onItemRemoved: root._sheetsRevision += 1
+        delegate: Item {
+            id: sheetSlot
+            required property int index
+            readonly property alias sheetImg: sheetImage
+            objectName: "body3dSheetBuffer_" + index
+            z: -1
+            x: root._imageRect.x
+            y: root._imageRect.y
+            width: root._imageRect.w
+            height: root._imageRect.h
+            clip: true
+            visible: root._hasTurntableData && root._shownSheetIdx === index && sheetImage.status === Image.Ready
 
-        Image {
-            id: bufImgA
-            x: -root._tileCol(bufA.frameIndex) * root._imageRect.w
-            y: -root._tileRow(bufA.frameIndex) * root._imageRect.h
-            width: root._imageRect.w * root._beautyCols
-            height: root._imageRect.h * root._beautyRows
-            opacity: 1
-            asynchronous: true
-            cache: true
-            smooth: true
-            sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
-            onStatusChanged: {
-                if (status === Image.Ready && !root._frontIsA)
-                    root._promoteIfReady(bufA, bufImgA, true)
-            }
-        }
-    }
-
-    Item {
-        id: bufB
-        objectName: "body3dFrameBufferB"
-        z: -1
-        x: root._imageRect.x
-        y: root._imageRect.y
-        width: root._imageRect.w
-        height: root._imageRect.h
-        clip: true
-        property int frameIndex: 0
-        visible: root._hasTurntableData && !root._frontIsA && bufImgB.status === Image.Ready
-
-        Image {
-            id: bufImgB
-            x: -root._tileCol(bufB.frameIndex) * root._imageRect.w
-            y: -root._tileRow(bufB.frameIndex) * root._imageRect.h
-            width: root._imageRect.w * root._beautyCols
-            height: root._imageRect.h * root._beautyRows
-            opacity: 1
-            asynchronous: true
-            cache: true
-            smooth: true
-            sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
-            onStatusChanged: {
-                if (status === Image.Ready && root._frontIsA)
-                    root._promoteIfReady(bufB, bufImgB, false)
+            Image {
+                id: sheetImage
+                x: -root._tileCol(root._shownFrameIdx) * root._imageRect.w
+                y: -root._tileRow(root._shownFrameIdx) * root._imageRect.h
+                width: root._imageRect.w * root._beautyCols
+                height: root._imageRect.h * root._beautyRows
+                source: root._hasTurntableData ? root._sheetUrlForSheet(sheetSlot.index) : ""
+                opacity: 1
+                asynchronous: true
+                cache: true
+                smooth: true
+                sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
+                onStatusChanged: {
+                    if (status === Image.Ready) {
+                        root._sheetsRevision += 1
+                        if (sheetSlot.index === root._targetSheetIdx)
+                            root._syncFrameBuffers()
+                    }
+                }
             }
         }
     }

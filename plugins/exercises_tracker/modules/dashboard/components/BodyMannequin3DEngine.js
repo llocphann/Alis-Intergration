@@ -683,13 +683,33 @@ function _strokeRingSide(ctx, layout, frontSide, backAlpha) {
     ctx.beginPath();
     var active = false;
     for (var i = 0; i < pts.length; i++) {
-        var isF = pts[i].nz >= 0;
+        var cur = pts[i];
+        var isF = cur.nz >= 0;
+        if (i > 0) {
+            var prev = pts[i - 1];
+            var prevF = prev.nz >= 0;
+            if (isF !== prevF) {
+                var denom = prev.nz - cur.nz;
+                var tCross = Math.abs(denom) > 1e-6 ? _clamp(prev.nz / denom, 0, 1) : 0.5;
+                var crossX = prev.sx + (cur.sx - prev.sx) * tCross;
+                var crossY = prev.sy + (cur.sy - prev.sy) * tCross;
+                if (prevF === frontSide) {
+                    if (!active)
+                        ctx.moveTo(prev.sx, prev.sy);
+                    ctx.lineTo(crossX, crossY);
+                    active = false;
+                } else {
+                    ctx.moveTo(crossX, crossY);
+                    active = true;
+                }
+            }
+        }
         if (isF === frontSide) {
             if (!active) {
-                ctx.moveTo(pts[i].sx, pts[i].sy);
+                ctx.moveTo(cur.sx, cur.sy);
                 active = true;
             } else {
-                ctx.lineTo(pts[i].sx, pts[i].sy);
+                ctx.lineTo(cur.sx, cur.sy);
             }
         } else {
             active = false;
@@ -760,12 +780,12 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
     for (var pl = 0; pl < placedAll.length; pl++) {
         var cItem = placedAll[pl];
         var rObj = cItem.rl;
-        var by = cItem.by;
-        var bxPos = cItem.bx;
+        var by = Math.round(cItem.by);
+        var bxPos = Math.round(cItem.bx);
         var boxH = cItem.boxH;
         var chipEdgeX = cItem.onRight ? bxPos : (bxPos + boxW);
-        var elbowX = cItem.onRight ? Math.max(cItem.edgePt.sx, bxPos - 10) : Math.min(cItem.edgePt.sx, bxPos + boxW + 10);
-        var chipMidY = by + boxH * 0.5;
+        var elbowX = Math.round(cItem.onRight ? Math.max(cItem.edgePt.sx, bxPos - 10) : Math.min(cItem.edgePt.sx, bxPos + boxW + 10));
+        var chipMidY = Math.round(by + boxH * 0.5);
         var lineAlpha = (cItem.hasVal || rObj.selected) ? 0.85 : 0.45;
 
         ctx.save();
@@ -892,7 +912,17 @@ function paintTurntableOverlay(ctx, width, height, opts) {
         function projectRingPts(rawPts, mirrorX) {
             var ringPts = [];
             var sxSum = 0;
+            var yrSum = 0;
             var nUnique = rawPts.length;
+            var cx0 = 0;
+            var cy0 = 0;
+            for (var kc = 0; kc < nUnique; kc++) {
+                cx0 += (mirrorX ? -rawPts[kc][0] : rawPts[kc][0]);
+                cy0 += rawPts[kc][1];
+            }
+            cx0 /= Math.max(1, nUnique);
+            cy0 /= Math.max(1, nUnique);
+            var cyr = cx0 * sYaw + cy0 * cYaw;
             for (var k = 0; k <= nUnique; k++) {
                 var p3 = rawPts[k % nUnique];
                 var px0 = mirrorX ? -p3[0] : p3[0];
@@ -902,13 +932,19 @@ function paintTurntableOverlay(ctx, width, height, opts) {
                 ringPts.push({
                     sx: sxVal,
                     sy: iRect.y + (groundYPx - p3[2] * pxPerM) * sy,
-                    z: -yr,
-                    nz: -yr
+                    z: -(yr - cyr),
+                    nz: -(yr - cyr)
                 });
-                if (k < nUnique)
+                if (k < nUnique) {
                     sxSum += sxVal;
+                    yrSum += yr;
+                }
             }
-            return { pts: ringPts, avgSx: sxSum / Math.max(1, nUnique) };
+            return {
+                pts: ringPts,
+                avgSx: sxSum / Math.max(1, nUnique),
+                avgYr: yrSum / Math.max(1, nUnique)
+            };
         }
 
         for (var zi = 0; zi < MEASUREMENT_ZONES.length; zi++) {
@@ -924,8 +960,16 @@ function paintTurntableOverlay(ctx, width, height, opts) {
             var chosen = projectRingPts(pts3d, false);
             if (zSpec.key === "armCm" || zSpec.key === "thighCm" || zSpec.key === "calfCm") {
                 var mirrored = projectRingPts(pts3d, true);
-                if (zSpec.side === "right" ? (mirrored.avgSx > chosen.avgSx) : (mirrored.avgSx < chosen.avgSx))
+                var sxDiff = zSpec.side === "right"
+                    ? (mirrored.avgSx - chosen.avgSx)
+                    : (chosen.avgSx - mirrored.avgSx);
+                if (Math.abs(sxDiff) >= 6.0) {
+                    if (sxDiff > 0)
+                        chosen = mirrored;
+                } else if (mirrored.avgYr < chosen.avgYr) {
+                    // Break side-profile ties toward whichever limb is closest to camera
                     chosen = mirrored;
+                }
             }
             var ringCol = isSel ? colPrimary : (val > 0 ? colAccent : colOutline);
             ringLayouts.push({ spec: zSpec, pts: chosen.pts, value: val, selected: isSel, col: ringCol });

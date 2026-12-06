@@ -55,6 +55,20 @@ ShellRoot {
         when: false
         optional: true
 
+        function findChild(obj, name) {
+            if (!obj)
+                return null
+            if (obj.objectName === name)
+                return obj
+            const ch = obj.children || []
+            for (let i = 0; i < ch.length; i++) {
+                const f = findChild(ch[i], name)
+                if (f)
+                    return f
+            }
+            return null
+        }
+
         function check(cond, msg) {
             if (!cond)
                 throw new Error(msg)
@@ -128,14 +142,29 @@ ShellRoot {
                     "Expected Cable Woodchopper to resolve 3D archetype sprite sheet")
                 check(stage._resolvedArchetypeKey === "woodchopper",
                     "Expected woodchopper archetype key, got " + stage._resolvedArchetypeKey)
-                check(String(stage._sheetUrl).endsWith("demo3d/woodchopper_sheet.webp"),
-                    "Expected woodchopper_sheet.webp, got " + stage._sheetUrl)
-                check(String(stage._maskSheetUrl).endsWith("demo3d/woodchopper_mask.webp"),
-                    "Expected woodchopper_mask.webp, got " + stage._maskSheetUrl)
+                check(String(stage._sheetUrl).endsWith("demo3d/male_atlas_5.webp"),
+                    "Expected male_atlas_5.webp for woodchopper, got " + stage._sheetUrl)
+                check(String(stage._maskSheetUrl).endsWith("demo3d/male_mask_5.webp"),
+                    "Expected male_mask_5.webp for woodchopper, got " + stage._maskSheetUrl)
+                check(stage._atlasCols === 4 && stage._atlasRows === 12 && stage._atlasRowOffset === 0,
+                    "Expected atlasGrid [4,12] rowOffset 0 for woodchopper, got cols=" + stage._atlasCols + " rows=" + stage._atlasRows + " off=" + stage._atlasRowOffset)
                 check(stage.effectiveAnchorsData !== null && stage.effectiveAnchorsData.status === "render3d",
                     "Expected inline render3d anchors for woodchopper")
                 check(stage._slotVecs.activeCount >= 3,
                     "Expected primary+secondary muscle mask slots populated, got " + stage._slotVecs.activeCount)
+
+                // (e2) Outer-gutter form cue placement must NOT overlap the center of the 3D body
+                const canvasItem = findChild(stage, "exerciseDemoCanvas")
+                check(canvasItem !== null, "exerciseDemoCanvas missing")
+                tryVerify(() => Boolean(stage._lastHitResult && Array.isArray(stage._lastHitResult.pinHitZones) && stage._lastHitResult.pinHitZones.length === 3), 2000)
+                const sr = stage._sheetRect
+                const bb = stage.effectiveAnchorsData.subjectBbox
+                const innerLeft = sr.x + (bb[0] + 0.06) * sr.w
+                const innerRight = sr.x + (bb[2] - 0.06) * sr.w
+                for (const pz of stage._lastHitResult.pinHitZones) {
+                    check(pz.x < innerLeft || pz.x > innerRight,
+                        "Form cue pin overlapped 3D figure interior: pinX=" + pz.x + " inner=[" + innerLeft + "," + innerRight + "]")
+                }
 
                 // (f) Pausing and stepping cues scrubs sprite sheet pose frame
                 stage.playing = false
@@ -146,13 +175,47 @@ ShellRoot {
                 check(frameStep2 > frameStep0,
                     "Expected paused step scrubbing to advance 3D pose frame: " + frameStep0 + " -> " + frameStep2)
 
-                // (g) Empty vault media on non-pilot exercise automatically upgrades to 3D archetype
+                // (g) Empty vault media on non-pilot exercise automatically upgrades to 3D archetype (and non-zero rowOffset)
                 stage.prefer3DArchetype = false
                 stage.exerciseMeta = { name: "Barbell Bench Press", equipment: "barbell", primaryMuscles: ["chest"] }
                 stage.previewUrl = ""
                 stage.animationUrl = ""
-                check(stage.usingDemo3dSheet === true && String(stage._sheetUrl).endsWith("demo3d/bench_press_sheet.webp"),
-                    "Expected automatic 3D bench_press sheet when vault media is absent, got " + stage._sheetUrl)
+                check(stage.usingDemo3dSheet === true && String(stage._sheetUrl).endsWith("demo3d/male_atlas_0.webp") && stage._atlasRowOffset === 9,
+                    "Expected automatic 3D bench_press packed atlas rowOffset=9 when vault media is absent, got " + stage._sheetUrl + " off=" + stage._atlasRowOffset)
+
+                // (g2) Female gender profile switches demo 3D sheets & anchors cleanly across both archetypes & pilot aliases
+                stage.gender = "female"
+                stage.prefer3DArchetype = true
+                check(stage._useFemaleSheet === true && String(stage._sheetUrl).endsWith("demo3d/female_atlas_0.webp")
+                    && String(stage._maskSheetUrl).endsWith("demo3d/female_mask_0.webp") && stage._atlasRowOffset === 9,
+                    "Expected female_atlas_0.webp rowOffset=9 for female bench_press, got " + stage._sheetUrl)
+                stage.exerciseMeta = { id: "Bodyweight_Squat", name: "Bodyweight Squat" }
+                check(stage._useFemaleSheet === true && String(stage._sheetUrl).endsWith("demo3d/female_atlas_0.webp") && stage._atlasRowOffset === 0,
+                    "Expected female_atlas_0.webp for Bodyweight Squat in female mode, got " + stage._sheetUrl)
+                stage.exerciseMeta = { name: "Wide-Grip Lat Pulldown", equipment: "cable", primaryMuscles: ["lats"] }
+                check(stage._resolvedArchetypeKey === "lat_pulldown" && stage._useFemaleSheet === true
+                    && String(stage._sheetUrl).endsWith("demo3d/female_atlas_6.webp"),
+                    "Expected lat_pulldown -> female_atlas_6.webp, got arch=" + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl)
+                stage.exerciseMeta = { name: "L-Sit Hold", equipment: "body only", primaryMuscles: ["abdominals"] }
+                check(stage._resolvedArchetypeKey === "l_sit" && stage._atlasRowOffset === 9
+                    && String(stage._sheetUrl).endsWith("demo3d/female_atlas_8.webp"),
+                    "Expected l_sit -> female_atlas_8.webp rowOffset=9, got arch=" + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl + " off=" + stage._atlasRowOffset)
+                stage.gender = "male"
+
+                // (g3) Manifest v3 contains all 36 archetypes with full Male + Female atlas metadata
+                const archMap = stage.demo3dManifest.archetypes
+                const archKeys = Object.keys(archMap)
+                check(Number(stage.demo3dManifest.version) >= 3 && archKeys.length === 36,
+                    "Expected manifest v3 with 36 archetypes, got v=" + stage.demo3dManifest.version + " count=" + archKeys.length)
+                for (const ak of archKeys) {
+                    const ae = archMap[ak]
+                    check(typeof ae.sheet === "string" && typeof ae.femaleSheet === "string"
+                        && Array.isArray(ae.atlasGrid) && ae.atlasGrid[0] === 4 && ae.atlasGrid[1] === 12
+                        && Array.isArray(ae.femaleAtlasGrid) && ae.femaleAtlasGrid[1] === 12
+                        && Array.isArray(ae.frameAnchors) && ae.frameAnchors.length === 12
+                        && Array.isArray(ae.femaleFrameAnchors) && ae.femaleFrameAnchors.length === 12,
+                        "Incomplete male/female atlas entry for " + ak)
+                }
 
                 // (h) Explicit primaryMuscles + empty secondaryMuscles must NOT leak archetype defaults
                 stage.prefer3DArchetype = true
@@ -213,6 +276,9 @@ ShellRoot {
 
 
 def main() -> None:
+    demo_dir = ROOT / "plugins/exercises_tracker/modules/dashboard/components/demo3d"
+    oversize = [p.name for p in demo_dir.glob("*.webp") if p.stat().st_size > 2 * 1024 * 1024]
+    assert not oversize, f"Oversize WebP assets (>2 MiB): {oversize}"
     with tempfile.TemporaryDirectory(prefix="alis-demo3d-test-") as tmp:
         private = Path(tmp)
         shell = private / "shell"

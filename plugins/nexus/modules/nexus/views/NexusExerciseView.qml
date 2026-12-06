@@ -895,6 +895,7 @@ ColumnLayout {
                     embedded: true
                     hideTopToolbar: true
                     prefer3DArchetype: true
+                    gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
                     topSafeInset: 38
                     exerciseMeta: ({
                         id: String(root.eView.id || ""),
