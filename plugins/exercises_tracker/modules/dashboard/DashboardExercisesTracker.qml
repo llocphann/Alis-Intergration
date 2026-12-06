@@ -185,7 +185,11 @@ Item {
     property bool showPhotoPathInput: false
     property bool showMeasurementsDrawer: false
     property string editingCheckinId: ""
-    property string bodyGalleryMode: root.backend?.preferences?.defaultGalleryMode ?? "timeline" // "body3d" | "timeline" | "compare" | "progress"
+    property string bodyGalleryMode: {
+        const pref = String(root.backend?.preferences?.defaultGalleryMode ?? "body3d")
+        return (pref === "compare" || pref === "progress" || pref === "body3d") ? pref : "body3d"
+    } // "body3d" | "compare" | "progress"
+    onBodyGalleryModeChanged: root.confirmDeleteCheckinId = ""
     property bool showSaveTemplateBar: false
     property string confirmDeleteCheckinId: ""
     property var previewCheckin: null
@@ -245,6 +249,7 @@ Item {
     function beginEditBodyCheckin(bc): void {
         if (!bc)
             return
+        root.confirmDeleteCheckinId = ""
         root.bodyComposerOpen = true
         root.editingCheckinId = String(bc.id || "")
         bodyWeightField.text = Number(bc.weightKg) > 0 ? String(root.kgToDisplayWeight(bc.weightKg, 1)) : ""
@@ -601,6 +606,13 @@ Item {
         }
         if (root.showPhotoPathInput) {
             root.showPhotoPathInput = false
+            return true
+        }
+        if (body3dMetricsPanelLoader.item?.profileEditorOpen === true) {
+            if (typeof body3dMetricsPanelLoader.item.cancelProfileEditor === "function")
+                body3dMetricsPanelLoader.item.cancelProfileEditor()
+            else
+                body3dMetricsPanelLoader.item.profileEditorOpen = false
             return true
         }
         if (root.bodyComposerOpen) {
@@ -2223,7 +2235,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         spacing: 6
-                        readonly property bool bodyHeaderWide: width >= 560
+                        readonly property bool bodyHeaderWide: width >= 540
 
                         Item {
                             Layout.fillWidth: true
@@ -2274,19 +2286,10 @@ Item {
                             PillButton {
                                 objectName: "bodyViewBody3dButton"
                                 iconName: "accessibility_new"
-                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Body 3D") : ""
+                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("3D Body") : ""
                                 toggled: root.bodyGalleryMode === "body3d"
                                 onClicked: root.bodyGalleryMode = "body3d"
-                                StyledToolTip { text: Translation.tr("Body 3D") }
-                            }
-
-                            PillButton {
-                                objectName: "bodyViewTimelineButton"
-                                iconName: "view_agenda"
-                                label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Timeline") : ""
-                                toggled: root.bodyGalleryMode === "timeline"
-                                onClicked: root.bodyGalleryMode = "timeline"
-                                StyledToolTip { text: Translation.tr("Timeline") }
+                                StyledToolTip { text: Translation.tr("3D Body") }
                             }
 
                             PillButton {
@@ -2304,7 +2307,7 @@ Item {
                                 label: bodyHeaderRow.bodyHeaderWide ? Translation.tr("Progress") : ""
                                 toggled: root.bodyGalleryMode === "progress"
                                 onClicked: root.bodyGalleryMode = "progress"
-                                StyledToolTip { text: Translation.tr("Progress") }
+                                StyledToolTip { text: Translation.tr("Progress & Timeline") }
                             }
                         }
 
@@ -2591,181 +2594,7 @@ Item {
                         }
                     }
 
-                    // Mode A: Timeline Gallery
-                    ListView {
-                        id: checkinsListView
-                        objectName: "bodyCheckinsListView"
-                        visible: root.bodyGalleryMode === "timeline"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 140
-                        clip: true
-                        spacing: 8
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: root.checkins
-
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            width: Math.min(280, checkinsListView.width - 24)
-                            visible: checkinsListView.count === 0
-                            spacing: 6
-
-                            MaterialSymbol {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: "portrait"
-                                iconSize: 30
-                                color: root.colSubtext
-                            }
-
-                            StyledText {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.WordWrap
-                                text: Translation.tr("Upload a post-workout photo or log body weight to track progress.")
-                                font.pixelSize: Appearance.font.pixelSize.small
-                                color: root.colSubtext
-                            }
-                        }
-
-                        delegate: Rectangle {
-                            id: bcCard
-                            required property var modelData
-                            objectName: "bodyCheckinCard_" + modelData.id
-                            width: checkinsListView.width
-                            implicitHeight: Math.max(76, bcRow.implicitHeight + 16)
-                            radius: Appearance.rounding.small
-                            color: root.colCardElevated
-                            border.width: 0
-
-                            RowLayout {
-                                id: bcRow
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 10
-
-                                Rectangle {
-                                    visible: bcCard.modelData.hasPhoto
-                                    Layout.preferredWidth: 64
-                                    Layout.preferredHeight: 64
-                                    radius: 8
-                                    color: root.colInputBg
-                                    border.width: 0
-                                    clip: true
-
-                                    Image {
-                                        objectName: "bodyCheckinThumbnail_" + bcCard.modelData.id
-                                        anchors.fill: parent
-                                        asynchronous: true
-                                        cache: false
-                                        sourceSize: Qt.size(280, 280)
-                                        fillMode: Image.PreserveAspectCrop
-                                        source: bcCard.modelData.photoUrl
-                                    }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.previewCheckin = bcCard.modelData
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    spacing: 2
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 6
-
-                                        StyledText {
-                                            text: bcCard.modelData.date
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                            font.weight: Font.DemiBold
-                                            color: root.colText
-                                        }
-
-                                        StyledText {
-                                            visible: bcCard.modelData.weightKg > 0
-                                            text: {
-                                                const unitStr = root.preferredWeightUnit === "lb" ? "lb" : "kg"
-                                                const deltaDisp = root.kgToDisplayWeight(bcCard.modelData.weightDeltaKg, 1)
-                                                return root.formatWeightDisplay(bcCard.modelData.weightKg, 1)
-                                                    + (bcCard.modelData.hasWeightDelta
-                                                        ? (" (" + (deltaDisp > 0 ? "+" : "") + deltaDisp.toFixed(1) + " " + unitStr + ")")
-                                                        : "")
-                                            }
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.Medium
-                                            color: root.colAccent
-                                        }
-
-                                        StyledText {
-                                            visible: bcCard.modelData.bodyFatPct > 0
-                                            text: bcCard.modelData.bodyFatPct + "% BF"
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-
-                                        StyledText {
-                                            visible: (bcCard.modelData.waistCm ?? 0) > 0
-                                            text: Translation.tr("Waist") + " " + bcCard.modelData.waistCm + " cm"
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-
-                                        StyledText {
-                                            visible: (bcCard.modelData.hipCm ?? 0) > 0
-                                            text: Translation.tr("Hip") + " " + bcCard.modelData.hipCm + " cm"
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            color: root.colSubtext
-                                        }
-                                    }
-
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        visible: String(bcCard.modelData.note ?? "").length > 0
-                                        text: bcCard.modelData.note
-                                        font.pixelSize: Appearance.font.pixelSize.smallest
-                                        color: root.colSubtext
-                                        wrapMode: Text.WordWrap
-                                        maximumLineCount: 2
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                PillButton {
-                                    objectName: "bodyEditCheckin_" + bcCard.modelData.id
-                                    iconName: "edit"
-                                    implicitHeight: 28
-                                    onClicked: root.beginEditBodyCheckin(bcCard.modelData)
-                                    StyledToolTip { text: Translation.tr("Edit metrics or note") }
-                                }
-
-                                PillButton {
-                                    objectName: "bodyDeleteCheckin_" + bcCard.modelData.id
-                                    subtleDanger: root.confirmDeleteCheckinId === bcCard.modelData.id
-                                    iconName: "delete_outline"
-                                    label: root.confirmDeleteCheckinId === bcCard.modelData.id
-                                        ? Translation.tr("Confirm")
-                                        : ""
-                                    implicitHeight: 28
-                                    onClicked: {
-                                        if (root.confirmDeleteCheckinId === bcCard.modelData.id) {
-                                            root.confirmDeleteCheckinId = ""
-                                            root.backend?.deleteBodyCheckin(bcCard.modelData.id)
-                                        } else {
-                                            root.confirmDeleteCheckinId = bcCard.modelData.id
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Mode 0: Externalized 3D Body Map, Composition & 9-State Trend Matrix
+                    // Mode 0 (Default): Externalized 3D Body Map, Composition & 9-State Trend Matrix
                     Loader {
                         id: body3dMetricsPanelLoader
                         Layout.fillWidth: true

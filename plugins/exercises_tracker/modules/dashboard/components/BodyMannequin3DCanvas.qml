@@ -13,6 +13,8 @@ Canvas {
     property var secondaryMuscles: []
     property var measurements: ({})
     property bool showMeasurements: false
+    property real chipTopInsetLeft: 4
+    property real chipTopInsetRight: 4
 
     property real yawDeg: 22
     property real pitchDeg: 4
@@ -153,10 +155,10 @@ Canvas {
 
     readonly property bool _showRings: root.showMeasurements === true || root.mode === "body"
     readonly property real _chipW: Math.round(Math.max(78, Math.min(112, root.width * 0.22)))
-    readonly property real _padX: root._showRings ? (root._chipW + 16) : 8
+    readonly property real _padX: root._showRings ? (root._chipW + 10) : 6
     readonly property var _imageRect: {
         const availW = Math.max(24, root.width - root._padX * 2)
-        const availH = Math.max(48, root.height - 24)
+        const availH = Math.max(48, root.height - 8)
         const aspect = 360.0 / 720.0
         let fitW = Math.min(availW, availH * aspect)
         let fitH = fitW / aspect
@@ -320,6 +322,8 @@ Canvas {
     onSecondaryMusclesChanged: if (visible) requestPaint()
     onMeasurementsChanged: if (visible) requestPaint()
     onShowMeasurementsChanged: if (visible) requestPaint()
+    onChipTopInsetLeftChanged: if (visible) requestPaint()
+    onChipTopInsetRightChanged: if (visible) requestPaint()
     onYawDegChanged: if (visible && !root._hasTurntableData) requestPaint()
     onPitchDegChanged: if (visible && !root._hasTurntableData) requestPaint()
     onSelectedMuscleChanged: if (visible) requestPaint()
@@ -350,6 +354,8 @@ Canvas {
                 secondaryMuscles: root.secondaryMuscles,
                 measurements: root.measurements,
                 showMeasurements: root.showMeasurements,
+                chipTopInsetLeft: root.chipTopInsetLeft,
+                chipTopInsetRight: root.chipTopInsetRight,
                 yawDeg: root._shownFrameIdx * root._degPerFrame,
                 tintShaderActive: root._tintShaderActive,
                 selectedMuscle: root.selectedMuscle,
@@ -370,6 +376,8 @@ Canvas {
                 secondaryMuscles: root.secondaryMuscles,
                 measurements: root.measurements,
                 showMeasurements: root.showMeasurements,
+                chipTopInsetLeft: root.chipTopInsetLeft,
+                chipTopInsetRight: root.chipTopInsetRight,
                 yawDeg: root.yawDeg,
                 pitchDeg: root.pitchDeg,
                 selectedMuscle: root.selectedMuscle,

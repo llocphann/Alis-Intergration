@@ -239,9 +239,10 @@ ColumnLayout {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: Math.max(230, Math.min(310, Math.round(width * 0.78)))
+                        implicitHeight: Math.max(260, Math.min(340, Math.round(width * 0.85)))
                         radius: Appearance.rounding.small
                         color: root.colCard
+                        clip: true
 
                         LocalComp.BodyMannequin3DCanvas {
                             id: detailBodyMapCanvas
@@ -266,9 +267,11 @@ ColumnLayout {
 
                         LocalComp.BodyOrbitControls {
                             target: detailBodyMapCanvas
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 8
+                            z: 5
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.topMargin: 8
+                            anchors.rightMargin: 8
                             surfaceColor: root.colCardElevated
                             iconColor: root.colText
                             hoverColor: root.colCardHover

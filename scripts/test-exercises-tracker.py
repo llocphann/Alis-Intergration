@@ -21,6 +21,8 @@ DEMO_ENGINE_JS = ROOT / "plugins/exercises_tracker/modules/dashboard/components/
 MANNEQUIN_ENGINE_JS = ROOT / "plugins/exercises_tracker/modules/dashboard/components/BodyMannequin3DEngine.js"
 SERVICE_QML = ROOT / "plugins/exercises_tracker/services/ExercisesTracker.qml"
 DASHBOARD_QML = ROOT / "plugins/exercises_tracker/modules/dashboard/DashboardExercisesTracker.qml"
+BODY_3D_QML = ROOT / "plugins/exercises_tracker/modules/dashboard/components/Body3DMetricsPanel.qml"
+BODY_PROGRESS_QML = ROOT / "plugins/exercises_tracker/modules/dashboard/components/BodyProgressPanel.qml"
 
 
 def make_valid_png(width: int = 16, height: int = 16) -> bytes:
@@ -57,6 +59,7 @@ vm.runInContext(code, ctx, { filename: "ExercisesTrackerEngine.js" });
 let state = ctx.createEmptyState();
 assert.strictEqual(state.schemaVersion, 1);
 assert.strictEqual(state.bodyCheckins.length, 0);
+assert.strictEqual(state.preferences.defaultGalleryMode, "body3d");
 
 const today = "2026-11-18";
 const yesterday = "2026-11-17";
@@ -224,7 +227,7 @@ assert.ok(md.includes("71.6 kg"));
 // 5. Legacy / Pre-Existing User Data Parity & Idempotent Migration
 const legacyRaw = {
     customUserKey: { keepMe: true, version: "0.1-alpha" },
-    preferences: { weightUnit: "lb", defaultRestSeconds: 120, unknownPref: "preserved" },
+    preferences: { weightUnit: "lb", defaultRestSeconds: 120, defaultGalleryMode: "timeline", unknownPref: "preserved" },
     days: {
         "2026-11-10": {
             customDayField: "untouched",
@@ -242,6 +245,8 @@ const migrated1 = JSON.parse(ctx.serializeState(legacyRaw, today));
 const migrated2 = JSON.parse(ctx.serializeState(migrated1, today));
 assert.deepStrictEqual(migrated1.customUserKey, { keepMe: true, version: "0.1-alpha" });
 assert.strictEqual(migrated1.preferences.unknownPref, "preserved");
+assert.strictEqual(migrated1.preferences.defaultGalleryMode, "body3d");
+assert.strictEqual(migrated2.preferences.defaultGalleryMode, "body3d");
 assert.strictEqual(migrated1.days["2026-11-10"].customDayField, "untouched");
 assert.strictEqual(migrated1.days["2026-11-10"].exercises.length, 2);
 assert.strictEqual(migrated1.days["2026-11-10"].exercises[0].category, "legs");
@@ -522,12 +527,15 @@ const mockCanvasCtx = {
 const manRes = manCtx.paintMannequin(mockCanvasCtx, 320, 252, {
     mode: "body",
     gender: "male",
+    chipTopInsetLeft: 46,
+    chipTopInsetRight: 46,
     measurements: { neckCm: 38, shouldersCm: 118, chestCm: 100, waistCm: 80, armCm: 35, thighCm: 56, calfCm: 38 }
 });
 assert.ok(!manRes.ringZones.some(r => r.zone === "hipCm"), "Hip pill should stay hidden for Male without hipCm");
 assert.ok(manRes.ringZones.some(r => r.zone === "waistCm"), "Waist chip missing on mannequin in body mode");
 for (const rz of manRes.ringZones) {
     assert.ok(rz.x >= 0 && rz.x + rz.w <= 320, `Chip out of canvas bounds: ${JSON.stringify(rz)}`);
+    assert.ok(rz.y >= 46 && rz.y + rz.h <= 252, `Chip violated top/bottom inset bounds: ${JSON.stringify(rz)}`);
 }
 for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
     const col = manRes.ringZones.filter(sideCheck).sort((a, b) => a.y - b.y);
@@ -559,6 +567,8 @@ const turnBodyRes = manCtx.paintTurntableOverlay(mockCanvasCtx, 320, 320, {
     mode: "body",
     gender: "male",
     yawDeg: 0,
+    chipTopInsetLeft: 46,
+    chipTopInsetRight: 46,
     data: synData,
     imageRect: { x: 80, y: 10, w: 160, h: 320 },
     measurements: { neckCm: 38, waistCm: 80 }
@@ -567,6 +577,7 @@ assert.ok(!turnBodyRes.ringZones.some(r => r.zone === "hipCm"), "Turntable hip p
 assert.ok(turnBodyRes.ringZones.some(r => r.zone === "waistCm"), "Turntable waist chip missing in body mode");
 for (const rz of turnBodyRes.ringZones) {
     assert.ok(rz.x >= 0 && rz.x + rz.w <= 320, `Turntable chip out of canvas bounds: ${JSON.stringify(rz)}`);
+    assert.ok(rz.y >= 46 && rz.y + rz.h <= 320, `Turntable chip violated top/bottom inset bounds: ${JSON.stringify(rz)}`);
 }
 for (const sideCheck of [rz => rz.x < 160, rz => rz.x >= 160]) {
     const col = turnBodyRes.ringZones.filter(sideCheck).sort((a, b) => a.y - b.y);
@@ -919,44 +930,56 @@ def run_photo_helper_security_tests() -> None:
 
 def run_qml_memory_and_timer_contract_checks() -> None:
     dash_qml = DASHBOARD_QML.read_text(encoding="utf-8")
+    body3d_qml = BODY_3D_QML.read_text(encoding="utf-8")
+    progress_qml = BODY_PROGRESS_QML.read_text(encoding="utf-8")
     svc_qml = SERVICE_QML.read_text(encoding="utf-8")
 
-    # Every Image in DashboardExercisesTracker.qml must be async, uncached, and sourceSize-bounded
+    # Every user-photo Image in DashboardExercisesTracker.qml & BodyProgressPanel.qml must be async, uncached, and sourceSize-bounded
     image_blocks = []
-    for match in re.finditer(r"\bImage\s*\{", dash_qml):
-        depth = 1
-        idx = match.end()
-        while idx < len(dash_qml) and depth > 0:
-            if dash_qml[idx] == "{":
-                depth += 1
-            elif dash_qml[idx] == "}":
-                depth -= 1
-            idx += 1
-        image_blocks.append(dash_qml[match.start() : idx])
+    for src_name, qml_txt in (("DashboardExercisesTracker.qml", dash_qml), ("BodyProgressPanel.qml", progress_qml)):
+        for match in re.finditer(r"\bImage\s*\{", qml_txt):
+            depth = 1
+            idx = match.end()
+            while idx < len(qml_txt) and depth > 0:
+                if qml_txt[idx] == "{":
+                    depth += 1
+                elif qml_txt[idx] == "}":
+                    depth -= 1
+                idx += 1
+            image_blocks.append((src_name, qml_txt[match.start() : idx]))
 
-    assert len(image_blocks) >= 4, f"Expected >= 4 Image blocks, found {len(image_blocks)}"
-    for i, blk in enumerate(image_blocks):
-        assert "asynchronous: true" in blk, f"Image #{i + 1} missing asynchronous: true"
-        assert "cache: false" in blk, f"Image #{i + 1} missing cache: false"
+    assert len(image_blocks) >= 4, f"Expected >= 4 Image blocks across Dashboard+Progress, found {len(image_blocks)}"
+    for i, (src_name, blk) in enumerate(image_blocks):
+        assert "asynchronous: true" in blk, f"{src_name} Image #{i + 1} missing asynchronous: true"
+        assert "cache: false" in blk, f"{src_name} Image #{i + 1} missing cache: false"
         size_m = re.search(r"sourceSize\s*:\s*Qt\.size\(\s*(\d+)\s*,\s*(\d+)\s*\)", blk)
-        assert size_m, f"Image #{i + 1} missing bounded sourceSize: Qt.size(w, h)"
+        assert size_m, f"{src_name} Image #{i + 1} missing bounded sourceSize: Qt.size(w, h)"
         w, h = int(size_m.group(1)), int(size_m.group(2))
-        assert 0 < w <= 1024 and 0 < h <= 1024, f"Image #{i + 1} sourceSize ({w}x{h}) exceeds memory cap"
+        assert 0 < w <= 1024 and 0 < h <= 1024, f"{src_name} Image #{i + 1} sourceSize ({w}x{h}) exceeds memory cap"
 
     # Rest timer must delegate to TimerService (Timer Edgebar) with zero private restTickTimer
     assert "id: restTickTimer" not in svc_qml, "Exercise Tracker must not run an isolated restTickTimer"
     for contract in ("startCountdown(", "toggleCountdown(", "stopCountdown(", "countdownSecondsLeft"):
         assert contract in svc_qml, f"Missing TimerService sync contract: {contract}"
 
-    # Tab-jump buttons must stay removed per design contract
+    # Tab-jump buttons & retired separate Timeline tab must stay removed per design contract
     for forbidden_btn in (
         "exercisesOpenPlannerButton",
         "exercisesOpenNexusButton",
         "exercisesSyncPlannerButton",
         "exercisesExportNexusButton",
         "exercisesPlannerSyncBanner",
+        "bodyViewTimelineButton",
     ):
         assert forbidden_btn not in dash_qml, f"Removed button/banner reappeared: {forbidden_btn}"
+
+    # Timeline must live inside BodyProgressPanel.qml
+    for progress_contract in ("bodyCheckinsListView", "bodyCheckinThumbnail_", "bodyEditCheckin_", "bodyDeleteCheckin_"):
+        assert progress_contract in progress_qml, f"Combined timeline element missing in BodyProgressPanel.qml: {progress_contract}"
+
+    # Removed long composition info popup & persistent top profile bar must stay absent in Body3DMetricsPanel.qml
+    for forbidden_b3d in ("compInfoMouse", "ACSM_STATIC_GUIDE", "NAVY_UNCERTAINTY_NOTE", "ADULT_EXEMPTION_NOTE", "body3dProfileBar"):
+        assert forbidden_b3d not in body3d_qml, f"Removed Body3D element reappeared: {forbidden_b3d}"
 
 
 def main() -> None:

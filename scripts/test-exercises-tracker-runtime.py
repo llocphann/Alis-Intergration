@@ -290,6 +290,13 @@ ShellRoot {
                 dashboard.selectPage("exercisesTracker")
                 tryCompare(dashboard, "currentPageId", "exercisesTracker", 2000)
 
+                // Default Body Tracker tab must be 3D Body with Timeline merged into Progress and Profile collapsed inside 3D stage
+                check(view.bodyGalleryMode === "body3d", "Body Tracker default tab must be body3d, got " + view.bodyGalleryMode)
+                check(findChild(view, "bodyViewTimelineButton") === null, "bodyViewTimelineButton must be removed (merged into Progress)")
+                tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                check(findChild(view, "body3dProfileBar") === null, "Persistent top body3dProfileBar must be removed")
+                check(findChild(view, "body3dProfileOverlay")?.visible === false, "Integrated body3dProfileOverlay must stay hidden until clicked")
+
                 // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
                 check(view.bodyComposerOpen === false, "Body Tracker composer should start collapsed")
                 const compToggle = findChild(view, "bodyComposerToggleButton")
@@ -314,12 +321,22 @@ ShellRoot {
                     && bc2.photoVaultRel.indexOf("90_System/95_Attachments/Body_Tracker/") === 0,
                     "Body photo should auto-route to Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
 
-                wait(50)
-                const thumb = findChild(view, "bodyCheckinThumbnail_" + bc2.id)
-                check(thumb !== null, "Body check-in thumbnail Image not mounted")
+                // Combined Timeline lives inside Progress tab
+                const progressBtn = findChild(view, "bodyViewProgressButton")
+                check(progressBtn !== null, "bodyViewProgressButton missing")
+                progressBtn.clicked()
+                check(view.bodyGalleryMode === "progress", "Progress mode did not activate")
+                tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true && findChild(view, "bodyCheckinsListView")?.visible === true, 2000)
+                let thumb = null
+                tryVerify(() => {
+                    thumb = findChild(view, "bodyCheckinThumbnail_" + bc2.id)
+                    return thumb !== null
+                }, 2000)
                 check(thumb.asynchronous === true && thumb.cache === false
                     && thumb.sourceSize.width <= 280 && thumb.sourceSize.height <= 280,
                     "Thumbnail Image violated async/bounded sourceSize contract")
+                check(findChild(view, "bodyEditCheckin_" + bc2.id) !== null && findChild(view, "bodyDeleteCheckin_" + bc2.id) !== null,
+                    "Combined timeline edit/delete actions missing in Progress")
 
                 const compareBtn = findChild(view, "bodyViewCompareButton")
                 compareBtn.clicked()
@@ -332,8 +349,21 @@ ShellRoot {
                 body3dBtn.clicked()
                 check(view.bodyGalleryMode === "body3d", "Body 3D mode did not activate")
                 tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                const stageRect = findChild(view, "body3dStageRect")
+                const orbitCtrl = findChild(view, "body3dOrbitControls")
+                const profToggleTop = findChild(view, "body3dToggleProfileButton")
+                check(stageRect !== null && orbitCtrl !== null && profToggleTop !== null, "3D stage overlays missing")
+                const orbPt = orbitCtrl.mapToItem(stageRect, 0, 0)
+                const profPt = profToggleTop.mapToItem(stageRect, 0, 0)
+                check(orbPt.x > stageRect.width * 0.5 && orbPt.y >= 0 && orbPt.y <= 16,
+                    "BodyOrbitControls must be anchored top-right inside 3D stage, got x=" + orbPt.x + " y=" + orbPt.y + " stageW=" + stageRect.width)
+                check(profPt.x >= 0 && profPt.x <= 16 && profPt.y >= 0 && profPt.y <= 16 && (profPt.x + profToggleTop.width) < orbPt.x,
+                    "Profile button must sit top-left without colliding with orbit controls")
                 const man3d = findChild(view, "body3dMannequinCanvas")
                 tryVerify(() => Boolean(man3d._lastHitResult && man3d._lastHitResult.ringZones && man3d._lastHitResult.ringZones.length >= 4), 2000)
+                for (const rz of man3d._lastHitResult.ringZones) {
+                    check(rz.y >= 44, "Measurement chip overlapped top overlay controls: " + JSON.stringify(rz))
+                }
                 const initYaw = man3d.yawDeg
                 const dragTarget = man3d
                 test.mousePress(dragTarget, dragTarget.width * 0.5, dragTarget.height * 0.5, Qt.LeftButton)
@@ -362,16 +392,48 @@ ShellRoot {
                 tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
                 tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
 
-                // Invalid height & invalid circumference validation feedback
+                // Integrated Profile overlay: hidden until button clicked, validates inputs, prevents stale overwrites & pointer leaks, closes via Escape/backdrop/Done
+                const profOverlay = findChild(view, "body3dProfileOverlay")
                 const profToggle = findChild(view, "body3dToggleProfileButton")
-                if (profToggle && findChild(view, "body3dHeightField")?.visible !== true)
-                    profToggle.clicked()
+                check(profOverlay !== null && profOverlay.visible === false, "Profile overlay should be hidden before clicking button")
+                profToggle.clicked()
+                tryVerify(() => profOverlay.visible === true && findChild(view, "body3dHeightField")?.visible === true, 1500)
                 const hField = findChild(view, "body3dHeightField")
+                const byField = findChild(view, "body3dBirthYearField")
+                const errLabel = findChild(view, "body3dProfileInputError")
+                const prevBirthYear = svc.bodyProfile.birthYear
+                // Clicking Done with invalid height must keep overlay open & show validation error
                 hField.text = "10"
-                hField.commitHeight()
-                tryVerify(() => findChild(view, "body3dProfileInputError")?.visible === true, 1500)
-                hField.text = "175"
-                hField.commitHeight()
+                profToggle.clicked()
+                tryVerify(() => profOverlay.visible === true && errLabel?.visible === true, 1500)
+                // Committing valid birth year must NOT wipe active height error or clobber user's invalid draft
+                byField.text = "1996"
+                byField.commitBirthYear()
+                wait(20)
+                check(errLabel?.visible === true && hField.text === "10",
+                    "Committing valid birth year erased height error or draft: err=" + errLabel?.visible + " text=" + hField.text)
+                // Escape cancels overlay cleanly, clears error, and resyncs field text to saved value (even if focused)
+                hField.forceActiveFocus()
+                wait(20)
+                const wasComposerOpen = view.bodyComposerOpen
+                check(dashboard.handleEscape() === true && profOverlay.visible === false,
+                    "DashboardContent.handleEscape() did not close integrated profile overlay before composer")
+                // External profile update must sync into fields so opening + Done never overwrites external changes
+                svc.updateBodyProfile({ heightCm: 175, birthYear: prevBirthYear || 1995 })
+                wait(20)
+                profToggle.clicked()
+                tryVerify(() => profOverlay.visible === true && errLabel?.visible === false && hField.text === "175", 1500)
+                // Clicking outside overlay on dimmed backdrop dismisses overlay without clicking measurement chips underneath
+                view.bodyComposerOpen = false
+                wait(20)
+                test.mouseClick(stageRect, stageRect.width * 0.5, stageRect.height - 24, Qt.LeftButton)
+                tryVerify(() => profOverlay.visible === false && view.bodyComposerOpen === false, 1500)
+                // Reopen & save cleanly via Done -> preserves external birthYear
+                profToggle.clicked()
+                tryVerify(() => profOverlay.visible === true, 1500)
+                profToggle.clicked()
+                tryVerify(() => profOverlay.visible === false && svc.bodyProfile.heightCm === 175 && svc.bodyProfile.birthYear === (prevBirthYear || 1995), 1500)
+                view.bodyComposerOpen = wasComposerOpen
                 const wField = findChild(view, "bodyWaistField")
                 const saveBodyBtn = findChild(view, "bodySaveCheckinButton")
                 const preErrCnt = svc.bodyCheckins.length
@@ -399,7 +461,9 @@ ShellRoot {
                 const preSecondId = svc.dayPlan.exercises[1].id
                 svc.moveExercise(preSecondId, -1)
                 check(svc.dayPlan.exercises[0].id === preSecondId && svc.dayPlan.exercises[1].id === preFirstId, "moveExercise reorder failed")
-                findChild(view, "bodyViewTimelineButton").clicked()
+                view.confirmDeleteCheckinId = bc2.id
+                findChild(view, "bodyViewProgressButton").clicked()
+                check(view.confirmDeleteCheckinId === "", "Switching Body Tracker tabs did not clear confirmDeleteCheckinId")
 
                 view.previewCheckin = bc2
                 const modal = findChild(view, "bodyPhotoPreviewModal")
@@ -457,7 +521,7 @@ ShellRoot {
                 for (const testW of [600, 768, 880, 1382, 1728]) {
                     win.width = testW
                     wait(25)
-                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewTimelineButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
+                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
                         const tb = findChild(view, tabBtnName)
                         check(tb !== null && tb.visible === true, tabBtnName + " missing at width " + testW)
                         const pt = tb.mapToItem(bodyCard, 0, 0)
@@ -471,6 +535,78 @@ ShellRoot {
                     const exSubPt = exSubCheck.mapToItem(workoutCard, 0, 0)
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
+                }
+                // Boundary-size checks for 3D Body overlays (Profile button, Orbit controls, Profile overlay)
+                findChild(view, "bodyViewBody3dButton").clicked()
+                tryVerify(() => findChild(view, "body3dStageRect")?.visible === true, 2000)
+                view.bodyComposerOpen = false
+                for (const testW of [600, 768, 880, 1382, 1728]) {
+                    win.width = testW
+                    wait(25)
+                    const stRect = findChild(view, "body3dStageRect")
+                    const pBtn = findChild(view, "body3dToggleProfileButton")
+                    const oCtrl = findChild(view, "body3dOrbitControls")
+                    const pOv = findChild(view, "body3dProfileOverlay")
+                    check(stRect && pBtn && oCtrl && pOv, "3D overlays missing at width " + testW)
+                    const pPt = pBtn.mapToItem(stRect, 0, 0)
+                    const oPt = oCtrl.mapToItem(stRect, 0, 0)
+                    check(pPt.x >= 0 && (pPt.x + pBtn.width + 4) <= oPt.x && (oPt.x + oCtrl.width) <= (stRect.width + 1),
+                        "3D top overlays collided/overflowed at width " + testW + ": p=" + pPt.x + "+" + pBtn.width + " o=" + oPt.x + "+" + oCtrl.width + " stageW=" + stRect.width)
+                    pBtn.clicked()
+                    wait(20)
+                    const ovPt = pOv.mapToItem(stRect, 0, 0)
+                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stRect.width + 1) && (ovPt.y + pOv.height) <= (stRect.height + 1),
+                        "body3dProfileOverlay overflowed stage at width " + testW)
+                    pBtn.clicked()
+                    wait(20)
+                }
+                const shotDirFull = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
+                if (shotDirFull.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    const curManFull = findChild(view, "body3dMannequinCanvas")
+                    tryVerify(() => !curManFull._hasTurntableData || curManFull._frameReady, 2000)
+                    for (const sw of [900, 1280, 1920]) {
+                        win.width = sw
+                        wait(120)
+                        let s1 = false
+                        bodyCard.grabToImage(res => {
+                            res.saveToFile(shotDirFull + "/bt_w" + sw + "_body3d.png")
+                            s1 = true
+                        })
+                        tryVerify(() => s1, 2000)
+                    }
+                    win.width = 1280
+                    wait(80)
+                    const pBtnShot = findChild(view, "body3dToggleProfileButton")
+                    pBtnShot.clicked()
+                    wait(80)
+                    let s2 = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_profile.png")
+                        s2 = true
+                    })
+                    tryVerify(() => s2, 2000)
+                    pBtnShot.clicked()
+                    wait(40)
+                    findChild(view, "bodyViewProgressButton").clicked()
+                    tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true, 2000)
+                    wait(120)
+                    let s3 = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_progress.png")
+                        s3 = true
+                    })
+                    tryVerify(() => s3, 2000)
+                    const progFlick = findChild(view, "bodyProgressPanel")
+                    if (progFlick && progFlick.contentHeight > progFlick.height) {
+                        progFlick.contentY = Math.max(0, progFlick.contentHeight - progFlick.height)
+                        wait(80)
+                        let s4 = false
+                        bodyCard.grabToImage(res => {
+                            res.saveToFile(shotDirFull + "/bt_w1280_progress_timeline.png")
+                            s4 = true
+                        })
+                        tryVerify(() => s4, 2000)
+                    }
                 }
                 win.width = origWinW
                 wait(20)
@@ -774,7 +910,13 @@ ShellRoot {
                 check(svc.restRunning === false && svc.restRemainingSec === 0 && TimerService.countdownRunning === false && TimerService.countdownLabel === "",
                     "TimerService reset did not clear ExercisesTracker rest timer")
 
-                // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
+                // Default Body Tracker tab must be 3D Body with Timeline merged into Progress and Profile collapsed inside 3D stage
+                check(view.bodyGalleryMode === "body3d", "Body Tracker default tab must be body3d (offscreen), got " + view.bodyGalleryMode)
+                check(findChild(view, "bodyViewTimelineButton") === null, "bodyViewTimelineButton must be removed (offscreen)")
+                tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                check(findChild(view, "body3dProfileBar") === null, "Persistent top body3dProfileBar must be removed (offscreen)")
+                check(findChild(view, "body3dProfileOverlay")?.visible === false, "Integrated body3dProfileOverlay must stay hidden until clicked (offscreen)")
+
                 // 3. Body Tracker Photo Check-in (explicit path import, bounded sourceSize, Lightbox Escape, delete)
                 check(view.bodyComposerOpen === false, "Body Tracker composer should start collapsed")
                 const compToggle = findChild(view, "bodyComposerToggleButton")
@@ -799,9 +941,17 @@ ShellRoot {
                     && bc2.photoVaultRel.indexOf("90_System/95_Attachments/Body_Tracker/") === 0,
                     "Body photo should auto-route to Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
 
-                wait(50)
-                const thumb = findChild(view, "bodyCheckinThumbnail_" + bc2.id)
-                check(thumb !== null, "Body check-in thumbnail Image not mounted")
+                // Combined Timeline lives inside Progress tab
+                const progBtnOff = findChild(view, "bodyViewProgressButton")
+                check(progBtnOff !== null, "bodyViewProgressButton missing (offscreen)")
+                progBtnOff.clicked()
+                check(view.bodyGalleryMode === "progress", "Progress mode did not activate (offscreen)")
+                tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true && findChild(view, "bodyCheckinsListView")?.visible === true, 2000)
+                let thumb = null
+                tryVerify(() => {
+                    thumb = findChild(view, "bodyCheckinThumbnail_" + bc2.id)
+                    return thumb !== null
+                }, 2000)
                 check(thumb.asynchronous === true && thumb.cache === false
                     && thumb.sourceSize.width <= 280 && thumb.sourceSize.height <= 280,
                     "Thumbnail Image violated async/bounded sourceSize contract")
@@ -813,8 +963,21 @@ ShellRoot {
                 b3dBtn.clicked()
                 check(view.bodyGalleryMode === "body3d", "Body 3D mode did not activate")
                 tryVerify(() => findChild(view, "body3DMetricsPanel")?.visible === true && findChild(view, "body3dMannequinCanvas")?.visible === true, 2000)
+                const stageRectOff = findChild(view, "body3dStageRect")
+                const orbitCtrlOff = findChild(view, "body3dOrbitControls")
+                const profToggleOff = findChild(view, "body3dToggleProfileButton")
+                check(stageRectOff !== null && orbitCtrlOff !== null && profToggleOff !== null, "3D stage overlays missing (offscreen)")
+                const orbPtOff = orbitCtrlOff.mapToItem(stageRectOff, 0, 0)
+                const profPtOff = profToggleOff.mapToItem(stageRectOff, 0, 0)
+                check(orbPtOff.x > stageRectOff.width * 0.5 && orbPtOff.y >= 0 && orbPtOff.y <= 16,
+                    "BodyOrbitControls must be anchored top-right inside 3D stage (offscreen)")
+                check(profPtOff.x >= 0 && profPtOff.x <= 16 && profPtOff.y >= 0 && profPtOff.y <= 16 && (profPtOff.x + profToggleOff.width) < orbPtOff.x,
+                    "Profile button must sit top-left without colliding with orbit controls (offscreen)")
                 const man3d = findChild(view, "body3dMannequinCanvas")
                 tryVerify(() => Boolean(man3d._lastHitResult && man3d._lastHitResult.ringZones && man3d._lastHitResult.ringZones.length >= 4), 2000)
+                for (const rz of man3d._lastHitResult.ringZones) {
+                    check(rz.y >= 44, "Measurement chip overlapped top overlay controls (offscreen): " + JSON.stringify(rz))
+                }
                 const initYaw = man3d.yawDeg
                 test.mousePress(man3d, man3d.width * 0.5, man3d.height * 0.5, Qt.LeftButton)
                 test.mouseMove(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, 20)
@@ -840,7 +1003,29 @@ ShellRoot {
                 test.mouseClick(man3d, waistZone.x + waistZone.w * 0.5, waistZone.y + waistZone.h * 0.5, Qt.LeftButton)
                 tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
                 tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
-                findChild(view, "bodyViewTimelineButton").clicked()
+                // Profile overlay opens on click, blocks Done on invalid input, dismisses via Escape/backdrop without leaking clicks, and syncs external updates
+                const profOverlayOff = findChild(view, "body3dProfileOverlay")
+                check(profOverlayOff !== null && profOverlayOff.visible === false, "Profile overlay must start hidden (offscreen)")
+                profToggleOff.clicked()
+                tryVerify(() => profOverlayOff.visible === true, 1500)
+                const hFieldOff = findChild(view, "body3dHeightField")
+                const errOff = findChild(view, "body3dProfileInputError")
+                hFieldOff.text = "10"
+                profToggleOff.clicked()
+                tryVerify(() => profOverlayOff.visible === true && errOff?.visible === true, 1500)
+                check(view.handleEscape() === true && profOverlayOff.visible === false, "handleEscape() did not close integrated profile overlay")
+                svc.updateBodyProfile({ heightCm: 175 })
+                wait(20)
+                profToggleOff.clicked()
+                tryVerify(() => profOverlayOff.visible === true && errOff?.visible === false && hFieldOff.text === "175", 1500)
+                view.bodyComposerOpen = false
+                wait(20)
+                test.mouseClick(stageRectOff, stageRectOff.width * 0.5, stageRectOff.height - 24, Qt.LeftButton)
+                tryVerify(() => profOverlayOff.visible === false && view.bodyComposerOpen === false, 1500)
+                view.bodyComposerOpen = true
+                view.confirmDeleteCheckinId = bc2.id
+                findChild(view, "bodyViewProgressButton").clicked()
+                check(view.confirmDeleteCheckinId === "", "Switching Body Tracker tabs did not clear confirmDeleteCheckinId (offscreen)")
 
                 view.previewCheckin = bc2
                 const modal = findChild(view, "bodyPhotoPreviewModal")
@@ -887,7 +1072,7 @@ ShellRoot {
                 for (const testW of [600, 768, 880, 1382, 1728]) {
                     win.width = testW
                     wait(25)
-                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewTimelineButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
+                    for (const tabBtnName of ["bodyViewBody3dButton", "bodyViewCompareButton", "bodyViewProgressButton", "bodyAttachPhotoButton", "bodySaveCheckinButton", "bodyNoteField"]) {
                         const tb = findChild(view, tabBtnName)
                         check(tb !== null && tb.visible === true, tabBtnName + " missing at width " + testW)
                         const pt = tb.mapToItem(bodyCard, 0, 0)
@@ -902,35 +1087,80 @@ ShellRoot {
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
                 }
-                win.width = origWinW
-                wait(20)
-                const shotDir = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
-                if (shotDir.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
-                    b3dBtn.clicked()
-                    let curMan = null
-                    tryVerify(() => {
-                        curMan = findChild(view, "body3dMannequinCanvas")
-                        return findChild(view, "body3DMetricsPanel")?.visible === true && curMan !== null
-                    }, 2000)
-                    tryVerify(() => !curMan._hasTurntableData || curMan._frameReady, 2000)
-                    for (const sw of [900, 1280, 1920]) {
-                        win.width = sw
-                        for (const compOpen of [false, true]) {
-                            view.bodyComposerOpen = compOpen
-                            wait(260)
-                            let shotDone = false
-                            bodyCard.grabToImage(res => {
-                                res.saveToFile(shotDir + "/bt_w" + sw + "_" + (compOpen ? "open" : "closed") + ".png")
-                                shotDone = true
-                            })
-                            tryVerify(() => shotDone, 2000)
-                        }
-                    }
-                    win.width = origWinW
-                    view.bodyComposerOpen = false
-                    findChild(view, "bodyViewTimelineButton").clicked()
+                // Boundary-size checks for 3D Body overlays (Profile button, Orbit controls, Profile overlay)
+                findChild(view, "bodyViewBody3dButton").clicked()
+                tryVerify(() => findChild(view, "body3dStageRect")?.visible === true, 2000)
+                view.bodyComposerOpen = false
+                for (const testW of [600, 768, 880, 1382, 1728]) {
+                    win.width = testW
+                    wait(25)
+                    const stRect = findChild(view, "body3dStageRect")
+                    const pBtn = findChild(view, "body3dToggleProfileButton")
+                    const oCtrl = findChild(view, "body3dOrbitControls")
+                    const pOv = findChild(view, "body3dProfileOverlay")
+                    check(stRect && pBtn && oCtrl && pOv, "3D overlays missing at width " + testW)
+                    const pPt = pBtn.mapToItem(stRect, 0, 0)
+                    const oPt = oCtrl.mapToItem(stRect, 0, 0)
+                    check(pPt.x >= 0 && (pPt.x + pBtn.width + 4) <= oPt.x && (oPt.x + oCtrl.width) <= (stRect.width + 1),
+                        "3D top overlays collided/overflowed at width " + testW + ": p=" + pPt.x + "+" + pBtn.width + " o=" + oPt.x + "+" + oCtrl.width + " stageW=" + stRect.width)
+                    pBtn.clicked()
+                    wait(20)
+                    const ovPt = pOv.mapToItem(stRect, 0, 0)
+                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stRect.width + 1) && (ovPt.y + pOv.height) <= (stRect.height + 1),
+                        "body3dProfileOverlay overflowed stage at width " + testW)
+                    pBtn.clicked()
                     wait(20)
                 }
+                const shotDirFull = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
+                if (shotDirFull.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    const curManFull = findChild(view, "body3dMannequinCanvas")
+                    tryVerify(() => !curManFull._hasTurntableData || curManFull._frameReady, 2000)
+                    for (const sw of [900, 1280, 1920]) {
+                        win.width = sw
+                        wait(120)
+                        let s1 = false
+                        bodyCard.grabToImage(res => {
+                            res.saveToFile(shotDirFull + "/bt_w" + sw + "_body3d.png")
+                            s1 = true
+                        })
+                        tryVerify(() => s1, 2000)
+                    }
+                    win.width = 1280
+                    wait(80)
+                    const pBtnShot = findChild(view, "body3dToggleProfileButton")
+                    pBtnShot.clicked()
+                    wait(80)
+                    let s2 = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_profile.png")
+                        s2 = true
+                    })
+                    tryVerify(() => s2, 2000)
+                    pBtnShot.clicked()
+                    wait(40)
+                    findChild(view, "bodyViewProgressButton").clicked()
+                    tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true, 2000)
+                    wait(120)
+                    let s3 = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_progress.png")
+                        s3 = true
+                    })
+                    tryVerify(() => s3, 2000)
+                    const progFlick = findChild(view, "bodyProgressPanel")
+                    if (progFlick && progFlick.contentHeight > progFlick.height) {
+                        progFlick.contentY = Math.max(0, progFlick.contentHeight - progFlick.height)
+                        wait(80)
+                        let s4 = false
+                        bodyCard.grabToImage(res => {
+                            res.saveToFile(shotDirFull + "/bt_w1280_progress_timeline.png")
+                            s4 = true
+                        })
+                        tryVerify(() => s4, 2000)
+                    }
+                }
+                win.width = origWinW
+                wait(20)
                 check(Math.abs(view.colBorder.a - 0.07) < 0.015,
                     "Exercises Tracker colBorder alpha does not match Spaced Repetition (0.07): " + view.colBorder.a)
 
@@ -968,7 +1198,7 @@ ShellRoot {
                     "ExercisesTracker.applySplitPreset failed")
                 svc.updatePreferences({
                     defaultSets: 3,
-                    defaultGalleryMode: "timeline",
+                    defaultGalleryMode: "body3d",
                     showBodyMetrics: true,
                     bodyPhotosStorageMode: "auto",
                     bodyPhotosCustomDir: ""
@@ -1115,7 +1345,13 @@ def main() -> None:
         et_state_dir = private / "state/quickshell/user/exercises-tracker"
         et_state_dir.mkdir(parents=True)
         (et_state_dir / "state.json").write_text(
-            json.dumps({"schemaVersion": 1, "legacyFixtureMarker": "keep-intact", "days": {}, "bodyCheckins": []}),
+            json.dumps({
+                "schemaVersion": 1,
+                "legacyFixtureMarker": "keep-intact",
+                "preferences": {"defaultGalleryMode": "timeline"},
+                "days": {},
+                "bodyCheckins": [],
+            }),
             encoding="utf-8",
         )
 

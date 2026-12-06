@@ -41,7 +41,7 @@ SettingsCardSection {
         workoutReminderMinutes: 15,
         bodyPhotosStorageMode: "auto",
         bodyPhotosCustomDir: "",
-        defaultGalleryMode: "timeline",
+        defaultGalleryMode: "body3d",
         showBodyMetrics: true,
         syncWeightWithJournal: true
     })
@@ -404,11 +404,13 @@ SettingsCardSection {
 
             ConfigSelectionArray {
                 objectName: "exercisesSettingsGalleryModeSelector"
-                currentValue: String(root.prefs.defaultGalleryMode ?? "timeline")
+                currentValue: {
+                    const m = String(root.prefs.defaultGalleryMode ?? "body3d")
+                    return (m === "compare" || m === "progress" || m === "body3d") ? m : "body3d"
+                }
                 onSelected: value => root.setPref("defaultGalleryMode", value)
                 options: [
-                    { displayName: Translation.tr("Body 3D"), icon: "accessibility_new", value: "body3d" },
-                    { displayName: Translation.tr("Timeline"), icon: "view_agenda", value: "timeline" },
+                    { displayName: Translation.tr("3D Body"), icon: "accessibility_new", value: "body3d" },
                     { displayName: Translation.tr("Compare"), icon: "compare", value: "compare" },
                     { displayName: Translation.tr("Progress"), icon: "monitoring", value: "progress" }
                 ]

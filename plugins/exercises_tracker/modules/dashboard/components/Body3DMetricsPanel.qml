@@ -33,8 +33,75 @@ Flickable {
     readonly property var metrics: root.backend?.latestBodyMetrics ?? ({})
     readonly property var trend: root.backend?.bodyTrendMatrix ?? ({ available: false })
     property string selectedZone: ""
-    property bool profileEditorOpen: !(Number(profile?.heightCm ?? 0) > 0)
-    property string profileInputError: ""
+    property bool profileEditorOpen: false
+    property string _heightError: ""
+    property string _birthYearError: ""
+    property bool _cancellingProfile: false
+    readonly property string profileInputError: body3dPanel._heightError.length > 0
+        ? body3dPanel._heightError
+        : body3dPanel._birthYearError
+
+    function syncProfileFields(): void {
+        const p = body3dPanel.profile
+        const hTxt = Number(p?.heightCm) > 0 ? String(p.heightCm) : ""
+        const byTxt = Number(p?.birthYear) > 0 ? String(p.birthYear) : ""
+        if (profileHeightField.text !== hTxt)
+            profileHeightField.text = hTxt
+        if (profileBirthYearField.text !== byTxt)
+            profileBirthYearField.text = byTxt
+    }
+
+    function openProfileEditor(): void {
+        body3dPanel._heightError = ""
+        body3dPanel._birthYearError = ""
+        body3dPanel.syncProfileFields()
+        body3dPanel.profileEditorOpen = true
+    }
+
+    function cancelProfileEditor(): void {
+        body3dPanel._cancellingProfile = true
+        body3dPanel._heightError = ""
+        body3dPanel._birthYearError = ""
+        body3dPanel.syncProfileFields()
+        profileHeightField.focus = false
+        profileBirthYearField.focus = false
+        body3dPanel.profileEditorOpen = false
+        body3dPanel._cancellingProfile = false
+    }
+
+    function commitAndCloseProfileEditor(): bool {
+        const okH = profileHeightField.commitHeight()
+        const okBy = profileBirthYearField.commitBirthYear()
+        if (!okH || !okBy)
+            return false
+        profileHeightField.focus = false
+        profileBirthYearField.focus = false
+        body3dPanel.profileEditorOpen = false
+        return true
+    }
+
+    onProfileChanged: {
+        if (!profileHeightField.activeFocus && body3dPanel._heightError.length === 0) {
+            const hTxt = Number(body3dPanel.profile?.heightCm) > 0 ? String(body3dPanel.profile.heightCm) : ""
+            if (profileHeightField.text !== hTxt)
+                profileHeightField.text = hTxt
+        }
+        if (!profileBirthYearField.activeFocus && body3dPanel._birthYearError.length === 0) {
+            const byTxt = Number(body3dPanel.profile?.birthYear) > 0 ? String(body3dPanel.profile.birthYear) : ""
+            if (profileBirthYearField.text !== byTxt)
+                profileBirthYearField.text = byTxt
+        }
+    }
+
+    onProfileEditorOpenChanged: {
+        if (body3dPanel.profileEditorOpen) {
+            body3dPanel._heightError = ""
+            body3dPanel._birthYearError = ""
+            body3dPanel.syncProfileFields()
+        }
+    }
+
+    Component.onCompleted: body3dPanel.syncProfileFields()
 
     function _severityColor(sev: string): color {
         if (sev === "good")
@@ -56,200 +123,6 @@ Flickable {
         id: body3dCol
         width: body3dPanel.width
         spacing: 8
-
-        // Profile Setup Bar (Age / Birth Year, Gender, Height cm, BMI Standard)
-        Rectangle {
-            objectName: "body3dProfileBar"
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            implicitHeight: profileBarCol.implicitHeight + 14
-            radius: Appearance.rounding.small
-            color: root.colCardElevated
-            border.width: 0
-
-            ColumnLayout {
-                id: profileBarCol
-                anchors.fill: parent
-                anchors.margins: 7
-                spacing: 6
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    spacing: 6
-
-                    MaterialSymbol {
-                        text: "person"
-                        iconSize: 16
-                        color: root.colAccent
-                    }
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: {
-                            const p = body3dPanel.profile
-                            const g = p.gender === "female" ? Translation.tr("Female") : Translation.tr("Male")
-                            const h = Number(p.heightCm) > 0 ? (Math.round(p.heightCm * 10) / 10 + " cm") : Translation.tr("Height unset")
-                            const age = BodyMetrics.computeAge(p.birthYear, 0)
-                            const ageTxt = age > 0 ? (age + "y") : Translation.tr("18+ adult")
-                            const stdTxt = p.bmiStandard === "who" ? "WHO" : "Asian"
-                            const w = Number(body3dPanel.snapshot.weightKg) > 0
-                                ? (" · " + root.formatWeightDisplay(body3dPanel.snapshot.weightKg, 1))
-                                : ""
-                            return g + " · " + h + " · " + ageTxt + " · " + stdTxt + w
-                        }
-                        font.pixelSize: Appearance.font.pixelSize.smallest
-                        font.weight: Font.DemiBold
-                        color: root.colText
-                        elide: Text.ElideRight
-                    }
-
-                    PillButton {
-                        objectName: "body3dToggleProfileButton"
-                        implicitHeight: 26
-                        toggled: body3dPanel.profileEditorOpen
-                        iconName: "tune"
-                        label: body3dPanel.profileEditorOpen ? Translation.tr("Done") : Translation.tr("Profile")
-                        onClicked: body3dPanel.profileEditorOpen = !body3dPanel.profileEditorOpen
-                    }
-                }
-
-                Flow {
-                    visible: body3dPanel.profileEditorOpen
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    PillButton {
-                        implicitHeight: 28
-                        toggled: body3dPanel.profile.gender === "male"
-                        label: Translation.tr("Male")
-                        onClicked: root.backend?.updateBodyProfile({ gender: "male" })
-                    }
-
-                    PillButton {
-                        implicitHeight: 28
-                        toggled: body3dPanel.profile.gender === "female"
-                        label: Translation.tr("Female")
-                        onClicked: root.backend?.updateBodyProfile({ gender: "female" })
-                    }
-
-                    PillButton {
-                        implicitHeight: 28
-                        toggled: body3dPanel.profile.bmiStandard !== "who"
-                        label: Translation.tr("Asian BMI")
-                        onClicked: root.backend?.updateBodyProfile({ bmiStandard: "asian" })
-                        StyledToolTip { text: Translation.tr("Asia-Pacific IDI & WPRO (2000) BMI thresholds") }
-                    }
-
-                    PillButton {
-                        implicitHeight: 28
-                        toggled: body3dPanel.profile.bmiStandard === "who"
-                        label: Translation.tr("WHO BMI")
-                        onClicked: root.backend?.updateBodyProfile({ bmiStandard: "who" })
-                        StyledToolTip { text: Translation.tr("International WHO BMI thresholds") }
-                    }
-
-                    Rectangle {
-                        implicitHeight: 28
-                        implicitWidth: 96
-                        radius: 8
-                        color: root.colInputBg
-                        TextInput {
-                            id: profileHeightField
-                            objectName: "body3dHeightField"
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: root.colText
-                            text: Number(body3dPanel.profile.heightCm) > 0 ? String(body3dPanel.profile.heightCm) : ""
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            function commitHeight(): void {
-                                const raw = String(text ?? "").trim()
-                                if (!raw.length) {
-                                    body3dPanel.profileInputError = ""
-                                    return
-                                }
-                                const h = Number(raw.replace(",", "."))
-                                if (Number.isFinite(h) && h >= 50 && h <= 250) {
-                                    body3dPanel.profileInputError = ""
-                                    root.backend?.updateBodyProfile({ heightCm: h })
-                                } else {
-                                    body3dPanel.profileInputError = Translation.tr("Height must be between 50 and 250 cm")
-                                }
-                            }
-                            onAccepted: commitHeight()
-                            onEditingFinished: commitHeight()
-                            StyledText {
-                                anchors.fill: parent
-                                verticalAlignment: Text.AlignVCenter
-                                visible: !profileHeightField.text.length && !profileHeightField.activeFocus
-                                text: Translation.tr("Height cm")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        implicitHeight: 28
-                        implicitWidth: 92
-                        radius: 8
-                        color: root.colInputBg
-                        TextInput {
-                            id: profileBirthYearField
-                            objectName: "body3dBirthYearField"
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: root.colText
-                            text: Number(body3dPanel.profile.birthYear) > 0 ? String(body3dPanel.profile.birthYear) : ""
-                            inputMethodHints: Qt.ImhDigitsOnly
-                            function commitBirthYear(): void {
-                                const raw = String(text ?? "").trim()
-                                if (!raw.length) {
-                                    body3dPanel.profileInputError = ""
-                                    return
-                                }
-                                const maxYr = new Date().getFullYear()
-                                const yr = Math.round(Number(raw))
-                                if (/^\d+$/.test(raw) && Number.isFinite(yr) && yr >= 1900 && yr <= maxYr) {
-                                    body3dPanel.profileInputError = ""
-                                    root.backend?.updateBodyProfile({ birthYear: yr })
-                                } else {
-                                    body3dPanel.profileInputError = Translation.tr("Birth year must be between 1900 and %1").arg(maxYr)
-                                }
-                            }
-                            onAccepted: commitBirthYear()
-                            onEditingFinished: commitBirthYear()
-                            StyledText {
-                                anchors.fill: parent
-                                verticalAlignment: Text.AlignVCenter
-                                visible: !profileBirthYearField.text.length && !profileBirthYearField.activeFocus
-                                text: Translation.tr("Birth year")
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colSubtext
-                            }
-                        }
-                    }
-                }
-
-                StyledText {
-                    objectName: "body3dProfileInputError"
-                    visible: body3dPanel.profileEditorOpen && body3dPanel.profileInputError.length > 0
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    wrapMode: Text.WordWrap
-                    text: body3dPanel.profileInputError
-                    font.pixelSize: Appearance.font.pixelSize.smallest
-                    color: root.colErrorText
-                }
-            }
-        }
 
         // Adult Exemption / Validation Error Banner (if < 18 or out-of-domain circumferences)
         Rectangle {
@@ -299,11 +172,14 @@ Flickable {
                 spacing: 6
 
                 Rectangle {
+                    id: body3dStageRect
+                    objectName: "body3dStageRect"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    implicitHeight: Math.max(300, Math.min(440, Math.round(width * 0.9)))
+                    implicitHeight: Math.max(350, Math.min(500, Math.round(width * 1.02)))
                     radius: Appearance.rounding.small
                     color: root.colCard
+                    clip: true
 
                     LocalComp.BodyMannequin3DCanvas {
                         id: bodyMannequin3d
@@ -312,6 +188,8 @@ Flickable {
                         mode: "body"
                         gender: String(body3dPanel.profile.gender || "male")
                         showMeasurements: true
+                        chipTopInsetLeft: 46
+                        chipTopInsetRight: 46
                         selectedZone: body3dPanel.selectedZone
                         measurements: ({
                             neckCm: Number(body3dPanel.snapshot.neckCm) || 0,
@@ -336,15 +214,333 @@ Flickable {
                         }
                     }
 
+                    // Integrated Profile trigger button (top-left inside 3D model stage)
+                    PillButton {
+                        id: profileToggleBtn
+                        objectName: "body3dToggleProfileButton"
+                        z: 12
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.topMargin: 8
+                        anchors.leftMargin: 8
+                        implicitHeight: 30
+                        buttonRadius: 15
+                        toggled: body3dPanel.profileEditorOpen
+                        iconName: body3dPanel.profileEditorOpen ? "check" : "person"
+                        label: body3dPanel.profileEditorOpen
+                            ? Translation.tr("Done")
+                            : (body3dStageRect.width >= 300 ? Translation.tr("Profile") : "")
+                        onClicked: {
+                            if (body3dPanel.profileEditorOpen)
+                                body3dPanel.commitAndCloseProfileEditor()
+                            else
+                                body3dPanel.openProfileEditor()
+                        }
+                        StyledToolTip {
+                            text: body3dPanel.profileEditorOpen
+                                ? Translation.tr("Save & close profile editor")
+                                : Translation.tr("Edit body profile")
+                        }
+                    }
+
+                    // 3D Orbit rotation controls (top-right inside 3D model stage)
                     LocalComp.BodyOrbitControls {
+                        id: bodyOrbitControls
+                        objectName: "body3dOrbitControls"
+                        z: 5
                         target: bodyMannequin3d
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 8
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.topMargin: 8
+                        anchors.rightMargin: 8
                         surfaceColor: root.colCardElevated
                         iconColor: root.colText
                         hoverColor: root.colCardHover
                         accentColor: root.colAccent
+                    }
+
+                    // Dimmed scrim behind the on-demand Profile overlay (blocks canvas clicks & dismisses on outside click)
+                    Rectangle {
+                        id: profileBackdrop
+                        objectName: "body3dProfileBackdrop"
+                        anchors.fill: parent
+                        radius: parent.radius
+                        z: 8
+                        visible: body3dPanel.profileEditorOpen
+                        color: ColorUtils.applyAlpha(
+                            root.isDarkSurface ? "#000000" : "#0f172a",
+                            root.isDarkSurface ? 0.56 : 0.28
+                        )
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            preventStealing: true
+                            onClicked: body3dPanel.cancelProfileEditor()
+                        }
+                    }
+
+                    // On-demand Profile editor overlay integrated inside the 3D model stage
+                    Rectangle {
+                        id: profileOverlay
+                        objectName: "body3dProfileOverlay"
+                        visible: body3dPanel.profileEditorOpen
+                        z: 10
+                        anchors.top: profileToggleBtn.bottom
+                        anchors.topMargin: 6
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        implicitHeight: profileOverlayCol.implicitHeight + 16
+                        height: Math.min(Math.max(80, parent.height - profileToggleBtn.height - 22), implicitHeight)
+                        radius: Appearance.rounding.small
+                        color: ColorUtils.applyAlpha(root.colSurfaceBase, 1.0)
+                        border.width: 1
+                        border.color: root.colInputBorder
+                        clip: true
+
+                        MouseArea {
+                            anchors.fill: parent
+                            preventStealing: true
+                        }
+
+                        ColumnLayout {
+                            id: profileOverlayCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 8
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 6
+
+                                MaterialSymbol {
+                                    text: "person"
+                                    iconSize: 15
+                                    color: root.colAccent
+                                }
+
+                                StyledText {
+                                    objectName: "body3dProfileSummaryText"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: {
+                                        const p = body3dPanel.profile
+                                        const g = p.gender === "female" ? Translation.tr("Female") : Translation.tr("Male")
+                                        const h = Number(p.heightCm) > 0 ? (Math.round(p.heightCm * 10) / 10 + " cm") : Translation.tr("Height unset")
+                                        const age = BodyMetrics.computeAge(p.birthYear, 0)
+                                        const ageTxt = age > 0 ? (age + "y") : Translation.tr("18+ adult")
+                                        const stdTxt = p.bmiStandard === "who" ? "WHO" : "Asian"
+                                        const w = Number(body3dPanel.snapshot.weightKg) > 0
+                                            ? (" · " + root.formatWeightDisplay(body3dPanel.snapshot.weightKg, 1))
+                                            : ""
+                                        return g + " · " + h + " · " + ageTxt + " · " + stdTxt + w
+                                    }
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    font.weight: Font.DemiBold
+                                    color: root.colText
+                                    elide: Text.ElideRight
+                                }
+
+                                RippleButton {
+                                    objectName: "body3dCancelProfileButton"
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    buttonRadius: 11
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: body3dPanel.cancelProfileEditor()
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            text: "close"
+                                            iconSize: 14
+                                            color: root.colSubtext
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Cancel") }
+                                }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                PillButton {
+                                    implicitHeight: 28
+                                    toggled: body3dPanel.profile.gender === "male"
+                                    label: Translation.tr("Male")
+                                    onClicked: root.backend?.updateBodyProfile({ gender: "male" })
+                                }
+
+                                PillButton {
+                                    implicitHeight: 28
+                                    toggled: body3dPanel.profile.gender === "female"
+                                    label: Translation.tr("Female")
+                                    onClicked: root.backend?.updateBodyProfile({ gender: "female" })
+                                }
+
+                                PillButton {
+                                    implicitHeight: 28
+                                    toggled: body3dPanel.profile.bmiStandard !== "who"
+                                    label: Translation.tr("Asian BMI")
+                                    onClicked: root.backend?.updateBodyProfile({ bmiStandard: "asian" })
+                                    StyledToolTip { text: Translation.tr("Asia-Pacific IDI & WPRO (2000) BMI thresholds") }
+                                }
+
+                                PillButton {
+                                    implicitHeight: 28
+                                    toggled: body3dPanel.profile.bmiStandard === "who"
+                                    label: Translation.tr("WHO BMI")
+                                    onClicked: root.backend?.updateBodyProfile({ bmiStandard: "who" })
+                                    StyledToolTip { text: Translation.tr("International WHO BMI thresholds") }
+                                }
+
+                                Rectangle {
+                                    implicitHeight: 28
+                                    implicitWidth: 100
+                                    radius: 8
+                                    color: root.colInputBg
+                                    border.width: profileHeightField.activeFocus ? 1.5 : 1
+                                    border.color: body3dPanel._heightError.length > 0
+                                        ? root.colErrorText
+                                        : (profileHeightField.activeFocus ? root.colAccent : root.colInputBorder)
+                                    TextInput {
+                                        id: profileHeightField
+                                        objectName: "body3dHeightField"
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 24
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                        color: root.colText
+                                        selectByMouse: true
+                                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                        function commitHeight(): bool {
+                                            if (body3dPanel._cancellingProfile)
+                                                return true
+                                            const raw = String(text ?? "").trim()
+                                            if (!raw.length) {
+                                                body3dPanel._heightError = ""
+                                                return true
+                                            }
+                                            const h = Number(raw.replace(",", "."))
+                                            if (Number.isFinite(h) && h >= 50 && h <= 250) {
+                                                body3dPanel._heightError = ""
+                                                if (Math.abs(h - (Number(body3dPanel.profile?.heightCm) || 0)) > 0.001)
+                                                    root.backend?.updateBodyProfile({ heightCm: h })
+                                                return true
+                                            }
+                                            body3dPanel._heightError = Translation.tr("Height must be between 50 and 250 cm")
+                                            return false
+                                        }
+                                        onAccepted: commitHeight()
+                                        onEditingFinished: commitHeight()
+                                        Keys.onEscapePressed: event => {
+                                            body3dPanel.cancelProfileEditor()
+                                            event.accepted = true
+                                        }
+                                        StyledText {
+                                            anchors.fill: parent
+                                            verticalAlignment: Text.AlignVCenter
+                                            visible: !profileHeightField.text.length && !profileHeightField.activeFocus
+                                            text: Translation.tr("Height cm")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
+                                    }
+                                    StyledText {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 7
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: profileHeightField.text.length > 0
+                                        text: "cm"
+                                        font.pixelSize: 10
+                                        color: root.colSubtext
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitHeight: 28
+                                    implicitWidth: 96
+                                    radius: 8
+                                    color: root.colInputBg
+                                    border.width: profileBirthYearField.activeFocus ? 1.5 : 1
+                                    border.color: body3dPanel._birthYearError.length > 0
+                                        ? root.colErrorText
+                                        : (profileBirthYearField.activeFocus ? root.colAccent : root.colInputBorder)
+                                    TextInput {
+                                        id: profileBirthYearField
+                                        objectName: "body3dBirthYearField"
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 22
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                        color: root.colText
+                                        selectByMouse: true
+                                        inputMethodHints: Qt.ImhDigitsOnly
+                                        function commitBirthYear(): bool {
+                                            if (body3dPanel._cancellingProfile)
+                                                return true
+                                            const raw = String(text ?? "").trim()
+                                            if (!raw.length) {
+                                                body3dPanel._birthYearError = ""
+                                                return true
+                                            }
+                                            const maxYr = new Date().getFullYear()
+                                            const yr = Math.round(Number(raw))
+                                            if (/^\d+$/.test(raw) && Number.isFinite(yr) && yr >= 1900 && yr <= maxYr) {
+                                                body3dPanel._birthYearError = ""
+                                                if (yr !== (Number(body3dPanel.profile?.birthYear) || 0))
+                                                    root.backend?.updateBodyProfile({ birthYear: yr })
+                                                return true
+                                            }
+                                            body3dPanel._birthYearError = Translation.tr("Birth year must be between 1900 and %1").arg(maxYr)
+                                            return false
+                                        }
+                                        onAccepted: commitBirthYear()
+                                        onEditingFinished: commitBirthYear()
+                                        Keys.onEscapePressed: event => {
+                                            body3dPanel.cancelProfileEditor()
+                                            event.accepted = true
+                                        }
+                                        StyledText {
+                                            anchors.fill: parent
+                                            verticalAlignment: Text.AlignVCenter
+                                            visible: !profileBirthYearField.text.length && !profileBirthYearField.activeFocus
+                                            text: Translation.tr("Birth year")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
+                                    }
+                                    StyledText {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 7
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: profileBirthYearField.text.length > 0
+                                        text: "yr"
+                                        font.pixelSize: 10
+                                        color: root.colSubtext
+                                    }
+                                }
+                            }
+
+                            StyledText {
+                                objectName: "body3dProfileInputError"
+                                visible: body3dPanel.profileEditorOpen && body3dPanel.profileInputError.length > 0
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.WordWrap
+                                text: body3dPanel.profileInputError
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                color: root.colErrorText
+                            }
+                        }
                     }
                 }
             }
@@ -367,44 +563,14 @@ Flickable {
                 anchors.margins: 7
                 spacing: 6
 
-                RowLayout {
+                StyledText {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    spacing: 6
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: Translation.tr("Body Composition (Estimated)")
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        font.weight: Font.DemiBold
-                        color: root.colText
-                        elide: Text.ElideRight
-                    }
-
-                    Item {
-                        Layout.preferredWidth: 20
-                        Layout.preferredHeight: 20
-
-                        MaterialSymbol {
-                            anchors.centerIn: parent
-                            text: "info"
-                            iconSize: 15
-                            color: compInfoMouse.containsMouse ? root.colAccent : root.colSubtext
-                        }
-
-                        MouseArea {
-                            id: compInfoMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.NoButton
-                            StyledToolTip {
-                                text: (body3dPanel.metrics?.waistGuide ?? BodyMetrics.waistMeasurementGuide(body3dPanel.profile.gender))
-                                    + "\n\n" + BodyMetrics.ACSM_STATIC_GUIDE
-                                    + "\n\n" + BodyMetrics.NAVY_UNCERTAINTY_NOTE + " " + BodyMetrics.ADULT_EXEMPTION_NOTE
-                            }
-                        }
-                    }
+                    text: Translation.tr("Body Composition (Estimated)")
+                    font.pixelSize: Appearance.font.pixelSize.smaller
+                    font.weight: Font.DemiBold
+                    color: root.colText
+                    elide: Text.ElideRight
                 }
 
                 GridLayout {

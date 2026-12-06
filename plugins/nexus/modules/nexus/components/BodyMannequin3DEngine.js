@@ -699,13 +699,15 @@ function _strokeRingSide(ctx, layout, frontSide, backAlpha) {
     ctx.restore();
 }
 
-function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg) {
+function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, topInsetLeft, topInsetRight) {
     var ringHitZones = [];
     if (!ringLayouts || ringLayouts.length === 0)
         return ringHitZones;
 
     var boxW = chipW;
     var minGapY = 5;
+    var minTopLeft = Math.max(4, Number(topInsetLeft) || 4);
+    var minTopRight = Math.max(4, Number(topInsetRight) || 4);
     var sideBuckets = { left: [], right: [] };
 
     for (var rf = 0; rf < ringLayouts.length; rf++) {
@@ -723,7 +725,8 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
         var hasVal = rl.value > 0;
         var boxH = (hasVal || rl.selected) ? 30 : 24;
         var bx = onRight ? (width - 8 - boxW) : 8;
-        var byRaw = _clamp(edgePt.sy - boxH * 0.5, 4, height - boxH - 4);
+        var minSideTop = onRight ? minTopRight : minTopLeft;
+        var byRaw = _clamp(edgePt.sy - boxH * 0.5, minSideTop, Math.max(minSideTop, height - boxH - 4));
         var entry = { rl: rl, onRight: onRight, edgePt: edgePt, bx: bx, by: byRaw, boxH: boxH, hasVal: hasVal };
         if (onRight)
             sideBuckets.right.push(entry);
@@ -731,8 +734,10 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
             sideBuckets.left.push(entry);
     }
 
-    function resolveSideStack(items) {
+    function resolveSideStack(items, minTop) {
         items.sort(function(a, b) { return a.by - b.by; });
+        if (items.length > 0 && items[0].by < minTop)
+            items[0].by = minTop;
         for (var idx = 1; idx < items.length; idx++) {
             var minY = items[idx - 1].by + items[idx - 1].boxH + minGapY;
             if (items[idx].by < minY)
@@ -740,16 +745,16 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
         }
         if (items.length > 0) {
             var last = items[items.length - 1];
-            last.by = Math.min(Math.max(4, height - last.boxH - 4), last.by);
+            last.by = Math.min(Math.max(minTop, height - last.boxH - 4), last.by);
             for (var rev = items.length - 2; rev >= 0; rev--) {
                 var maxAllowed = items[rev + 1].by - items[rev].boxH - minGapY;
                 if (items[rev].by > maxAllowed)
-                    items[rev].by = Math.max(4, maxAllowed);
+                    items[rev].by = Math.max(minTop, maxAllowed);
             }
         }
     }
-    resolveSideStack(sideBuckets.left);
-    resolveSideStack(sideBuckets.right);
+    resolveSideStack(sideBuckets.left, minTopLeft);
+    resolveSideStack(sideBuckets.right, minTopRight);
 
     var placedAll = sideBuckets.left.concat(sideBuckets.right);
     for (var pl = 0; pl < placedAll.length; pl++) {
@@ -1016,7 +1021,7 @@ function paintTurntableOverlay(ctx, width, height, opts) {
     }
 
     var ringHitZones = showRings
-        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg)
+        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight)
         : [];
 
     return {
@@ -1071,12 +1076,12 @@ function paintMannequin(ctx, width, height, opts) {
     var selectedZone = String(options.selectedZone || "").trim();
 
     var chipW = Math.round(_clamp(width * 0.22, 78, 112));
-    var padX = showRings ? (chipW + 16) : Math.min(width * 0.08, 22);
+    var padX = showRings ? (chipW + 10) : Math.min(width * 0.06, 16);
     var usableW = Math.max(40, width - padX * 2);
-    var usableH = Math.max(60, height - 24);
+    var usableH = Math.max(60, height - 10);
     var scale = Math.min(usableW / 1.65, usableH / 3.45);
     var cx = width * 0.5;
-    var cy = height * 0.51;
+    var cy = height * 0.505;
 
     // Ground soft radial shadow directly below soles (no outlined pedestal)
     var floorY = Math.min(height - 10, cy + 1.62 * scale);
@@ -1463,7 +1468,7 @@ function paintMannequin(ctx, width, height, opts) {
 
     // Front halves of measurement rings & clean non-overlapping chips on top
     var ringHitZones = showRings
-        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg)
+        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight)
         : [];
 
     return {

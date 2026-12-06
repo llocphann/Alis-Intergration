@@ -959,9 +959,11 @@ ColumnLayout {
 
                 ExComp.BodyOrbitControls {
                     target: exAnatomyCanvas
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 8
+                    z: 5
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 8
+                    anchors.rightMargin: 8
                     surfaceColor: root.cardSubtleBg
                     iconColor: root.textSecondary
                     hoverColor: root.journalSubSurfaceBg

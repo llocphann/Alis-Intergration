@@ -302,7 +302,7 @@ function normalizePreferences(raw) {
     out.bodyPhotosCustomDir = String(src.bodyPhotosCustomDir || "").trim().slice(0, 500);
     out.defaultGalleryMode = (src.defaultGalleryMode === "compare" || src.defaultGalleryMode === "progress" || src.defaultGalleryMode === "body3d")
         ? src.defaultGalleryMode
-        : "timeline";
+        : "body3d";
     out.showBodyMetrics = src.showBodyMetrics !== false;
     out.demoMode = src.demoMode === "vault" ? "vault" : "clean";
     out.syncWeightWithJournal = src.syncWeightWithJournal !== false;
