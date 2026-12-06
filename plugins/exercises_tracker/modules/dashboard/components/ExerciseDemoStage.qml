@@ -24,8 +24,9 @@ Rectangle {
     property var secondaryMuscles: []
     property string gender: "male"
     readonly property string _normalizedGender: String(root.gender || "").trim().toLowerCase() === "female" ? "female" : "male"
-    property bool showCues: true
+    property bool showCues: false
     property bool playing: true
+    readonly property bool effectivePlaying: root.playing && !root.showCues
     property bool externalPlayingControl: false
     property bool allowExpand: true
     property bool prefer3DArchetype: false
@@ -198,8 +199,13 @@ Rectangle {
     readonly property int _activeSheetFrameIdx: {
         if (!root.usingDemo3dSheet)
             return 0
-        if (!root.playing && root.pinCount > 0 && root.pins[root.clampedStepIndex]) {
-            const ph = Math.max(0, Math.min(1, Number(root.pins[root.clampedStepIndex].phase) || 0))
+        if (!root.effectivePlaying && root.pinCount > 0 && root.pins[root.clampedStepIndex]) {
+            const pin = root.pins[root.clampedStepIndex]
+            if (pin.sheetPhase !== undefined && Number.isFinite(Number(pin.sheetPhase))) {
+                const wrap = ((Number(pin.sheetPhase) % 1) + 1) % 1
+                return Math.max(0, Math.min(root._sheetFrames - 1, Math.round(wrap * root._sheetFrames) % root._sheetFrames))
+            }
+            const ph = Math.max(0, Math.min(1, Number(pin.phase) || 0))
             const peakIdx = Math.max(1, Math.floor(root._sheetFrames / 2))
             return Math.max(0, Math.min(root._sheetFrames - 1, Math.round(ph * peakIdx)))
         }
@@ -503,7 +509,7 @@ Rectangle {
         id: animTimer
         interval: 33
         repeat: true
-        running: root.visible && root.playing && root.effectiveSourceMode === "clean"
+        running: root.visible && root.effectivePlaying && root.effectiveSourceMode === "clean"
         onTriggered: {
             root._phase = (root._phase + 0.014) % 1.0
             demoCanvas.requestPaint()
@@ -514,7 +520,7 @@ Rectangle {
         id: demo3dSheetTimer
         interval: root._sheetFrameMs
         repeat: true
-        running: root.visible && root.playing && root.usingDemo3dSheet
+        running: root.visible && root.effectivePlaying && root.usingDemo3dSheet
         onTriggered: {
             root._demo3dFrameIdx = (root._demo3dFrameIdx + 1) % root._sheetFrames
         }
@@ -597,25 +603,34 @@ Rectangle {
                 implicitHeight: 24
                 implicitWidth: 26
                 buttonRadius: 7
-                toggled: root.playing
+                toggled: root.effectivePlaying
                 colBackground: root.pillBgColor
                 colBackgroundHover: root.pillHoverColor
                 colBackgroundToggled: root.pillToggledColor
                 colBackgroundToggledHover: root.pillToggledHoverColor
                 onClicked: {
-                    root.togglePlayRequested()
-                    if (!root.externalPlayingControl)
-                        root.playing = !root.playing
+                    if (root.showCues) {
+                        root.showCues = false
+                        if (!root.playing) {
+                            root.togglePlayRequested()
+                            if (!root.externalPlayingControl)
+                                root.playing = true
+                        }
+                    } else {
+                        root.togglePlayRequested()
+                        if (!root.externalPlayingControl)
+                            root.playing = !root.playing
+                    }
                 }
                 contentItem: Item {
                     MaterialSymbol {
                         anchors.centerIn: parent
-                        text: root.playing ? "pause" : "play_arrow"
+                        text: root.effectivePlaying ? "pause" : "play_arrow"
                         iconSize: 14
                         color: playPauseBtn.toggled ? root.toggledTextColor : root.textColor
                     }
                 }
-                StyledToolTip { text: root.playing ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
+                StyledToolTip { text: root.effectivePlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
             }
 
             RippleButton {
@@ -750,7 +765,7 @@ Rectangle {
                 anchors.fill: parent
                 visible: !root.usingDemo3dSheet && root.effectiveSourceMode === "vault" && root.hasAnimationMedia
                 source: visible ? root.effectiveAnimationUrl : ""
-                playing: visible && root.playing
+                playing: visible && root.effectivePlaying
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
@@ -800,7 +815,7 @@ Rectangle {
                         exerciseMeta: root.exerciseMeta,
                         steps: root.steps,
                         phase: root._phase,
-                        playing: root.playing,
+                        playing: root.effectivePlaying,
                         activeStepIndex: root.clampedStepIndex,
                         showCues: root.showCues,
                         overlayOnly: root.effectiveSourceMode !== "clean",

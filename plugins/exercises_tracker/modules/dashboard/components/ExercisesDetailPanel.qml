@@ -398,21 +398,28 @@ ColumnLayout {
                                     implicitHeight: 24
                                     implicitWidth: 26
                                     buttonRadius: 12
-                                    toggled: root.detailDemoPlaying
+                                    toggled: detailDemoStage.effectivePlaying
                                     colBackground: "transparent"
                                     colBackgroundHover: root.colCardHover
                                     colBackgroundToggled: root.colToggledBg
                                     colBackgroundToggledHover: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
-                                    onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
+                                    onClicked: {
+                                        if (detailDemoStage.showCues) {
+                                            detailDemoStage.showCues = false
+                                            root.detailDemoPlaying = true
+                                        } else {
+                                            root.detailDemoPlaying = !root.detailDemoPlaying
+                                        }
+                                    }
                                     contentItem: Item {
                                         MaterialSymbol {
                                             anchors.centerIn: parent
-                                            text: root.detailDemoPlaying ? "pause" : "play_arrow"
+                                            text: detailDemoStage.effectivePlaying ? "pause" : "play_arrow"
                                             iconSize: 14
                                             color: stagePlayBtn.toggled ? root.colOnToggled : root.colText
                                         }
                                     }
-                                    StyledToolTip { text: root.detailDemoPlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
+                                    StyledToolTip { text: detailDemoStage.effectivePlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
                                 }
 
                                 RippleButton {

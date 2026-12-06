@@ -155,9 +155,14 @@ ShellRoot {
                 check(stage._slotVecs.activeCount >= 3,
                     "Expected primary+secondary muscle mask slots populated, got " + stage._slotVecs.activeCount)
 
-                // (e2) Outer-gutter form cue placement must NOT overlap the center of the 3D body
+                // (e2) Cues default OFF while playing; turning Cues ON pauses continuous animation and shows outer-gutter pins
                 const canvasItem = findChild(stage, "exerciseDemoCanvas")
                 check(canvasItem !== null, "exerciseDemoCanvas missing")
+                check(stage.showCues === false && stage.playing === true && stage.effectivePlaying === true,
+                    "Expected 3D Demo Cues to default OFF with playback active")
+                stage.showCues = true
+                check(stage.effectivePlaying === false,
+                    "Expected enabling Cues to pause continuous playback (show static Cue frames)")
                 tryVerify(() => Boolean(stage._lastHitResult && Array.isArray(stage._lastHitResult.pinHitZones) && stage._lastHitResult.pinHitZones.length === 3), 2000)
                 const sr = stage._sheetRect
                 const bb = stage.effectiveAnchorsData.subjectBbox
@@ -168,7 +173,18 @@ ShellRoot {
                         "Form cue pin overlapped 3D figure interior: pinX=" + pz.x + " inner=[" + innerLeft + "," + innerRight + "]")
                 }
 
-                // (f) Pausing and stepping cues scrubs sprite sheet pose frame
+                // (f) Stepping Cues shows distinct static pose frames, and disabling Cues resumes playback
+                stage.activeStepIndex = 0
+                const cueFrame0 = stage._activeSheetFrameIdx
+                stage.activeStepIndex = 1
+                const cueFrame1 = stage._activeSheetFrameIdx
+                stage.activeStepIndex = 2
+                const cueFrame2 = stage._activeSheetFrameIdx
+                check(cueFrame1 !== cueFrame0 && cueFrame2 !== cueFrame1 && cueFrame2 > cueFrame0,
+                    "Expected static Cue pose frames to step cleanly: " + cueFrame0 + " -> " + cueFrame1 + " -> " + cueFrame2)
+                stage.showCues = false
+                check(stage.effectivePlaying === true,
+                    "Expected hiding Cues to resume continuous playback when playing=true")
                 stage.playing = false
                 stage.activeStepIndex = 0
                 const frameStep0 = stage._activeSheetFrameIdx
@@ -176,6 +192,7 @@ ShellRoot {
                 const frameStep2 = stage._activeSheetFrameIdx
                 check(frameStep2 > frameStep0,
                     "Expected paused step scrubbing to advance 3D pose frame: " + frameStep0 + " -> " + frameStep2)
+                stage.playing = true
 
                 // (g) Empty vault media on non-pilot exercise automatically upgrades to 3D archetype (and non-zero rowOffset)
                 stage.prefer3DArchetype = false

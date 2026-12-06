@@ -807,11 +807,32 @@ function buildStepPins(exerciseMeta, rawSteps) {
         cleanSteps = arch.defaultCues.slice();
 
     var pins = [];
+    var prevSlotIdx = -1;
     for (var s = 0; s < cleanSteps.length; s++) {
         var stepText = cleanSteps[s];
         var low = stepText.toLowerCase();
         var phase = cleanSteps.length <= 1 ? 0.5 : (s / (cleanSteps.length - 1));
         var joint = s === 0 ? arch.zoneMap.setup : (s === cleanSteps.length - 1 ? arch.zoneMap.peak : arch.zoneMap.mid);
+
+        // Compute static 3D sprite-sheet frame phase for each instructional cue (12-frame loop: 0=start, 6=peak, 9=return)
+        var sheetPhase = 0.0;
+        if (s === 0) {
+            sheetPhase = 0.0;
+        } else if (/\b(repeat|recommended|desired amount|switch sides|other side|next rep)\b/.test(low)) {
+            sheetPhase = 2.0 / 12.0;
+        } else if (/\b(go back|return|lower back|back slowly|descend slowly|reverse|uncoil|starting position)\b/.test(low)) {
+            sheetPhase = 9.0 / 12.0;
+        } else if (/\b(raise|pull|press|push|lift|squeeze|hold|peak|contract|curl|extend|drive|squat|lunge|drop|lower toward|reach|twist|rotate|hinge)\b/.test(low)) {
+            sheetPhase = 6.0 / 12.0;
+        } else {
+            sheetPhase = _clamp((s / Math.max(1, cleanSteps.length - 1)) * 0.5, 0.0, 0.75);
+        }
+        var candIdx = Math.round(sheetPhase * 12) % 12;
+        if (s > 0 && candIdx === prevSlotIdx && cleanSteps.length <= 8) {
+            candIdx = (prevSlotIdx + 2) % 12;
+            sheetPhase = candIdx / 12.0;
+        }
+        prevSlotIdx = candIdx;
 
         if (/\b(grip|hand|wrist|bar|handle|dumbbell)\b/.test(low))
             joint = "hand";
@@ -833,7 +854,8 @@ function buildStepPins(exerciseMeta, rawSteps) {
             number: s + 1,
             text: stepText,
             joint: joint,
-            phase: _clamp(phase, 0.05, 0.95)
+            phase: _clamp(phase, 0.05, 0.95),
+            sheetPhase: sheetPhase
         });
     }
     return {

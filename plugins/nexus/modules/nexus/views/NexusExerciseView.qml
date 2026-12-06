@@ -1078,21 +1078,28 @@ ColumnLayout {
                             implicitHeight: 24
                             implicitWidth: 26
                             buttonRadius: 12
-                            toggled: root.exerciseShowAnimation
+                            toggled: exDemoStage.effectivePlaying
                             colBackground: "transparent"
                             colBackgroundHover: root.journalSubSurfaceHoverBg
                             colBackgroundToggled: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
                             colBackgroundToggledHover: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
-                            onClicked: root.exerciseShowAnimation = !root.exerciseShowAnimation
+                            onClicked: {
+                                if (exDemoStage.showCues) {
+                                    exDemoStage.showCues = false
+                                    root.exerciseShowAnimation = true
+                                } else {
+                                    root.exerciseShowAnimation = !root.exerciseShowAnimation
+                                }
+                            }
                             contentItem: Item {
                                 MaterialSymbol {
                                     anchors.centerIn: parent
-                                    text: root.exerciseShowAnimation ? "pause" : "play_arrow"
+                                    text: exDemoStage.effectivePlaying ? "pause" : "play_arrow"
                                     iconSize: 14
                                     color: root.textStrong
                                 }
                             }
-                            StyledToolTip { text: root.exerciseShowAnimation ? "Pause demo" : "Play demo" }
+                            StyledToolTip { text: exDemoStage.effectivePlaying ? "Pause demo" : "Play demo" }
                         }
 
                         RippleButton {

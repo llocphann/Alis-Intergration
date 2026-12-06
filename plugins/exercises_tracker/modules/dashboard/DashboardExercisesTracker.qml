@@ -189,8 +189,10 @@ Item {
     property var expandedDemoMeta: null
     property string largeDemoStageMode: "demo"
     onExpandedDemoMetaChanged: {
-        if (root.expandedDemoMeta !== null)
+        if (root.expandedDemoMeta !== null) {
             root.largeDemoStageMode = "demo"
+            largeDemoStage.showCues = false
+        }
     }
     property string activeMuscleFilter: ""
 
@@ -989,23 +991,69 @@ Item {
 
     component TrackerTextField: TextField {
         id: tf
+        property string leadingIcon: ""
+        property string unitSuffix: ""
         selectByMouse: true
         verticalAlignment: TextInput.AlignVCenter
-        leftPadding: 12
-        rightPadding: 12
+        leftPadding: tf.leadingIcon.length > 0 ? 30 : 10
+        rightPadding: tf.unitSuffix.length > 0 ? (unitLbl.implicitWidth + 18) : 10
         topPadding: 4
         bottomPadding: 4
         color: root.colText
-        placeholderTextColor: root.colSubtext
+        placeholderTextColor: ColorUtils.transparentize(root.colSubtext, 0.28)
         selectionColor: Qt.alpha(root.colAccentFill, 0.35)
         selectedTextColor: root.colText
         font.family: Appearance.font.family.main
         font.pixelSize: Appearance.font.pixelSize.small
         background: Rectangle {
-            radius: Appearance.rounding.full
-            color: root.colInputBg
+            radius: Math.min(10, Math.max(7, Math.round(tf.height * 0.32)))
+            color: tf.activeFocus
+                ? ColorUtils.mix(root.colInputBg, root.colAccentFill, 0.90)
+                : (tf.hovered ? ColorUtils.mix(root.colInputBg, root.colCardHover, 0.45) : root.colInputBg)
             border.width: tf.activeFocus ? 1.5 : 1
-            border.color: tf.activeFocus ? root.colAccent : root.colInputBorder
+            border.color: tf.activeFocus
+                ? root.colAccent
+                : ColorUtils.transparentize(root.colInputBorder, 0.42)
+
+            Behavior on color {
+                enabled: Appearance.animationsEnabled
+                ColorAnimation { duration: 120 }
+            }
+            Behavior on border.color {
+                enabled: Appearance.animationsEnabled
+                ColorAnimation { duration: 120 }
+            }
+
+            MaterialSymbol {
+                visible: tf.leadingIcon.length > 0
+                anchors.left: parent.left
+                anchors.leftMargin: 9
+                anchors.verticalCenter: parent.verticalCenter
+                text: tf.leadingIcon
+                iconSize: 15
+                color: tf.activeFocus ? root.colAccent : root.colSubtext
+            }
+
+            Rectangle {
+                visible: tf.unitSuffix.length > 0
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                implicitHeight: Math.min(18, Math.max(14, tf.height - 8))
+                implicitWidth: unitLbl.implicitWidth + 8
+                radius: 5
+                color: ColorUtils.tonalStep(root.colInputBg, -root.tonalDir * 0.018, 1.03)
+
+                StyledText {
+                    id: unitLbl
+                    anchors.centerIn: parent
+                    text: tf.unitSuffix
+                    font.family: Appearance.font.family.monospace
+                    font.pixelSize: 9
+                    font.weight: Font.DemiBold
+                    color: root.colSubtext
+                }
+            }
         }
     }
 
@@ -1573,6 +1621,7 @@ Item {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         Layout.preferredHeight: 34
+                                        leadingIcon: "search"
                                         placeholderText: Translation.tr("Search Nexus exercises or type new…")
                                         font.pixelSize: Appearance.font.pixelSize.small
                                         onActiveFocusChanged: {
@@ -3084,140 +3133,183 @@ Item {
                                 }
                             }
 
-                            Flow {
+                            GridLayout {
+                                visible: root.showBodyMetricsInputs
                                 Layout.fillWidth: true
-                                spacing: 6
+                                Layout.minimumWidth: 0
+                                columns: bodyComposerCol.width >= 290 ? 3 : 2
+                                columnSpacing: 6
+                                rowSpacing: 6
 
-                                TrackerTextField {
+                                ExComp.TrackerMetricField {
                                     id: bodyWeightField
                                     objectName: "bodyWeightField"
-                                    visible: root.showBodyMetricsInputs
-                                    width: 86
-                                    height: 32
-                                    placeholderText: Translation.tr("Weight") + " " + root.preferredWeightUnit
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    hostRoot: root
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    label: Translation.tr("Weight")
+                                    unit: root.preferredWeightUnit
+                                    placeholderText: "70.0"
                                     onAccepted: root.submitBodyCheckin()
                                 }
 
-                                TrackerTextField {
+                                ExComp.TrackerMetricField {
                                     id: bodyWaistField
                                     objectName: "bodyWaistField"
-                                    visible: root.showBodyMetricsInputs
-                                    width: 82
-                                    height: 32
-                                    placeholderText: Translation.tr("Waist cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    hostRoot: root
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    label: Translation.tr("Waist")
+                                    unit: "cm"
+                                    placeholderText: "80.0"
+                                    tooltipText: (root.backend?.bodyProfile?.gender === "female")
+                                        ? Translation.tr("Female U.S. Navy: narrowest waist above navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
+                                        : Translation.tr("Male U.S. Navy: across navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
                                     onAccepted: root.submitBodyCheckin()
-                                    StyledToolTip {
-                                        text: (root.backend?.bodyProfile?.gender === "female")
-                                            ? Translation.tr("Female U.S. Navy: narrowest waist above navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
-                                            : Translation.tr("Male U.S. Navy: across navel · WHtR: rib-to-hip midpoint. Measure fasted every 2–4 wks.")
-                                    }
                                 }
 
-                                TrackerTextField {
+                                ExComp.TrackerMetricField {
                                     id: bodyFatField
                                     objectName: "bodyFatField"
-                                    visible: root.showBodyMetricsInputs
-                                    width: 72
-                                    height: 32
-                                    placeholderText: Translation.tr("BF %")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                }
-
-                                TrackerTextField {
-                                    id: bodyNoteField
-                                    objectName: "bodyNoteField"
-                                    width: {
-                                        const rem = bodyComposerCol.width - (root.showBodyMetricsInputs ? 258 : 0)
-                                        return rem >= 130 ? rem : bodyComposerCol.width
-                                    }
-                                    height: 32
-                                    placeholderText: Translation.tr("Post-workout note…")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    hostRoot: root
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.columnSpan: bodyComposerCol.width < 290 ? 2 : 1
+                                    label: Translation.tr("Body Fat")
+                                    unit: "%"
+                                    placeholderText: "15.0"
                                     onAccepted: root.submitBodyCheckin()
                                 }
                             }
 
+                            TrackerTextField {
+                                id: bodyNoteField
+                                objectName: "bodyNoteField"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 34
+                                leadingIcon: "edit_note"
+                                placeholderText: Translation.tr("Post-workout note…")
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                onAccepted: root.submitBodyCheckin()
+                            }
+
                             // Expandable Body Circumference Drawer (Neck, Hip, Chest, Shoulders, Arm, Thigh, Calf)
-                            Flow {
-                                id: circDrawerFlow
+                            ColumnLayout {
                                 visible: root.showBodyMetricsInputs && root.showMeasurementsDrawer
                                 Layout.fillWidth: true
-                                spacing: 6
+                                Layout.minimumWidth: 0
+                                spacing: 5
 
-                                TrackerTextField {
-                                    id: bodyNeckField
-                                    objectName: "bodyNeckField"
-                                    width: 76
-                                    height: 30
-                                    placeholderText: Translation.tr("Neck cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                    StyledToolTip { text: Translation.tr("Below larynx (20-80 cm)") }
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    text: Translation.tr("Tape Measurements")
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: root.colSubtext
                                 }
 
-                                TrackerTextField {
-                                    id: bodyHipField
-                                    objectName: "bodyHipField"
-                                    visible: (root.backend?.bodyProfile?.gender ?? "male") === "female"
-                                    width: 84
-                                    height: 30
-                                    placeholderText: Translation.tr("Hip cm *")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                    StyledToolTip { text: Translation.tr("Widest hip circumference (required for female Navy BFP)") }
-                                }
+                                GridLayout {
+                                    id: circDrawerFlow
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    columns: bodyComposerCol.width >= 380 ? 3 : 2
+                                    columnSpacing: 6
+                                    rowSpacing: 6
 
-                                TrackerTextField {
-                                    id: bodyChestField
-                                    objectName: "bodyChestField"
-                                    width: 78
-                                    height: 30
-                                    placeholderText: Translation.tr("Chest cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                }
+                                    ExComp.TrackerMetricField {
+                                        id: bodyNeckField
+                                        objectName: "bodyNeckField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Neck")
+                                        unit: "cm"
+                                        placeholderText: "38.0"
+                                        tooltipText: Translation.tr("Below larynx (20-80 cm)")
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
 
-                                TrackerTextField {
-                                    id: bodyShouldersField
-                                    objectName: "bodyShouldersField"
-                                    width: 90
-                                    height: 30
-                                    placeholderText: Translation.tr("Shoulders cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                }
+                                    ExComp.TrackerMetricField {
+                                        id: bodyHipField
+                                        objectName: "bodyHipField"
+                                        hostRoot: root
+                                        visible: (root.backend?.bodyProfile?.gender ?? "male") === "female"
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Hip *")
+                                        unit: "cm"
+                                        placeholderText: "95.0"
+                                        tooltipText: Translation.tr("Widest hip circumference (required for female Navy BFP)")
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
 
-                                TrackerTextField {
-                                    id: bodyArmField
-                                    objectName: "bodyArmField"
-                                    width: 72
-                                    height: 30
-                                    placeholderText: Translation.tr("Arm cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                }
+                                    ExComp.TrackerMetricField {
+                                        id: bodyChestField
+                                        objectName: "bodyChestField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Chest")
+                                        unit: "cm"
+                                        placeholderText: "100.0"
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
 
-                                TrackerTextField {
-                                    id: bodyThighField
-                                    objectName: "bodyThighField"
-                                    width: 78
-                                    height: 30
-                                    placeholderText: Translation.tr("Thigh cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
-                                }
+                                    ExComp.TrackerMetricField {
+                                        id: bodyShouldersField
+                                        objectName: "bodyShouldersField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Shoulders")
+                                        unit: "cm"
+                                        placeholderText: "118.0"
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
 
-                                TrackerTextField {
-                                    id: bodyCalfField
-                                    objectName: "bodyCalfField"
-                                    width: 72
-                                    height: 30
-                                    placeholderText: Translation.tr("Calf cm")
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                    onAccepted: root.submitBodyCheckin()
+                                    ExComp.TrackerMetricField {
+                                        id: bodyArmField
+                                        objectName: "bodyArmField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Arm")
+                                        unit: "cm"
+                                        placeholderText: "36.0"
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
+
+                                    ExComp.TrackerMetricField {
+                                        id: bodyThighField
+                                        objectName: "bodyThighField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Thigh")
+                                        unit: "cm"
+                                        placeholderText: "58.0"
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
+
+                                    ExComp.TrackerMetricField {
+                                        id: bodyCalfField
+                                        objectName: "bodyCalfField"
+                                        hostRoot: root
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        compact: true
+                                        label: Translation.tr("Calf")
+                                        unit: "cm"
+                                        placeholderText: "37.0"
+                                        onAccepted: root.submitBodyCheckin()
+                                    }
                                 }
                             }
                         }
@@ -3547,10 +3639,17 @@ Item {
                     PillButton {
                         visible: root.largeDemoStageMode === "demo"
                         objectName: "exercisesLargeDemoPlayPauseButton"
-                        iconName: root.detailDemoPlaying ? "pause" : "play_arrow"
-                        toggled: root.detailDemoPlaying
-                        onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
-                        StyledToolTip { text: root.detailDemoPlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
+                        iconName: largeDemoStage.effectivePlaying ? "pause" : "play_arrow"
+                        toggled: largeDemoStage.effectivePlaying
+                        onClicked: {
+                            if (largeDemoStage.showCues) {
+                                largeDemoStage.showCues = false
+                                root.detailDemoPlaying = true
+                            } else {
+                                root.detailDemoPlaying = !root.detailDemoPlaying
+                            }
+                        }
+                        StyledToolTip { text: largeDemoStage.effectivePlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
                     }
 
                     PillButton {
@@ -3842,7 +3941,7 @@ Item {
                                         colBackgroundHover: root.colCardHover
                                         onClicked: {
                                             largeDemoStage.activeStepIndex = modelData.index
-                                            root.detailDemoPlaying = false
+                                            largeDemoStage.showCues = true
                                         }
                                         contentItem: Item {
                                             implicitHeight: stepCueRow.implicitHeight

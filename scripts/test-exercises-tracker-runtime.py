@@ -261,17 +261,30 @@ ShellRoot {
                 const detailBodyMap = findChild(view, "exercisesDetailBodyMapCanvas")
                 check(demoStage?.visible === true && demoCanvas !== null, "Detail interactive 3D Demo Stage should be visible by default")
                 check(detailBodyMap !== null && detailBodyMap.visible === false, "360° orbit map should stay hidden while in 3D Demo mode")
-                check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
+                check(demoStage.showCues === false && demoStage.effectivePlaying === true && findChild(view, "exerciseDemoCueFooter")?.visible === false,
+                    "3D Demo Cues must default OFF with animation playing")
                 tryVerify(() => demoStage.demo3dManifest !== null, 3000)
                 check(demoStage.usingDemo3d === true && demoStage.usingDemo3dSheet === true,
                     "Merged 3D Demo Stage must use 3D model sprite sheet for Barbell Bench Press")
+                const detailCuesBtn = findChild(view, "exerciseDemoCuesToggleButton")
+                const detailPlayBtn = findChild(view, "exercisesDetailPlayPauseButton")
+                check(detailCuesBtn !== null && detailPlayBtn !== null, "Detail Cues or Play button missing")
+                detailCuesBtn.clicked()
+                tryVerify(() => demoStage.showCues === true && demoStage.effectivePlaying === false && findChild(view, "exerciseDemoCueFooter")?.visible === true, 1500)
                 tryVerify(() => Boolean(demoStage._lastHitResult && demoStage._lastHitResult.pinHitZones && demoStage._lastHitResult.pinHitZones.length >= 2), 2000)
                 for (const pz of demoStage._lastHitResult.pinHitZones) {
                     check(pz.y >= 36, "Demo step pin collided with floating top controls: " + JSON.stringify(pz))
                 }
+                const cueFrame0Main = demoStage._activeSheetFrameIdx
                 const secondPin = demoStage._lastHitResult.pinHitZones[1]
                 test.mouseMove(demoCanvas, secondPin.x, secondPin.y)
                 tryVerify(() => demoStage.activeStepIndex === secondPin.index, 1500)
+                check(demoStage._activeSheetFrameIdx !== cueFrame0Main || (demoStage.effectiveSteps || []).length <= 1,
+                    "Stepping Cues while Cues ON must jump static pose frame")
+                detailPlayBtn.clicked()
+                tryVerify(() => demoStage.showCues === false && demoStage.effectivePlaying === true, 1500)
+                detailCuesBtn.clicked()
+                tryVerify(() => demoStage.showCues === true && demoStage.effectivePlaying === false, 1500)
                 if (demoStage.hasVaultMedia) {
                     check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer 3D/Vault media")
                 }
@@ -304,8 +317,15 @@ ShellRoot {
                 const largeBackBtn = findChild(view, "exercisesLargeDemoBackButton")
                 const largeModeOrbitBtn = findChild(view, "exercisesLargeDemoModeOrbitButton")
                 const largeModeDemoBtn = findChild(view, "exercisesLargeDemoModeDemoButton")
-                check(largeView !== null && largeView.visible === true && largeStage !== null && largeBackBtn !== null,
+                const largeCuesBtn = findChild(view, "exercisesLargeDemoCuesButton")
+                check(largeView !== null && largeView.visible === true && largeStage !== null && largeBackBtn !== null && largeCuesBtn !== null,
                     "Full-Dashboard expandedExerciseDemoView controls missing")
+                check(largeStage.showCues === false && largeStage.effectivePlaying === true,
+                    "Large Demo must reset showCues=false on open with continuous playback active")
+                largeCuesBtn.clicked()
+                tryVerify(() => largeStage.showCues === true && largeStage.effectivePlaying === false, 1500)
+                largeCuesBtn.clicked()
+                tryVerify(() => largeStage.showCues === false && largeStage.effectivePlaying === true, 1500)
                 check(Math.abs(largeView.width - view.width) < 1 && Math.abs(largeView.height - view.height) < 1,
                     "Large Demo must fill full Dashboard view (" + view.width + "x" + view.height + "), got " + largeView.width + "x" + largeView.height)
                 check(findChild(view, "exercisesWorkoutCard")?.visible === false && findChild(view, "exercisesBodyTrackerCard")?.visible === false,
@@ -542,19 +562,30 @@ ShellRoot {
                 tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
                 tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
 
-                // Integrated Profile overlay: hidden until button clicked, validates inputs, prevents stale overwrites & pointer leaks, closes via Escape/backdrop/Done
+                // Top-sliding Profile input panel: hidden until button clicked, slides above 3D Body (zero modal backdrop/popup), validates inputs & closes via Escape/Cancel/Save
+                check(findChild(view, "body3dProfileBackdrop") === null, "body3dProfileBackdrop popup scrim must be removed")
+                const bodyPanel = findChild(view, "body3DMetricsPanel")
+                const stageCard = findChild(view, "body3dStageCard")
+                const profSlideWrap = findChild(view, "body3dProfileSlideWrap")
                 const profOverlay = findChild(view, "body3dProfileOverlay")
                 const profToggle = findChild(view, "body3dToggleProfileButton")
-                check(profOverlay !== null && profOverlay.visible === false, "Profile overlay should be hidden before clicking button")
+                const profCancel = findChild(view, "body3dCancelProfileButton")
+                const profSave = findChild(view, "body3dSaveProfileButton")
+                check(bodyPanel !== null && stageCard !== null && profSlideWrap !== null && profOverlay !== null && profOverlay.visible === false && profCancel !== null && profSave !== null,
+                    "Top-sliding Profile drawer controls missing or not collapsed initially")
                 profToggle.clicked()
-                tryVerify(() => profOverlay.visible === true && findChild(view, "body3dHeightField")?.visible === true, 1500)
+                tryVerify(() => bodyPanel.profileEditorOpen === true && profOverlay.visible === true && profSlideWrap.height >= profOverlay.height - 2 && findChild(view, "body3dHeightField")?.visible === true, 1500)
+                const ovInitPt = profOverlay.mapToItem(stageCard, 0, 0)
+                const stInitPt = stageRect.mapToItem(stageCard, 0, 0)
+                check(ovInitPt.x >= 0 && (ovInitPt.y + profOverlay.height) <= (stInitPt.y + 2),
+                    "Top-sliding Profile panel must sit above body3dStageRect instead of overlapping it: ovBottom=" + (ovInitPt.y + profOverlay.height) + " stageTop=" + stInitPt.y)
                 const hField = findChild(view, "body3dHeightField")
                 const byField = findChild(view, "body3dBirthYearField")
                 const errLabel = findChild(view, "body3dProfileInputError")
                 const prevBirthYear = svc.bodyProfile.birthYear
-                // Clicking Done with invalid height must keep overlay open & show validation error
+                // Clicking Done/Toggle with invalid height must keep drawer open & show validation error
                 hField.text = "10"
-                profToggle.clicked()
+                profSave.clicked()
                 tryVerify(() => profOverlay.visible === true && errLabel?.visible === true, 1500)
                 // Committing valid birth year must NOT wipe active height error or clobber user's invalid draft
                 byField.text = "1996"
@@ -562,27 +593,28 @@ ShellRoot {
                 wait(20)
                 check(errLabel?.visible === true && hField.text === "10",
                     "Committing valid birth year erased height error or draft: err=" + errLabel?.visible + " text=" + hField.text)
-                // Escape cancels overlay cleanly, clears error, and resyncs field text to saved value (even if focused)
+                // Escape cancels drawer cleanly, clears error, and resyncs field text to saved value (even if focused)
                 hField.forceActiveFocus()
                 wait(20)
                 const wasComposerOpen = view.bodyComposerOpen
-                check(dashboard.handleEscape() === true && profOverlay.visible === false,
-                    "DashboardContent.handleEscape() did not close integrated profile overlay before composer")
+                check(dashboard.handleEscape() === true && bodyPanel.profileEditorOpen === false,
+                    "DashboardContent.handleEscape() did not close sliding profile drawer before composer")
+                tryVerify(() => profOverlay.visible === false, 1500)
                 // External profile update must sync into fields so opening + Done never overwrites external changes
                 svc.updateBodyProfile({ heightCm: 175, birthYear: prevBirthYear || 1995 })
                 wait(20)
                 profToggle.clicked()
-                tryVerify(() => profOverlay.visible === true && errLabel?.visible === false && hField.text === "175", 1500)
-                // Clicking outside overlay on dimmed backdrop dismisses overlay without clicking measurement chips underneath
+                tryVerify(() => profOverlay.visible === true && profSlideWrap.height >= profOverlay.height - 2 && errLabel?.visible === false && hField.text === "175", 1500)
+                // Cancel button dismisses drawer cleanly
                 view.bodyComposerOpen = false
                 wait(20)
-                test.mouseClick(stageRect, stageRect.width * 0.5, stageRect.height - 24, Qt.LeftButton)
-                tryVerify(() => profOverlay.visible === false && view.bodyComposerOpen === false, 1500)
-                // Reopen & save cleanly via Done -> preserves external birthYear
+                profCancel.clicked()
+                tryVerify(() => bodyPanel.profileEditorOpen === false && profOverlay.visible === false && view.bodyComposerOpen === false, 1500)
+                // Reopen & save cleanly via Save button -> preserves external birthYear
                 profToggle.clicked()
-                tryVerify(() => profOverlay.visible === true, 1500)
-                profToggle.clicked()
-                tryVerify(() => profOverlay.visible === false && svc.bodyProfile.heightCm === 175 && svc.bodyProfile.birthYear === (prevBirthYear || 1995), 1500)
+                tryVerify(() => profOverlay.visible === true && profSlideWrap.height >= profOverlay.height - 2, 1500)
+                profSave.clicked()
+                tryVerify(() => bodyPanel.profileEditorOpen === false && profOverlay.visible === false && svc.bodyProfile.heightCm === 175 && svc.bodyProfile.birthYear === (prevBirthYear || 1995), 1500)
                 view.bodyComposerOpen = wasComposerOpen
                 const wField = findChild(view, "bodyWaistField")
                 const saveBodyBtn = findChild(view, "bodySaveCheckinButton")
@@ -686,29 +718,36 @@ ShellRoot {
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
                 }
-                // Boundary-size checks for 3D Body overlays (Profile button, Orbit controls, Profile overlay)
+                // Boundary-size checks for 3D Body header buttons & top-sliding Profile panel
                 findChild(view, "bodyViewBody3dButton").clicked()
                 tryVerify(() => findChild(view, "body3dStageRect")?.visible === true, 2000)
                 view.bodyComposerOpen = false
                 for (const testW of [600, 768, 880, 1382, 1728]) {
                     win.width = testW
                     wait(25)
+                    const stCard = findChild(view, "body3dStageCard")
                     const stRect = findChild(view, "body3dStageRect")
                     const pBtn = findChild(view, "body3dToggleProfileButton")
                     const oCtrl = findChild(view, "body3dOrbitControls")
+                    const pWrap = findChild(view, "body3dProfileSlideWrap")
                     const pOv = findChild(view, "body3dProfileOverlay")
-                    check(stRect && pBtn && oCtrl && pOv, "3D overlays missing at width " + testW)
+                    check(stCard && stRect && pBtn && oCtrl && pWrap && pOv, "3D controls missing at width " + testW)
                     const pPt = pBtn.mapToItem(stRect, 0, 0)
                     const oPt = oCtrl.mapToItem(stRect, 0, 0)
                     check(pPt.x >= 0 && (pPt.x + pBtn.width + 4) <= oPt.x && (oPt.x + oCtrl.width) <= (stRect.width + 1),
                         "3D top overlays collided/overflowed at width " + testW + ": p=" + pPt.x + "+" + pBtn.width + " o=" + oPt.x + "+" + oCtrl.width + " stageW=" + stRect.width)
                     pBtn.clicked()
+                    tryVerify(() => pOv.visible === true && pWrap.slideFactor >= 0.999 && Math.abs(pWrap.height - pOv.height) <= 1, 1500)
                     wait(20)
-                    const ovPt = pOv.mapToItem(stRect, 0, 0)
-                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stRect.width + 1) && (ovPt.y + pOv.height) <= (stRect.height + 1),
-                        "body3dProfileOverlay overflowed stage at width " + testW)
+                    const ovPt = pOv.mapToItem(stCard, 0, 0)
+                    const stInCard = stRect.mapToItem(stCard, 0, 0)
+                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stCard.width + 1) && (ovPt.y + pOv.height) <= (stInCard.y + 2),
+                        "body3dProfileOverlay overflowed or overlapped stage at width " + testW
+                        + " (ov=" + ovPt.x + "," + ovPt.y + " " + pOv.width + "x" + pOv.height
+                        + " wrapH=" + pWrap.height + " sf=" + pWrap.slideFactor
+                        + " stageY=" + stInCard.y + " cardW=" + stCard.width + ")")
                     pBtn.clicked()
-                    wait(20)
+                    tryVerify(() => pOv.visible === false && pWrap.visible === false, 1500)
                 }
                 const shotDirFull = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
                 if (shotDirFull.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
@@ -727,8 +766,11 @@ ShellRoot {
                     win.width = 1280
                     wait(80)
                     const pBtnShot = findChild(view, "body3dToggleProfileButton")
+                    const pWrapShot = findChild(view, "body3dProfileSlideWrap")
+                    const pOvShot = findChild(view, "body3dProfileOverlay")
                     pBtnShot.clicked()
-                    wait(80)
+                    tryVerify(() => pOvShot.visible === true && pWrapShot.height >= pOvShot.height - 2, 1500)
+                    wait(60)
                     let s2 = false
                     bodyCard.grabToImage(res => {
                         res.saveToFile(shotDirFull + "/bt_w1280_profile.png")
@@ -736,6 +778,18 @@ ShellRoot {
                     })
                     tryVerify(() => s2, 2000)
                     pBtnShot.clicked()
+                    tryVerify(() => pOvShot.visible === false && pWrapShot.visible === false, 1500)
+                    view.bodyComposerOpen = true
+                    view.showMeasurementsDrawer = true
+                    wait(120)
+                    let s2c = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_composer_inputs.png")
+                        s2c = true
+                    })
+                    tryVerify(() => s2c, 2000)
+                    view.bodyComposerOpen = false
+                    view.showMeasurementsDrawer = false
                     wait(40)
                     findChild(view, "bodyViewProgressButton").clicked()
                     tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true, 2000)
@@ -1035,11 +1089,16 @@ ShellRoot {
                 const detailBodyMapOff = findChild(view, "exercisesDetailBodyMapCanvas")
                 check(demoStageOff?.visible === true, "Detail interactive 3D Demo Stage missing (offscreen)")
                 check(detailBodyMapOff !== null && detailBodyMapOff.visible === false, "360° body map should start hidden in Demo mode (offscreen)")
-                check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
+                check(demoStageOff.showCues === false && demoStageOff.effectivePlaying === true && findChild(view, "exerciseDemoCueFooter")?.visible === false,
+                    "3D Demo Cues must default OFF with playback active (offscreen)")
+                const detailCuesBtnOff = findChild(view, "exerciseDemoCuesToggleButton")
+                check(detailCuesBtnOff !== null, "exerciseDemoCuesToggleButton missing (offscreen)")
+                detailCuesBtnOff.clicked()
+                tryVerify(() => demoStageOff.showCues === true && demoStageOff.effectivePlaying === false && findChild(view, "exerciseDemoCueFooter")?.visible === true, 1500)
                 findChild(view, "exercisesDetailModeOrbitButton").clicked()
                 tryVerify(() => detailBodyMapOff.visible === true && demoStageOff.visible === false, 1500)
-                demoModeBtn.clicked()
-                tryVerify(() => demoStage.visible === true && detailBodyMap.visible === false, 1500)
+                findChild(view, "exercisesDetailModeDemoButton").clicked()
+                tryVerify(() => demoStageOff.visible === true && detailBodyMapOff.visible === false, 1500)
                 // Verify Full-Dashboard Large Demo + Female mode in standalone harness too
                 const expandBtnOff = findChild(view, "exercisesDetailExpandDemoButton")
                 check(expandBtnOff !== null, "exercisesDetailExpandDemoButton missing (offscreen)")
@@ -1049,6 +1108,8 @@ ShellRoot {
                 const largeStageOff = findChild(view, "exercisesLargeDemoStage")
                 check(largeViewOff?.visible === true && Math.abs(largeViewOff.width - view.width) < 1 && Math.abs(largeViewOff.height - view.height) < 1,
                     "Full-Dashboard Large Demo sizing mismatch (offscreen)")
+                check(largeStageOff.showCues === false && largeStageOff.effectivePlaying === true,
+                    "Large Demo must reset showCues=false on open (offscreen)")
                 svc.updateBodyProfile({ gender: "female" })
                 tryVerify(() => largeStageOff._useFemaleSheet === true && String(largeStageOff._sheetUrl).indexOf("female_atlas_") !== -1, 2000)
                 svc.updateBodyProfile({ gender: "male" })
@@ -1179,25 +1240,33 @@ ShellRoot {
                 test.mouseClick(man3d, waistZone.x + waistZone.w * 0.5, waistZone.y + waistZone.h * 0.5, Qt.LeftButton)
                 tryVerify(() => view.showMeasurementsDrawer === true && view.bodyComposerOpen === true, 1500)
                 tryVerify(() => findChild(view, "bodyAttachPhotoButton")?.visible === true, 1500)
-                // Profile overlay opens on click, blocks Done on invalid input, dismisses via Escape/backdrop without leaking clicks, and syncs external updates
+                // Top-sliding Profile panel opens on click above stage, blocks Done on invalid input, dismisses via Escape/Cancel, and syncs external updates
+                check(findChild(view, "body3dProfileBackdrop") === null, "body3dProfileBackdrop popup scrim must be removed (offscreen)")
+                const bodyPanelOff = findChild(view, "body3DMetricsPanel")
+                const stageCardOff = findChild(view, "body3dStageCard")
+                const profSlideWrapOff = findChild(view, "body3dProfileSlideWrap")
                 const profOverlayOff = findChild(view, "body3dProfileOverlay")
-                check(profOverlayOff !== null && profOverlayOff.visible === false, "Profile overlay must start hidden (offscreen)")
+                const profCancelOff = findChild(view, "body3dCancelProfileButton")
+                const profSaveOff = findChild(view, "body3dSaveProfileButton")
+                check(bodyPanelOff !== null && stageCardOff !== null && profSlideWrapOff !== null && profOverlayOff !== null && profOverlayOff.visible === false,
+                    "Profile slide drawer must start hidden (offscreen)")
                 profToggleOff.clicked()
-                tryVerify(() => profOverlayOff.visible === true, 1500)
+                tryVerify(() => bodyPanelOff.profileEditorOpen === true && profOverlayOff.visible === true && profSlideWrapOff.height >= profOverlayOff.height - 2, 1500)
                 const hFieldOff = findChild(view, "body3dHeightField")
                 const errOff = findChild(view, "body3dProfileInputError")
                 hFieldOff.text = "10"
-                profToggleOff.clicked()
+                profSaveOff.clicked()
                 tryVerify(() => profOverlayOff.visible === true && errOff?.visible === true, 1500)
-                check(view.handleEscape() === true && profOverlayOff.visible === false, "handleEscape() did not close integrated profile overlay")
+                check(view.handleEscape() === true && bodyPanelOff.profileEditorOpen === false, "handleEscape() did not close sliding profile drawer")
+                tryVerify(() => profOverlayOff.visible === false, 1500)
                 svc.updateBodyProfile({ heightCm: 175 })
                 wait(20)
                 profToggleOff.clicked()
-                tryVerify(() => profOverlayOff.visible === true && errOff?.visible === false && hFieldOff.text === "175", 1500)
+                tryVerify(() => profOverlayOff.visible === true && profSlideWrapOff.height >= profOverlayOff.height - 2 && errOff?.visible === false && hFieldOff.text === "175", 1500)
                 view.bodyComposerOpen = false
                 wait(20)
-                test.mouseClick(stageRectOff, stageRectOff.width * 0.5, stageRectOff.height - 24, Qt.LeftButton)
-                tryVerify(() => profOverlayOff.visible === false && view.bodyComposerOpen === false, 1500)
+                profCancelOff.clicked()
+                tryVerify(() => bodyPanelOff.profileEditorOpen === false && profOverlayOff.visible === false && view.bodyComposerOpen === false, 1500)
                 view.bodyComposerOpen = true
                 view.confirmDeleteCheckinId = bc2.id
                 findChild(view, "bodyViewProgressButton").clicked()
@@ -1263,29 +1332,36 @@ ShellRoot {
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
                 }
-                // Boundary-size checks for 3D Body overlays (Profile button, Orbit controls, Profile overlay)
+                // Boundary-size checks for 3D Body header buttons & top-sliding Profile panel
                 findChild(view, "bodyViewBody3dButton").clicked()
                 tryVerify(() => findChild(view, "body3dStageRect")?.visible === true, 2000)
                 view.bodyComposerOpen = false
                 for (const testW of [600, 768, 880, 1382, 1728]) {
                     win.width = testW
                     wait(25)
+                    const stCard = findChild(view, "body3dStageCard")
                     const stRect = findChild(view, "body3dStageRect")
                     const pBtn = findChild(view, "body3dToggleProfileButton")
                     const oCtrl = findChild(view, "body3dOrbitControls")
+                    const pWrap = findChild(view, "body3dProfileSlideWrap")
                     const pOv = findChild(view, "body3dProfileOverlay")
-                    check(stRect && pBtn && oCtrl && pOv, "3D overlays missing at width " + testW)
+                    check(stCard && stRect && pBtn && oCtrl && pWrap && pOv, "3D controls missing at width " + testW)
                     const pPt = pBtn.mapToItem(stRect, 0, 0)
                     const oPt = oCtrl.mapToItem(stRect, 0, 0)
                     check(pPt.x >= 0 && (pPt.x + pBtn.width + 4) <= oPt.x && (oPt.x + oCtrl.width) <= (stRect.width + 1),
                         "3D top overlays collided/overflowed at width " + testW + ": p=" + pPt.x + "+" + pBtn.width + " o=" + oPt.x + "+" + oCtrl.width + " stageW=" + stRect.width)
                     pBtn.clicked()
+                    tryVerify(() => pOv.visible === true && pWrap.slideFactor >= 0.999 && Math.abs(pWrap.height - pOv.height) <= 1, 1500)
                     wait(20)
-                    const ovPt = pOv.mapToItem(stRect, 0, 0)
-                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stRect.width + 1) && (ovPt.y + pOv.height) <= (stRect.height + 1),
-                        "body3dProfileOverlay overflowed stage at width " + testW)
+                    const ovPt = pOv.mapToItem(stCard, 0, 0)
+                    const stInCard = stRect.mapToItem(stCard, 0, 0)
+                    check(pOv.visible === true && ovPt.x >= 0 && (ovPt.x + pOv.width) <= (stCard.width + 1) && (ovPt.y + pOv.height) <= (stInCard.y + 2),
+                        "body3dProfileOverlay overflowed or overlapped stage at width " + testW
+                        + " (ov=" + ovPt.x + "," + ovPt.y + " " + pOv.width + "x" + pOv.height
+                        + " wrapH=" + pWrap.height + " sf=" + pWrap.slideFactor
+                        + " stageY=" + stInCard.y + " cardW=" + stCard.width + ")")
                     pBtn.clicked()
-                    wait(20)
+                    tryVerify(() => pOv.visible === false && pWrap.visible === false, 1500)
                 }
                 const shotDirFull = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
                 if (shotDirFull.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
@@ -1304,8 +1380,11 @@ ShellRoot {
                     win.width = 1280
                     wait(80)
                     const pBtnShot = findChild(view, "body3dToggleProfileButton")
+                    const pWrapShot = findChild(view, "body3dProfileSlideWrap")
+                    const pOvShot = findChild(view, "body3dProfileOverlay")
                     pBtnShot.clicked()
-                    wait(80)
+                    tryVerify(() => pOvShot.visible === true && pWrapShot.height >= pOvShot.height - 2, 1500)
+                    wait(60)
                     let s2 = false
                     bodyCard.grabToImage(res => {
                         res.saveToFile(shotDirFull + "/bt_w1280_profile.png")
@@ -1313,6 +1392,18 @@ ShellRoot {
                     })
                     tryVerify(() => s2, 2000)
                     pBtnShot.clicked()
+                    tryVerify(() => pOvShot.visible === false && pWrapShot.visible === false, 1500)
+                    view.bodyComposerOpen = true
+                    view.showMeasurementsDrawer = true
+                    wait(120)
+                    let s2c = false
+                    bodyCard.grabToImage(res => {
+                        res.saveToFile(shotDirFull + "/bt_w1280_composer_inputs.png")
+                        s2c = true
+                    })
+                    tryVerify(() => s2c, 2000)
+                    view.bodyComposerOpen = false
+                    view.showMeasurementsDrawer = false
                     wait(40)
                     findChild(view, "bodyViewProgressButton").clicked()
                     tryVerify(() => findChild(view, "bodyProgressPanel")?.visible === true, 2000)

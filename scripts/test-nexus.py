@@ -1034,13 +1034,19 @@ ShellRoot {{
                 check(exDemoStage !== null && exDemoStage.visible === true && exDemoCanvas !== null && exLevelBadge !== null, "missing merged Exercise 3D Demo Stage, Demo Canvas, or level badge")
                 tryVerify(() => exDemoStage.demo3dManifest !== null, 3000)
                 check(exDemoStage.usingDemo3d === true && exDemoStage.usingDemo3dSheet === true, "Nexus Exercise Demo Stage must render 3D archetype sprite sheet")
-                check(exCueFooter !== null && exCueFooter.visible === true, "Exercise Demo Stage cue footer should be visible with pins & cues")
+                check(exDemoStage.showCues === false && exCueFooter !== null && exCueFooter.visible === false,
+                    "Nexus Exercise 3D Demo Cues must default OFF")
                 const exCuesBtn = findChild(ws, "exerciseDemoCuesToggleButton")
-                check(exCuesBtn !== null, "missing exerciseDemoCuesToggleButton")
+                const exPlayBtn = findChild(ws, "nexusExercisePlayPauseButton")
+                check(exCuesBtn !== null && exPlayBtn !== null, "missing exerciseDemoCuesToggleButton or nexusExercisePlayPauseButton")
+                exPlayBtn.clicked()
+                tryVerify(() => exDemoStage.showCues === false && exDemoStage.effectivePlaying === true && exCueFooter.visible === false, 1500)
                 exCuesBtn.clicked()
-                check(exDemoStage.showCues === false && exCueFooter.visible === false, "Cues toggle must hide step cues footer")
+                tryVerify(() => exDemoStage.showCues === true && exDemoStage.effectivePlaying === false && exCueFooter.visible === true, 1500)
+                exPlayBtn.clicked()
+                tryVerify(() => exDemoStage.showCues === false && exDemoStage.effectivePlaying === true && exCueFooter.visible === false, 1500)
                 exCuesBtn.clicked()
-                check(exDemoStage.showCues === true && exCueFooter.visible === true, "Cues toggle must restore step cues footer")
+                tryVerify(() => exDemoStage.showCues === true && exDemoStage.effectivePlaying === false && exCueFooter.visible === true, 1500)
                 check(findChild(ws, "nexusExerciseStep_0") === null, "Read-mode exercise step list should be integrated into Demo Stage pins rather than duplicated below")
                 check(exPrimaryCard !== null && exSecondaryCard !== null && exEquipmentCard !== null && exEquipmentIcon !== null, "missing Exercise Bento target cards or equipment icon")
                 check(exNotebookCard !== null && exPaperTape !== null && exAnatomyCard !== null && exBodyMapCanvas !== null && exProfileCard !== null && exModeDemoBtn !== null && exModeOrbitBtn !== null, "missing Exercise Ruled Notebook, Paper Tape, unified Anatomy Target Map, mode toggle, or Movement Profile card")
@@ -1052,9 +1058,11 @@ ShellRoot {{
                     exOutlinerFlick.contentY = Math.min(maxScrollY, exOutlinerFlick.contentY + Math.max(0, bmPrePos.y - 180))
                     wait(30)
                 }}
+                const nxCueFrame0 = exDemoStage._activeSheetFrameIdx
                 const nxPin2 = exDemoStage._lastHitResult.pinHitZones[1]
                 mouseMove(exDemoCanvas, nxPin2.x, nxPin2.y)
                 tryVerify(() => exDemoStage.activeStepIndex === nxPin2.index, 1500)
+                check(exDemoStage._activeSheetFrameIdx !== nxCueFrame0 || (exDemoStage.effectiveSteps || []).length <= 1, "Nexus Cues hover must switch static pose frame")
                 // Switch unified 3D Target Map to 360° Map mode and verify drag orbit
                 exModeOrbitBtn.clicked()
                 tryVerify(() => exBodyMapCanvas.visible === true && exDemoStage.visible === false, 1500)

@@ -5,3 +5,4 @@ ExercisesDetailPanel 1.0 ExercisesDetailPanel.qml
 BodyMannequin3DCanvas 1.0 BodyMannequin3DCanvas.qml
 ExerciseDemoStage 1.0 ExerciseDemoStage.qml
 Body3DMetricsPanel 1.0 Body3DMetricsPanel.qml
+TrackerMetricField 1.0 TrackerMetricField.qml
