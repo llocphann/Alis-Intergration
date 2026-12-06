@@ -79,6 +79,21 @@ def main() -> int:
                     if g_meta.get("beautySheets") != [f"{g_name}_beauty_{s}.webp" for s in range(4)]:
                         errors.append(f"Unexpected {g_name}.json beautySheets: {g_meta.get('beautySheets')}")
 
+    et_demo3d = PLUGINS_DIR / "exercises_tracker/modules/dashboard/components/demo3d"
+    nx_demo3d = PLUGINS_DIR / "nexus/modules/nexus/components/demo3d"
+    if not et_demo3d.is_dir() or not nx_demo3d.is_dir():
+        errors.append("Missing mirrored demo3d pilot directory")
+    else:
+        et_demo_files = sorted(p.relative_to(et_demo3d).as_posix() for p in et_demo3d.rglob("*") if p.is_file())
+        nx_demo_files = sorted(p.relative_to(nx_demo3d).as_posix() for p in nx_demo3d.rglob("*") if p.is_file())
+        if et_demo_files != nx_demo_files or "manifest.json" not in et_demo_files:
+            errors.append(f"demo3d asset inventory mismatch: et={len(et_demo_files)} nx={len(nx_demo_files)}")
+        else:
+            for rel in et_demo_files:
+                if (et_demo3d / rel).read_bytes() != (nx_demo3d / rel).read_bytes():
+                    errors.append(f"Mirrored demo3d asset {rel} drifted between Exercises Tracker and Nexus")
+                    break
+
     # 2. Zero raw ToolTip.* attached properties across plugin QMLs (StyledToolTip only)
     for qml_file in sorted(PLUGINS_DIR.rglob("*.qml")):
         rel = qml_file.relative_to(ROOT).as_posix()

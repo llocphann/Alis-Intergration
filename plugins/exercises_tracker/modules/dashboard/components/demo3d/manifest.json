@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "exercises": {
+    "Bodyweight_Squat": {
+      "id": "Bodyweight_Squat",
+      "animation": "Bodyweight_Squat.webp",
+      "preview": "Bodyweight_Squat-preview.webp",
+      "anchors": "Bodyweight_Squat.anchors.json",
+      "primaryMuscles": [
+        "quadriceps"
+      ],
+      "secondaryMuscles": [
+        "glutes",
+        "hamstrings"
+      ]
+    },
+    "Dumbbell_Bicep_Curl": {
+      "id": "Dumbbell_Bicep_Curl",
+      "animation": "Dumbbell_Bicep_Curl.webp",
+      "preview": "Dumbbell_Bicep_Curl-preview.webp",
+      "anchors": "Dumbbell_Bicep_Curl.anchors.json",
+      "primaryMuscles": [
+        "biceps"
+      ],
+      "secondaryMuscles": [
+        "forearms"
+      ]
+    },
+    "Side_Lateral_Raise": {
+      "id": "Side_Lateral_Raise",
+      "animation": "Side_Lateral_Raise.webp",
+      "preview": "Side_Lateral_Raise-preview.webp",
+      "anchors": "Side_Lateral_Raise.anchors.json",
+      "primaryMuscles": [
+        "shoulders"
+      ],
+      "secondaryMuscles": []
+    }
+  }
+}

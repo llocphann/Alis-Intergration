@@ -40,15 +40,53 @@ Rectangle {
     property color activePinColor: ColorUtils.mix(Appearance.colors.colError ?? "#e05c4e", Appearance.colors.colPrimary, 0.35)
     property color borderColor: ColorUtils.transparentize(Appearance.colors.colOutlineVariant, 0.55)
 
-    readonly property bool hasAnimationMedia: String(root.animationUrl || "").trim().length > 0
-    readonly property bool hasPreviewMedia: String(root.previewUrl || "").trim().length > 0
+    readonly property string _resolvedExerciseId: {
+        const meta = root.exerciseMeta
+        if (meta && typeof meta === "object") {
+            const explicitId = String(meta.id || meta.slug || "").trim()
+            if (explicitId.length > 0)
+                return explicitId
+        }
+        for (const rawUrl of [root.animationUrl, root.previewUrl]) {
+            const u = String(rawUrl || "").trim()
+            if (!u)
+                continue
+            const slash = u.lastIndexOf("/")
+            let base = slash >= 0 ? u.slice(slash + 1) : u
+            base = base.replace(/-preview\.(?:webp|png|jpg|jpeg|gif)$/i, "")
+            base = base.replace(/\.(?:gif|webp|png|jpg|jpeg)$/i, "")
+            if (base.length > 0)
+                return base
+        }
+        const name = meta && typeof meta === "object" ? String(meta.name || "").trim() : ""
+        return name ? name.replace(/\s+/g, "_") : ""
+    }
+    readonly property var _demo3dEntry: {
+        const mf = root.demo3dManifest
+        const id = root._resolvedExerciseId
+        if (!mf || typeof mf !== "object" || !mf.exercises || typeof mf.exercises !== "object" || !id)
+            return null
+        const entry = mf.exercises[id]
+        return (entry && typeof entry === "object") ? entry : null
+    }
+    readonly property string effectiveAnimationUrl: (root._demo3dEntry && root._demo3dEntry.animation)
+        ? String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.animation))
+        : String(root.animationUrl || "").trim()
+    readonly property string effectivePreviewUrl: (root._demo3dEntry && root._demo3dEntry.preview)
+        ? String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.preview))
+        : String(root.previewUrl || "").trim()
+    readonly property bool hasAnimationMedia: root.effectiveAnimationUrl.length > 0
+    readonly property bool hasPreviewMedia: root.effectivePreviewUrl.length > 0
     readonly property bool hasVaultMedia: root.hasAnimationMedia || root.hasPreviewMedia
     readonly property string effectiveSourceMode: root.hasVaultMedia ? "vault" : "clean"
     readonly property string anchorsPath: {
-        const u = String(root.animationUrl || "").trim()
-        return (u.startsWith("file://") && u.endsWith(".gif"))
-            ? (u.slice(0, -4) + ".anchors.json")
-            : ""
+        if (root._demo3dEntry && root._demo3dEntry.anchors)
+            return String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.anchors))
+        const u = root.effectiveAnimationUrl || root.effectivePreviewUrl
+        if (!u.startsWith("file://"))
+            return ""
+        const stripped = u.replace(/-preview\.(?:webp|png|jpg|jpeg)$/i, "").replace(/\.(?:gif|webp|png|jpg|jpeg)$/i, "")
+        return stripped.length > 0 ? (stripped + ".anchors.json") : ""
     }
 
     readonly property var _builtPins: DemoEngine.buildStepPins(root.exerciseMeta, root.steps)
@@ -63,6 +101,7 @@ Rectangle {
 
     property var _lastHitResult: null
     property var anchorsData: null
+    property var demo3dManifest: null
 
     signal expandRequested()
 
@@ -98,6 +137,26 @@ Rectangle {
     onAnchorsPathChanged: {
         root.anchorsData = null
         demoCanvas.requestPaint()
+    }
+
+    FileView {
+        id: demo3dManifestFile
+        path: Qt.resolvedUrl("demo3d/manifest.json")
+        preload: true
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(demo3dManifestFile.text())
+                if (parsed && typeof parsed === "object" && parsed.exercises && typeof parsed.exercises === "object")
+                    root.demo3dManifest = parsed
+                else
+                    root.demo3dManifest = null
+            } catch (err) {
+                root.demo3dManifest = null
+            }
+        }
+        onLoadFailed: root.demo3dManifest = null
     }
 
     FileView {
@@ -249,12 +308,12 @@ Rectangle {
                 visible: root.effectiveSourceMode === "vault"
             }
 
-            // Standardized Vault GIF / Static Preview
+            // Standardized Vault GIF / 3D WebP Demo
             AnimatedImage {
                 id: vaultAnimated
                 anchors.fill: parent
                 visible: root.effectiveSourceMode === "vault" && root.hasAnimationMedia
-                source: visible ? root.animationUrl : ""
+                source: visible ? root.effectiveAnimationUrl : ""
                 playing: visible && root.playing
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
@@ -270,7 +329,7 @@ Rectangle {
                 visible: root.effectiveSourceMode === "vault"
                     && (!root.hasAnimationMedia || vaultAnimated.status !== AnimatedImage.Ready)
                     && root.hasPreviewMedia
-                source: visible ? root.previewUrl : ""
+                source: visible ? root.effectivePreviewUrl : ""
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
