@@ -530,6 +530,7 @@ Rectangle {
         asynchronous: true
         cache: true
         smooth: true
+        mipmap: true
         sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
         onStatusChanged: {
             if (status === Image.Ready && root.visible)
@@ -555,6 +556,7 @@ Rectangle {
         visible: false
         hideSource: true
         smooth: true
+        mipmap: true
         live: root._tintShaderActive
         textureSize: Qt.size(root._sheetTileW, root._sheetTileH)
         sourceItem: root._tintShaderActive ? demo3dBeautySheetImg : null
@@ -709,6 +711,7 @@ Rectangle {
                     asynchronous: true
                     cache: true
                     smooth: true
+                    mipmap: true
                     sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
                 }
             }

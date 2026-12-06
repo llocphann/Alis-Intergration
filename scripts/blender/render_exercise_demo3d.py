@@ -536,10 +536,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_demo3d_render"))
     parser.add_argument("--rig-cache-dir", type=Path, default=Path("/tmp/alis_demo3d_rig_cache"))
     parser.add_argument("--frames", type=int, default=12)
-    parser.add_argument("--width", type=int, default=384)
-    parser.add_argument("--height", type=int, default=300)
-    parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--width", type=int, default=768)
+    parser.add_argument("--height", type=int, default=600)
+    parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--engine", type=str, default="eevee", choices=("eevee", "cycles"))
     parser.add_argument("--skip-mask", action="store_true")
     parser.add_argument("--bake-muscles", action="store_true", help="Bake fixed primary/secondary colors into beauty (legacy pilot mode)")
     parser.add_argument("--frame-indices", type=str, default="", help="Optional subset for quick validation")
@@ -904,7 +905,7 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
     return equip_objs, ctx
 
 def _setup_demo_camera_and_lights(
-    spec: dict, width: int, height: int, samples: int, threads: int
+    spec: dict, width: int, height: int, samples: int, threads: int, engine: str = "eevee"
 ) -> bpy.types.Object:
     scene = bpy.context.scene
     scene.render.resolution_x = width
@@ -913,18 +914,26 @@ def _setup_demo_camera_and_lights(
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
     scene.render.film_transparent = True
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = max(4, int(samples))
-    scene.cycles.use_denoising = True
-    scene.cycles.denoiser = "OPENIMAGEDENOISE"
-    scene.cycles.max_bounces = 2
-    scene.cycles.diffuse_bounces = 1
-    scene.cycles.glossy_bounces = 1
-    scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
-    scene.cycles.filter_width = 1.4
     scene.render.threads_mode = "FIXED"
     scene.render.threads = max(1, int(threads))
+    if str(engine).lower() == "eevee":
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+        scene.eevee.taa_render_samples = max(16, int(samples))
+        if hasattr(scene.eevee, "use_raytracing"):
+            scene.eevee.use_raytracing = True
+        if hasattr(scene.eevee, "ray_tracing_options") and hasattr(scene.eevee.ray_tracing_options, "resolution_scale"):
+            scene.eevee.ray_tracing_options.resolution_scale = "2"
+    else:
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = max(4, int(samples))
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.max_bounces = 2
+        scene.cycles.diffuse_bounces = 1
+        scene.cycles.glossy_bounces = 1
+        scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
+        scene.cycles.filter_width = 1.4
 
     scene.display_settings.display_device = "sRGB"
     scene.view_settings.view_transform = "Standard"
@@ -1141,7 +1150,9 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         body, eyes, base_labels, args.bake_muscles, spec["primaryMuscles"], spec["secondaryMuscles"]
     )
     equip_objs, prop_ctx = _setup_props_for_spec(arm_obj, spec)
-    cam_obj = _setup_demo_camera_and_lights(spec, args.width, args.height, args.samples, args.threads)
+    cam_obj = _setup_demo_camera_and_lights(
+        spec, args.width, args.height, args.samples, args.threads, getattr(args, "engine", "eevee")
+    )
 
     scene = bpy.context.scene
     work_ex = args.work_dir / ex_key
@@ -1203,6 +1214,10 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         body.hide_render = True
         body_mask.hide_render = False
         _apply_mask_materials(body_mask, eyes, equip_objs, mask_labels)
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = max(1, int(args.threads))
         scene.render.resolution_x = mask_w
         scene.render.resolution_y = mask_h
         scene.cycles.samples = 1
@@ -1210,6 +1225,7 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         scene.cycles.max_bounces = 0
         scene.cycles.pixel_filter_type = "BOX"
         scene.cycles.filter_width = 0.01
+        scene.render.dither_intensity = 0.0
         for idx in indices_to_render:
             t_val = _rep_t_for(idx)
             _pose_frame(t_val)

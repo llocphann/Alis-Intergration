@@ -7,10 +7,10 @@ roughness `0.64–0.72`) so Body and Equipment remain unmistakably distinct whil
 the exact same sculptural clay aesthetic as `BodyMannequin3DCanvas`.
 
 Each of the 36 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
-rigs as a `4×3` (`12`-frame) neutral-clay sequence and packed 4-per-atlas (`1536×3600`,
-`atlasGrid: [4, 12]`, `rowOffset ∈ {0,3,6,9}`) into `male_atlas_{0..8}.webp` /
-`female_atlas_{0..8}.webp` paired with lossless anatomical muscle-ID masks
-(`*_mask_{0..8}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
+rigs at native HD `768×600` (`4×3`, `12` frames) and packed 2-per-atlas (`3072×3600`,
+`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..17}.webp` /
+`female_atlas_{0..17}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
+(`*_mask_{0..17}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
 tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Human Mannequins & Internal Skeletons
@@ -35,5 +35,5 @@ tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Regeneration Command
 ```bash
-/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --threads 2 --samples 14 --resume
+/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --threads 3 --resume
 ```

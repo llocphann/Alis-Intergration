@@ -3,13 +3,13 @@
   "id": "Side_Lateral_Raise",
   "status": "render3d",
   "size": [
-    384,
-    300
+    768,
+    600
   ],
   "subjectBbox": [
     0.217,
     0.117,
-    0.724,
+    0.723,
     0.915
   ],
   "anchors": {

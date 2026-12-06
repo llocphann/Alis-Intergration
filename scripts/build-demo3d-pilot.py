@@ -2,9 +2,9 @@
 """Build 3D exercise demo packed sprite atlases, anatomical muscle masks, pilot compat WebPs,
 calibrated anchors, SOURCE.md attribution, and Exercises Tracker / Nexus mirrors for Male & Female.
 
-Runs strictly sequentially (1 short-lived Blender subprocess per archetype with
-nice -n 19 and --threads 2) to keep host CPU/RAM calm and prevent OOM spikes.
-Packs 4 archetypes vertically per 1536x3600 WebP atlas (atlasGrid=[4,12], rowOffset={0,3,6,9})
+Runs parallel/resumable short-lived Blender subprocesses (`nice -n 19`) to render
+768x600 HD EEVEE beauty frames and pixel-exact Cycles muscle masks.
+Packs 2 archetypes vertically per 3072x3600 WebP atlas (atlasGrid=[4,6], rowOffset={0,3})
 to keep combined package file inventory compact (<= 512 files total across all plugins).
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ PILOT_EXERCISES: dict[str, str] = {
     "Side_Lateral_Raise": "lateral_raise",
 }
 
-ARCHS_PER_ATLAS = 4
+ARCHS_PER_ATLAS = 2
 MAX_WEBP_BYTES = int(1.8 * 1024 * 1024)
 
 SOURCE_MD = """# 3D Exercise Demo & Equipment Assets
@@ -86,10 +86,10 @@ roughness `0.64–0.72`) so Body and Equipment remain unmistakably distinct whil
 the exact same sculptural clay aesthetic as `BodyMannequin3DCanvas`.
 
 Each of the 36 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
-rigs as a `4×3` (`12`-frame) neutral-clay sequence and packed 4-per-atlas (`1536×3600`,
-`atlasGrid: [4, 12]`, `rowOffset ∈ {0,3,6,9}`) into `male_atlas_{0..8}.webp` /
-`female_atlas_{0..8}.webp` paired with lossless anatomical muscle-ID masks
-(`*_mask_{0..8}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
+rigs at native HD `768×600` (`4×3`, `12` frames) and packed 2-per-atlas (`3072×3600`,
+`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..17}.webp` /
+`female_atlas_{0..17}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
+(`*_mask_{0..17}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
 tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Human Mannequins & Internal Skeletons
@@ -114,7 +114,7 @@ tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Regeneration Command
 ```bash
-/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --threads 2 --samples 14 --resume
+/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --threads 3 --resume
 ```
 """
 
@@ -200,7 +200,7 @@ def _save_webp_under_cap(img: Image.Image, out_path: Path, lossless: bool = Fals
     if lossless:
         img.save(out_path, format="WEBP", lossless=True, method=6)
     else:
-        for q in (84, 80, 74):
+        for q in (92, 88, 84, 78):
             img.save(out_path, format="WEBP", quality=q, method=6)
             if out_path.stat().st_size <= MAX_WEBP_BYTES:
                 break
@@ -314,10 +314,11 @@ def main() -> int:
     parser.add_argument("--sheet-dir", type=Path, default=Path("/tmp/alis_demo3d_sheets_v5"))
     parser.add_argument("--log-file", type=Path, default=Path("/tmp/alis_blender_demo3d.log"))
     parser.add_argument("--frames", type=int, default=12)
-    parser.add_argument("--width", type=int, default=384)
-    parser.add_argument("--height", type=int, default=300)
-    parser.add_argument("--samples", type=int, default=14)
-    parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--width", type=int, default=768)
+    parser.add_argument("--height", type=int, default=600)
+    parser.add_argument("--samples", type=int, default=32)
+    parser.add_argument("--threads", type=int, default=3)
+    parser.add_argument("--engine", type=str, default="eevee", choices=("eevee", "cycles"))
     parser.add_argument("--frame-indices", type=str, default="")
     parser.add_argument("--extract-existing-male", action="store_true")
     parser.add_argument("--render-only", action="store_true")
@@ -373,6 +374,7 @@ def main() -> int:
                         "--height", str(args.height),
                         "--samples", str(args.samples),
                         "--threads", str(args.threads),
+                        "--engine", str(args.engine),
                     ]
                     if args.frame_indices.strip():
                         cmd.extend(["--frame-indices", args.frame_indices.strip()])
@@ -422,7 +424,10 @@ def main() -> int:
         ex_work = work_dir / "male" / arch_id
         meta = json.loads((ex_work / "meta.json").read_text(encoding="utf-8"))
         frames_count = int(meta["frames"])
-        pil_frames = [Image.open(ex_work / f"frame_{i:02d}.png").convert("RGBA") for i in range(frames_count)]
+        pil_frames = [
+            Image.open(ex_work / f"frame_{i:02d}.png").convert("RGBA").resize((512, 400), Image.Resampling.LANCZOS)
+            for i in range(frames_count)
+        ]
         anim_name = f"{pilot_id}.webp"
         prev_name = f"{pilot_id}-preview.webp"
         anch_name = f"{pilot_id}.anchors.json"
@@ -433,11 +438,11 @@ def main() -> int:
             append_images=pil_frames[1:],
             duration=115,
             loop=0,
-            quality=84,
+            quality=86,
             method=6,
         )
         p_idx = max(0, min(frames_count - 1, int(meta["previewIdx"])))
-        pil_frames[p_idx].save(stage / prev_name, format="WEBP", quality=86, method=6)
+        pil_frames[p_idx].save(stage / prev_name, format="WEBP", quality=88, method=6)
         anchors_doc = {
             "version": 1,
             "id": pilot_id,
