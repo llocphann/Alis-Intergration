@@ -827,11 +827,16 @@ function paintDemoStage(ctx, width, height, opts) {
     ctx.arc(hd.x, hd.y, Math.max(7, scale * 0.088), 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+    }
 
     // Movement vector arrows (clean mode uses archetype arrows; overlay mode uses calibrated anchors.motionArrow)
+    var topSafe = Math.max(0, Number(options.topInset) || 0);
     if (showCues && options.overlayOnly && anchorsObj && anchorsObj.motionArrow && anchorsObj.motionArrow.from && anchorsObj.motionArrow.to) {
         var pFromM = mapNormPt(anchorsObj.motionArrow.from);
         var pToM = mapNormPt(anchorsObj.motionArrow.to);
+        var minArrowY = Math.max(12, topSafe + 10);
+        pFromM.y = _clamp(pFromM.y, minArrowY, Math.max(minArrowY, height - 12));
+        pToM.y = _clamp(pToM.y, minArrowY, Math.max(minArrowY, height - 12));
         var segDx = pToM.x - pFromM.x;
         var segDy = pToM.y - pFromM.y;
         var segLen = Math.hypot(segDx, segDy);
@@ -839,8 +844,8 @@ function paintDemoStage(ctx, width, height, opts) {
             var ux = -segDy / segLen;
             var uy = segDx / segLen;
             var ctrl = {
-                x: (pFromM.x + pToM.x) * 0.5 + ux * segLen * 0.18,
-                y: (pFromM.y + pToM.y) * 0.5 + uy * segLen * 0.18
+                x: _clamp((pFromM.x + pToM.x) * 0.5 + ux * segLen * 0.18, 12, width - 12),
+                y: _clamp((pFromM.y + pToM.y) * 0.5 + uy * segLen * 0.18, minArrowY, Math.max(minArrowY, height - 12))
             };
             var endAng = Math.atan2(pToM.y - ctrl.y, pToM.x - ctrl.x);
             var hLen = Math.max(8, Math.min(13, segLen * 0.16));
@@ -913,10 +918,10 @@ function paintDemoStage(ctx, width, height, opts) {
             ctx.restore();
         }
     }
-    }
 
     // Numbered Interactive Step Anchor Pins (1, 2, 3...)
     var pinHitZones = [];
+    var minPinY = Math.max(16, topSafe + 14);
     if (showCues) {
         var maxPins = Math.min(pins.length, 6);
         var placedPts = [];
@@ -924,7 +929,7 @@ function paintDemoStage(ctx, width, height, opts) {
             var pin = pins[pi];
             var baseP = null;
             var px = 18;
-            var py = 22 + pi * 26;
+            var py = Math.max(22, topSafe + 16) + pi * 26;
             var drawAnchorConnector = false;
 
             if (options.overlayOnly && anchorsObj && anchorsObj.anchors) {
@@ -937,7 +942,7 @@ function paintDemoStage(ctx, width, height, opts) {
             } else if (options.overlayOnly) {
                 // Fallback left-edge pin rail when real photo lacks calibrated anchors JSON
                 px = 18;
-                py = Math.min(height - 16, 22 + pi * 26);
+                py = Math.min(height - 16, Math.max(22, topSafe + 16) + pi * 26);
                 drawAnchorConnector = false;
             } else {
                 var jxy = pose[pin.joint] || pose.shoulder || [0, 0];
@@ -957,7 +962,7 @@ function paintDemoStage(ctx, width, height, opts) {
                 }
             }
             px = _clamp(px, 16, width - 16);
-            py = _clamp(py, 16, height - 16);
+            py = _clamp(py, minPinY, Math.max(minPinY, height - 16));
             placedPts.push({ x: px, y: py });
 
             var isCurrent = pi === activeStep;

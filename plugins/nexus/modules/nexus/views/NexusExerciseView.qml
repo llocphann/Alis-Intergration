@@ -35,6 +35,14 @@ readonly property string categoryDisplayStr: root.exerciseDisplayText(root.eView
 readonly property string forceDisplayStr: root.exerciseDisplayText(root.eView.force || root.dossier.force, "Neutral")
 readonly property string mechanicDisplayStr: root.exerciseDisplayText(root.eView.mechanic || root.dossier.mechanic, "Unspecified")
 readonly property string exerciseIdStr: String(root.eView.id || root.doc?.title || "—")
+property string anatomyStageMode: "demo"
+onExerciseIdStrChanged: anatomyStageMode = "demo"
+readonly property var activePrimaryMusclesList: (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0)
+    ? root.eView.primaryMuscles
+    : (root.dossier.muscleGroup ? String(root.dossier.muscleGroup).split(",") : [])
+readonly property var activeSecondaryMusclesList: (root.eView.secondaryMuscles && root.eView.secondaryMuscles.length > 0)
+    ? root.eView.secondaryMuscles
+    : (root.dossier.secondaryMuscles ? String(root.dossier.secondaryMuscles).split(",") : [])
 readonly property var livePreviewSteps: {
 if (root.editingNoteBody && root.noteKind === "exercise") {
     const parsed = root.parseLiveExerciseSteps(exBodyEditor.text);
@@ -50,79 +58,18 @@ return root.eView.tips ?? [];
 }
 readonly property int minLowerRowHeight: Math.max(448, root.minDocumentSurfaceHeight - exHeroItem.implicitHeight - 14)
 
-// ── TOP SECTION: `.cv-exercise-hero` (Compact 2-Column Media Frame + Movement Library Summary) ──
+// ── TOP SECTION: `.cv-exercise-hero` (Full-Width Movement Library Header & Compact Bento Target Grid) ──
 Item {
 id: exHeroItem
 Layout.fillWidth: true
-implicitHeight: exHeroGrid.implicitHeight + 8
+implicitHeight: exHeroSummaryCol.implicitHeight + 12
 
-GridLayout {
-    id: exHeroGrid
+ColumnLayout {
+    id: exHeroSummaryCol
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    columns: width >= 580 ? 2 : 1
-    columnSpacing: 18
-    rowSpacing: 12
-
-    // Left Column: Interactive Clean Exercise Demo Stage with Step Pins & Arrows
-    Rectangle {
-        id: exMediaFrame
-        objectName: "nexusExerciseMediaFrame"
-        Layout.fillWidth: true
-        Layout.preferredWidth: 300
-        Layout.minimumWidth: 0
-        Layout.maximumWidth: 320
-        Layout.preferredHeight: Math.round(Math.max(216, Math.min(248, width * 0.72)))
-        Layout.alignment: Qt.AlignVCenter
-        radius: 12
-        color: root.cardDeepBg
-        border.width: 1
-        border.color: root.borderSubtle
-        clip: true
-
-        ExComp.ExerciseDemoStage {
-            id: exDemoStage
-            objectName: "nexusExerciseDemoStage"
-            anchors.fill: parent
-            exerciseMeta: ({
-                name: String(root.eView.name || root.doc?.title || root.dossier.title || ""),
-                category: String(root.eView.category || root.dossier.category || ""),
-                equipment: exerciseCustomView.equipmentRawStr,
-                primaryMuscles: root.eView.primaryMuscles ?? [],
-                secondaryMuscles: root.eView.secondaryMuscles ?? []
-            })
-            steps: exerciseCustomView.livePreviewSteps
-            previewUrl: exerciseCustomView.previewUrlStr
-            animationUrl: exerciseCustomView.animUrlStr
-            playing: root.exerciseShowAnimation && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
-            allowExpand: false
-            stageBgColor: root.cardDeepBg
-            surfaceCardColor: root.cardBg
-            pillBgColor: root.journalSubSurfaceBg
-            pillHoverColor: root.journalSubSurfaceHoverBg
-            pillToggledColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
-            pillToggledHoverColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
-            textColor: root.textStrong
-            mutedColor: root.textMuted
-            accentColor: root.accentColor
-            toggledTextColor: root.textStrong
-            activePinColor: root.exerciseLevelColor("expert")
-            borderColor: root.borderSubtle
-            onPlayingChanged: {
-                if (root.exerciseShowAnimation !== playing)
-                    root.exerciseShowAnimation = playing
-            }
-        }
-    }
-
-    // Right Column: `.cv-exercise-summary` (Movement Library Eyebrow, Level Badge, Title, Subtitle, Fact Pills, Compact Bento Target Grid)
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.preferredWidth: 460
-        Layout.minimumWidth: 0
-        Layout.alignment: Qt.AlignVCenter
-        spacing: 6
+    spacing: 6
 
         Flow {
             Layout.fillWidth: true
@@ -356,7 +303,6 @@ GridLayout {
                 }
             }
         }
-    }
 }
 
 // Bottom Hero Divider (`border-bottom: 1px solid var(--cve-border)`)
@@ -544,7 +490,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: (exerciseCustomView.livePreviewSteps.length > 0
-                            ? (String(exerciseCustomView.livePreviewSteps.length) + " interactive form cues pinned on the Demo Stage above. Click here to edit instructions or add personal notes.")
+                            ? (String(exerciseCustomView.livePreviewSteps.length) + " interactive form cues pinned on the 3D Target Map. Click here to edit instructions or add personal notes.")
                             : "Click here to add exercise instructions or personal notes.")
                         font.family: Appearance.font.family.monospace
                         font.pixelSize: 11
@@ -860,7 +806,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
-                            text: "TARGET MAP"
+                            text: "3D TARGET MAP & DEMO"
                             font.family: Appearance.font.family.monospace
                             font.pixelSize: 9
                             font.weight: Font.Bold
@@ -871,7 +817,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
-                            text: "Muscle focus"
+                            text: "Muscle focus & form"
                             font.pixelSize: 15
                             font.weight: Font.Bold
                             color: root.textStrong
@@ -926,28 +872,75 @@ ColumnLayout {
                 }
             }
 
-            // `.cv-exercise-bodymap` 3D Interactive Human Anatomy Map
+            // `.cv-exercise-bodymap` Unified 3D Target Muscle & Exercise Demo Stage
             Item {
+                id: exAnatomyStage
                 objectName: "nexusExerciseAnatomyStage"
                 Layout.fillWidth: true
                 implicitHeight: Math.max(
                     360,
-                    Math.min(480, Math.round((exAnatomyCard.width > 0 ? exAnatomyCard.width : 360) * 1.24))
+                    Math.min(480, Math.round((exAnatomyCard.width > 0 ? exAnatomyCard.width : 360) * 1.18))
                 )
+                clip: true
 
+                readonly property bool compactStageBar: exAnatomyStage.width < 320
+
+                // Mode A (Default): 3D Exercise Demo with live theme-colored primary/secondary muscles & step cues
+                ExComp.ExerciseDemoStage {
+                    id: exDemoStage
+                    objectName: "nexusExerciseDemoStage"
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    visible: exerciseCustomView.anatomyStageMode === "demo"
+                    embedded: true
+                    hideTopToolbar: true
+                    prefer3DArchetype: true
+                    topSafeInset: 38
+                    exerciseMeta: ({
+                        id: String(root.eView.id || ""),
+                        name: String(root.eView.name || root.doc?.title || root.dossier.title || ""),
+                        category: String(root.eView.category || root.dossier.category || ""),
+                        equipment: exerciseCustomView.equipmentRawStr,
+                        primaryMuscles: exerciseCustomView.activePrimaryMusclesList,
+                        secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
+                    })
+                    steps: exerciseCustomView.livePreviewSteps
+                    primaryMuscles: exerciseCustomView.activePrimaryMusclesList
+                    secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
+                    previewUrl: exerciseCustomView.previewUrlStr
+                    animationUrl: exerciseCustomView.animUrlStr
+                    playing: visible && root.exerciseShowAnimation && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
+                    externalPlayingControl: true
+                    allowExpand: false
+                    stageBgColor: root.cardSubtleBg
+                    surfaceCardColor: root.cardDeepBg
+                    pillBgColor: root.journalSubSurfaceBg
+                    pillHoverColor: root.journalSubSurfaceHoverBg
+                    pillToggledColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
+                    pillToggledHoverColor: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
+                    textColor: root.textStrong
+                    mutedColor: root.textMuted
+                    accentColor: root.accentColor
+                    primaryColor: root.accentColor
+                    secondaryColor: root.exerciseSecondaryMuscleColor
+                    toggledTextColor: root.textStrong
+                    activePinColor: root.exerciseLevelColor("expert")
+                    borderColor: root.borderSubtle
+                    onTogglePlayRequested: root.exerciseShowAnimation = !root.exerciseShowAnimation
+                }
+
+                // Mode B: Interactive 360° 3D Target Muscle Map
                 ExComp.BodyMannequin3DCanvas {
                     id: exAnatomyCanvas
                     objectName: "nexusExerciseBodyMapCanvas"
                     anchors.fill: parent
                     anchors.margins: 4
+                    anchors.topMargin: 28
+                    visible: exerciseCustomView.anatomyStageMode === "orbit"
                     mode: "muscle"
                     gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
-                    primaryMuscles: (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0)
-                        ? root.eView.primaryMuscles
-                        : (root.dossier.muscleGroup ? String(root.dossier.muscleGroup).split(",") : [])
-                    secondaryMuscles: (root.eView.secondaryMuscles && root.eView.secondaryMuscles.length > 0)
-                        ? root.eView.secondaryMuscles
-                        : (root.dossier.secondaryMuscles ? String(root.dossier.secondaryMuscles).split(",") : [])
+                    primaryMuscles: exerciseCustomView.activePrimaryMusclesList
+                    secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
                     surfaceColor: root.cardSubtleBg
                     outlineColor: root.textMuted
                     primaryColor: root.accentColor
@@ -957,9 +950,196 @@ ColumnLayout {
                     labelBgColor: root.cardDeepBg
                 }
 
+                // Top-left floating mode switcher: 3D Demo | 360° Map
+                Rectangle {
+                    id: nxStageModeToggle
+                    objectName: "nexusExerciseStageModeToggle"
+                    z: 12
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.topMargin: 8
+                    anchors.leftMargin: 8
+                    implicitHeight: 30
+                    implicitWidth: nxModeRow.implicitWidth + 6
+                    radius: 15
+                    color: ColorUtils.transparentize(root.cardDeepBg, 0.12)
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Row {
+                        id: nxModeRow
+                        anchors.centerIn: parent
+                        spacing: 2
+
+                        RippleButton {
+                            id: nxModeDemoBtn
+                            objectName: "nexusExerciseModeDemoButton"
+                            implicitHeight: 24
+                            implicitWidth: nxModeDemoInner.implicitWidth + (exAnatomyStage.compactStageBar ? 10 : 14)
+                            buttonRadius: 12
+                            toggled: exerciseCustomView.anatomyStageMode === "demo"
+                            colBackground: "transparent"
+                            colBackgroundHover: root.journalSubSurfaceHoverBg
+                            colBackgroundToggled: root.accentColor
+                            colBackgroundToggledHover: Qt.lighter(root.accentColor, 1.08)
+                            onClicked: exerciseCustomView.anatomyStageMode = "demo"
+                            contentItem: Item {
+                                implicitWidth: nxModeDemoInner.implicitWidth
+                                implicitHeight: nxModeDemoInner.implicitHeight
+                                Row {
+                                    id: nxModeDemoInner
+                                    anchors.centerIn: parent
+                                    spacing: 4
+                                    MaterialSymbol {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "play_circle"
+                                        iconSize: 14
+                                        color: nxModeDemoBtn.toggled ? root.onAccentColor : root.textSecondary
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: !exAnatomyStage.compactStageBar
+                                        text: "3D Demo"
+                                        font.pixelSize: 10
+                                        font.weight: nxModeDemoBtn.toggled ? Font.Bold : Font.Medium
+                                        color: nxModeDemoBtn.toggled ? root.onAccentColor : root.textStrong
+                                    }
+                                }
+                            }
+                            StyledToolTip { text: "3D animated exercise demonstration" }
+                        }
+
+                        RippleButton {
+                            id: nxModeOrbitBtn
+                            objectName: "nexusExerciseModeOrbitButton"
+                            implicitHeight: 24
+                            implicitWidth: nxModeOrbitInner.implicitWidth + (exAnatomyStage.compactStageBar ? 10 : 14)
+                            buttonRadius: 12
+                            toggled: exerciseCustomView.anatomyStageMode === "orbit"
+                            colBackground: "transparent"
+                            colBackgroundHover: root.journalSubSurfaceHoverBg
+                            colBackgroundToggled: root.accentColor
+                            colBackgroundToggledHover: Qt.lighter(root.accentColor, 1.08)
+                            onClicked: exerciseCustomView.anatomyStageMode = "orbit"
+                            contentItem: Item {
+                                implicitWidth: nxModeOrbitInner.implicitWidth
+                                implicitHeight: nxModeOrbitInner.implicitHeight
+                                Row {
+                                    id: nxModeOrbitInner
+                                    anchors.centerIn: parent
+                                    spacing: 4
+                                    MaterialSymbol {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "360"
+                                        iconSize: 14
+                                        color: nxModeOrbitBtn.toggled ? root.onAccentColor : root.textSecondary
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: !exAnatomyStage.compactStageBar
+                                        text: "360° Map"
+                                        font.pixelSize: 10
+                                        font.weight: nxModeOrbitBtn.toggled ? Font.Bold : Font.Medium
+                                        color: nxModeOrbitBtn.toggled ? root.onAccentColor : root.textStrong
+                                    }
+                                }
+                            }
+                            StyledToolTip { text: "Inspect 360° target muscle anatomy" }
+                        }
+                    }
+                }
+
+                // Top-right floating Demo Controls (Play/Pause + Cues)
+                Rectangle {
+                    id: nxDemoControlsPill
+                    objectName: "nexusExerciseDemoControls"
+                    z: 12
+                    visible: exerciseCustomView.anatomyStageMode === "demo"
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 8
+                    anchors.rightMargin: 8
+                    implicitHeight: 30
+                    implicitWidth: nxDemoControlsRow.implicitWidth + 6
+                    radius: 15
+                    color: ColorUtils.transparentize(root.cardDeepBg, 0.12)
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Row {
+                        id: nxDemoControlsRow
+                        anchors.centerIn: parent
+                        spacing: 2
+
+                        RippleButton {
+                            id: nxPlayBtn
+                            objectName: "nexusExercisePlayPauseButton"
+                            implicitHeight: 24
+                            implicitWidth: 26
+                            buttonRadius: 12
+                            toggled: root.exerciseShowAnimation
+                            colBackground: "transparent"
+                            colBackgroundHover: root.journalSubSurfaceHoverBg
+                            colBackgroundToggled: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
+                            colBackgroundToggledHover: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
+                            onClicked: root.exerciseShowAnimation = !root.exerciseShowAnimation
+                            contentItem: Item {
+                                MaterialSymbol {
+                                    anchors.centerIn: parent
+                                    text: root.exerciseShowAnimation ? "pause" : "play_arrow"
+                                    iconSize: 14
+                                    color: root.textStrong
+                                }
+                            }
+                            StyledToolTip { text: root.exerciseShowAnimation ? "Pause demo" : "Play demo" }
+                        }
+
+                        RippleButton {
+                            id: nxCuesBtn
+                            objectName: "exerciseDemoCuesToggleButton"
+                            implicitHeight: 24
+                            implicitWidth: nxCuesInner.implicitWidth + (exAnatomyStage.compactStageBar ? 10 : 12)
+                            buttonRadius: 12
+                            toggled: exDemoStage.showCues
+                            colBackground: "transparent"
+                            colBackgroundHover: root.journalSubSurfaceHoverBg
+                            colBackgroundToggled: ColorUtils.mix(root.accentColor, root.cardBg, 0.25)
+                            colBackgroundToggledHover: ColorUtils.mix(root.accentColor, root.cardBg, 0.36)
+                            onClicked: exDemoStage.showCues = !exDemoStage.showCues
+                            contentItem: Item {
+                                implicitWidth: nxCuesInner.implicitWidth
+                                implicitHeight: nxCuesInner.implicitHeight
+                                Row {
+                                    id: nxCuesInner
+                                    anchors.centerIn: parent
+                                    spacing: 3
+                                    MaterialSymbol {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: exDemoStage.showCues ? "pin_drop" : "visibility_off"
+                                        iconSize: 13
+                                        color: nxCuesBtn.toggled ? root.textStrong : root.textMuted
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: !exAnatomyStage.compactStageBar
+                                        text: "Cues"
+                                        font.pixelSize: 10
+                                        font.weight: nxCuesBtn.toggled ? Font.DemiBold : Font.Medium
+                                        color: nxCuesBtn.toggled ? root.textStrong : root.textMuted
+                                    }
+                                }
+                            }
+                            StyledToolTip { text: exDemoStage.showCues ? "Hide form anchor pins & cues" : "Show form anchor pins & cues" }
+                        }
+                    }
+                }
+
+                // Top-right floating 360° Orbit Controls (visible in 360° Map mode)
                 ExComp.BodyOrbitControls {
+                    objectName: "nexusExerciseOrbitControls"
                     target: exAnatomyCanvas
-                    z: 5
+                    visible: exerciseCustomView.anatomyStageMode === "orbit"
+                    z: 12
                     anchors.top: parent.top
                     anchors.right: parent.right
                     anchors.topMargin: 8

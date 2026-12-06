@@ -107,6 +107,93 @@ ShellRoot {
                 check(String(stage.anchorsPath).endsWith("demo3d/Dumbbell_Bicep_Curl.anchors.json"),
                     "Expected basename anchors override, got " + stage.anchorsPath)
 
+                // (e) Merged 3D archetype sprite sheet + live muscle mask resolution for Cable Woodchopper
+                stage.prefer3DArchetype = true
+                stage.exerciseMeta = {
+                    name: "Cable Woodchopper",
+                    equipment: "cable",
+                    primaryMuscles: ["obliques", "abdominals"],
+                    secondaryMuscles: ["shoulders"]
+                }
+                stage.primaryMuscles = ["obliques", "abdominals"]
+                stage.secondaryMuscles = ["shoulders"]
+                stage.steps = [
+                    "Stand sideways to a high cable pulley and grip the handle with both hands.",
+                    "Rotate torso diagonally across hips with arms extended.",
+                    "Control the return smoothly without snapping back."
+                ]
+                stage.previewUrl = "file:///tmp/x/legacy_woodchopper.png"
+                stage.animationUrl = "file:///tmp/x/legacy_woodchopper.gif"
+                check(stage.usingDemo3d === true && stage.usingDemo3dSheet === true,
+                    "Expected Cable Woodchopper to resolve 3D archetype sprite sheet")
+                check(stage._resolvedArchetypeKey === "woodchopper",
+                    "Expected woodchopper archetype key, got " + stage._resolvedArchetypeKey)
+                check(String(stage._sheetUrl).endsWith("demo3d/woodchopper_sheet.webp"),
+                    "Expected woodchopper_sheet.webp, got " + stage._sheetUrl)
+                check(String(stage._maskSheetUrl).endsWith("demo3d/woodchopper_mask.webp"),
+                    "Expected woodchopper_mask.webp, got " + stage._maskSheetUrl)
+                check(stage.effectiveAnchorsData !== null && stage.effectiveAnchorsData.status === "render3d",
+                    "Expected inline render3d anchors for woodchopper")
+                check(stage._slotVecs.activeCount >= 3,
+                    "Expected primary+secondary muscle mask slots populated, got " + stage._slotVecs.activeCount)
+
+                // (f) Pausing and stepping cues scrubs sprite sheet pose frame
+                stage.playing = false
+                stage.activeStepIndex = 0
+                const frameStep0 = stage._activeSheetFrameIdx
+                stage.activeStepIndex = 2
+                const frameStep2 = stage._activeSheetFrameIdx
+                check(frameStep2 > frameStep0,
+                    "Expected paused step scrubbing to advance 3D pose frame: " + frameStep0 + " -> " + frameStep2)
+
+                // (g) Empty vault media on non-pilot exercise automatically upgrades to 3D archetype
+                stage.prefer3DArchetype = false
+                stage.exerciseMeta = { name: "Barbell Bench Press", equipment: "barbell", primaryMuscles: ["chest"] }
+                stage.previewUrl = ""
+                stage.animationUrl = ""
+                check(stage.usingDemo3dSheet === true && String(stage._sheetUrl).endsWith("demo3d/bench_press_sheet.webp"),
+                    "Expected automatic 3D bench_press sheet when vault media is absent, got " + stage._sheetUrl)
+
+                // (h) Explicit primaryMuscles + empty secondaryMuscles must NOT leak archetype defaults
+                stage.prefer3DArchetype = true
+                stage.exerciseMeta = {
+                    name: "Barbell Bench Press",
+                    equipment: "barbell",
+                    primaryMuscles: ["chest"],
+                    secondaryMuscles: []
+                }
+                stage.primaryMuscles = ["chest"]
+                stage.secondaryMuscles = []
+                check(stage._effectiveSecondaryMuscles.length === 0 && stage._slotVecs.activeCount === 1,
+                    "Explicit empty secondaryMuscles leaked archetype defaults: sec="
+                    + JSON.stringify(stage._effectiveSecondaryMuscles) + " slots=" + stage._slotVecs.activeCount)
+
+                // (i) Per-frame anchors follow the active sprite sheet frame when paused scrubbing
+                stage.exerciseMeta = {
+                    name: "Cable Woodchopper",
+                    equipment: "cable",
+                    primaryMuscles: ["obliques", "abdominals"],
+                    secondaryMuscles: ["shoulders"]
+                }
+                stage.primaryMuscles = ["obliques", "abdominals"]
+                stage.secondaryMuscles = ["shoulders"]
+                stage.steps = ["Start high at pulley", "Chop diagonally", "Return under control"]
+                stage.playing = false
+                stage.activeStepIndex = 0
+                const hand0 = stage.effectiveAnchorsData?.anchors?.hand
+                stage.activeStepIndex = 2
+                const hand2 = stage.effectiveAnchorsData?.anchors?.hand
+                check(Array.isArray(hand0) && Array.isArray(hand2)
+                    && (Math.abs(hand0[0] - hand2[0]) > 0.02 || Math.abs(hand0[1] - hand2[1]) > 0.02),
+                    "Expected per-frame anchors to track woodchopper hand motion across steps: "
+                    + JSON.stringify(hand0) + " vs " + JSON.stringify(hand2))
+
+                // (j) Back & abductor muscle groups map cleanly into live mask slots
+                stage.primaryMuscles = ["middle back", "lower back"]
+                stage.secondaryMuscles = ["abductors"]
+                check(stage._slotVecs.activeCount === 3,
+                    "Expected middle back + lower back + abductors in mask slots, got " + stage._slotVecs.activeCount)
+
                 console.info("EXERCISE_DEMO3D_MANIFEST_PASS")
             } catch (err) {
                 console.error("EXERCISE_DEMO3D_MANIFEST_FAIL", err.message, err.stack)

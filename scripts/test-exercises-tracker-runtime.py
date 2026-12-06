@@ -247,18 +247,100 @@ ShellRoot {
                 tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
                 tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
                 check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
-                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail 3D body map missing")
+                check(findChild(view, "exercisesDetailMediaCard") === null, "Separate exercisesDetailMediaCard must be removed (merged into 3D Target Muscles)")
+                const detailAnatomyCard = findChild(view, "exercisesDetailAnatomyCard")
+                const unifiedStage = findChild(view, "exercisesDetailUnified3DStage")
+                const modeToggle = findChild(view, "exercisesDetailStageModeToggle")
+                const demoModeBtn = findChild(view, "exercisesDetailModeDemoButton")
+                const orbitModeBtn = findChild(view, "exercisesDetailModeOrbitButton")
+                const demoControls = findChild(view, "exercisesDetailDemoControls")
+                check(detailAnatomyCard?.visible === true && unifiedStage?.visible === true, "Unified 3D Target Muscle & Demo stage missing")
+                check(modeToggle?.visible === true && demoModeBtn !== null && orbitModeBtn !== null, "Unified 3D stage mode switcher missing")
                 const demoStage = findChild(view, "exercisesDetailDemoStage")
                 const demoCanvas = findChild(demoStage, "exerciseDemoCanvas")
-                check(demoStage?.visible === true && demoCanvas !== null, "Detail interactive Demo Stage missing")
+                const detailBodyMap = findChild(view, "exercisesDetailBodyMapCanvas")
+                check(demoStage?.visible === true && demoCanvas !== null, "Detail interactive 3D Demo Stage should be visible by default")
+                check(detailBodyMap !== null && detailBodyMap.visible === false, "360° orbit map should stay hidden while in 3D Demo mode")
                 check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
+                tryVerify(() => demoStage.demo3dManifest !== null, 3000)
+                check(demoStage.usingDemo3d === true && demoStage.usingDemo3dSheet === true,
+                    "Merged 3D Demo Stage must use 3D model sprite sheet for Barbell Bench Press")
                 tryVerify(() => Boolean(demoStage._lastHitResult && demoStage._lastHitResult.pinHitZones && demoStage._lastHitResult.pinHitZones.length >= 2), 2000)
+                for (const pz of demoStage._lastHitResult.pinHitZones) {
+                    check(pz.y >= 36, "Demo step pin collided with floating top controls: " + JSON.stringify(pz))
+                }
                 const secondPin = demoStage._lastHitResult.pinHitZones[1]
                 test.mouseMove(demoCanvas, secondPin.x, secondPin.y)
                 tryVerify(() => demoStage.activeStepIndex === secondPin.index, 1500)
                 if (demoStage.hasVaultMedia) {
-                    check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer real Vault media")
+                    check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer 3D/Vault media")
                 }
+                // Expand modal must open cleanly and dismissing via Escape must NOT pause detailDemoPlaying
+                view.detailDemoPlaying = true
+                const expandBtn = findChild(view, "exercisesDetailExpandDemoButton")
+                check(expandBtn !== null, "exercisesDetailExpandDemoButton missing")
+                expandBtn.clicked()
+                tryVerify(() => view.expandedDemoMeta !== null, 1500)
+                check(view.handleEscape() === true, "handleEscape() must dismiss expanded demo modal first")
+                tryVerify(() => view.expandedDemoMeta === null, 1500)
+                check(view.detailDemoPlaying === true, "Closing expanded demo modal must preserve detailDemoPlaying=true")
+                check(findChild(view, "exercisesDetailPanel")?.visible === true, "Detail panel should remain open after dismissing expanded demo modal")
+
+                // Boundary-size collision checks on unified 3D Detail stage across min/default/max widths (both Demo & 360° Map)
+                const savedDetailWinW = win.width
+                const detailOrbitCtrlCheck = findChild(view, "exercisesDetailOrbitControls")
+                for (const dw of [600, 768, 880, 1382, 1728]) {
+                    win.width = dw
+                    wait(20)
+                    const mPt = modeToggle.mapToItem(unifiedStage, 0, 0)
+                    const cPt = demoControls.mapToItem(unifiedStage, 0, 0)
+                    check(mPt.x >= 0 && (mPt.x + modeToggle.width + 4) <= cPt.x && (cPt.x + demoControls.width) <= (unifiedStage.width + 1),
+                        "Detail unified 3D top controls collided at width " + dw + ": mode=" + mPt.x + "+" + modeToggle.width + " ctrl=" + cPt.x + "+" + demoControls.width + " stageW=" + unifiedStage.width)
+                    orbitModeBtn.clicked()
+                    wait(10)
+                    const mPtO = modeToggle.mapToItem(unifiedStage, 0, 0)
+                    const oPt = detailOrbitCtrlCheck.mapToItem(unifiedStage, 0, 0)
+                    check(mPtO.x >= 0 && (mPtO.x + modeToggle.width + 4) <= oPt.x && (oPt.x + detailOrbitCtrlCheck.width) <= (unifiedStage.width + 1),
+                        "Detail unified 3D orbit controls collided at width " + dw + ": mode=" + mPtO.x + "+" + modeToggle.width + " orbit=" + oPt.x + "+" + detailOrbitCtrlCheck.width + " stageW=" + unifiedStage.width)
+                    demoModeBtn.clicked()
+                    wait(10)
+                }
+                win.width = savedDetailWinW
+                wait(20)
+                // Capture merged 3D Detail screenshots (Demo + 360° Map) when screenshot dir is requested
+                const detailShotDir = String(Quickshell.env("ET_RUNTIME_SCREENSHOT_DIR") || "").trim()
+                if (detailShotDir.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    tryVerify(() => demoStage._sheetReady, 2000)
+                    wait(80)
+                    let ds1 = false
+                    findChild(view, "exercisesDetailPanel").grabToImage(res => {
+                        res.saveToFile(detailShotDir + "/detail_merged_demo3d.png")
+                        ds1 = true
+                    })
+                    tryVerify(() => ds1, 2000)
+                }
+                // Switch to 360° Target Muscle Map mode inside the same unified stage
+                orbitModeBtn.clicked()
+                tryVerify(() => detailBodyMap.visible === true && demoStage.visible === false, 1500)
+                const detailOrbitCtrl = findChild(view, "exercisesDetailOrbitControls")
+                check(detailOrbitCtrl?.visible === true, "exercisesDetailOrbitControls should appear in 360° Map mode")
+                const dmYaw0 = detailBodyMap.yawDeg
+                test.mousePress(detailBodyMap, detailBodyMap.width * 0.5, detailBodyMap.height * 0.5, Qt.LeftButton)
+                test.mouseMove(detailBodyMap, detailBodyMap.width * 0.5 + 32, detailBodyMap.height * 0.5, 20)
+                test.mouseRelease(detailBodyMap, detailBodyMap.width * 0.5 + 32, detailBodyMap.height * 0.5, Qt.LeftButton)
+                tryVerify(() => Math.abs(detailBodyMap.yawDeg - dmYaw0) > 4, 1500)
+                if (detailShotDir.length > 0 && Quickshell.env("ET_PHASE") === "initial") {
+                    tryVerify(() => !detailBodyMap._hasTurntableData || detailBodyMap._frameReady, 2000)
+                    wait(80)
+                    let ds2 = false
+                    findChild(view, "exercisesDetailPanel").grabToImage(res => {
+                        res.saveToFile(detailShotDir + "/detail_merged_orbit3d.png")
+                        ds2 = true
+                    })
+                    tryVerify(() => ds2, 2000)
+                }
+                demoModeBtn.clicked()
+                tryVerify(() => demoStage.visible === true && detailBodyMap.visible === false, 1500)
                 const backBtn = findChild(view, "exercisesDetailBackButton")
                 check(backBtn !== null && backBtn.visible === true, "exercisesDetailBackButton missing")
                 backBtn.clicked()
@@ -880,9 +962,16 @@ ShellRoot {
                 tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
                 tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
                 check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
-                check(findChild(view, "exercisesDetailBodyMapCanvas")?.visible === true, "Detail 3D body map missing")
-                check(findChild(view, "exercisesDetailDemoStage")?.visible === true, "Detail interactive Demo Stage missing")
+                check(findChild(view, "exercisesDetailMediaCard") === null, "Separate exercisesDetailMediaCard must be removed (merged into 3D Target Muscles)")
+                const demoStageOff = findChild(view, "exercisesDetailDemoStage")
+                const detailBodyMapOff = findChild(view, "exercisesDetailBodyMapCanvas")
+                check(demoStageOff?.visible === true, "Detail interactive 3D Demo Stage missing (offscreen)")
+                check(detailBodyMapOff !== null && detailBodyMapOff.visible === false, "360° body map should start hidden in Demo mode (offscreen)")
                 check(findChild(view, "exerciseDemoCueFooter")?.visible === true, "Demo Stage step cues footer missing")
+                findChild(view, "exercisesDetailModeOrbitButton").clicked()
+                tryVerify(() => detailBodyMapOff.visible === true && demoStageOff.visible === false, 1500)
+                findChild(view, "exercisesDetailModeDemoButton").clicked()
+                tryVerify(() => demoStageOff.visible === true && detailBodyMapOff.visible === false, 1500)
                 check(view.handleEscape() === true, "handleEscape() did not dismiss detail inspector")
                 tryVerify(() => {
                     const panel = findChild(view, "exercisesDetailPanel")

@@ -2811,11 +2811,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: root.expandedDemoMeta !== null
+                    prefer3DArchetype: true
                     exerciseMeta: root.expandedDemoMeta?.exerciseMeta ?? null
                     steps: root.expandedDemoMeta?.steps ?? []
+                    primaryMuscles: root.expandedDemoMeta?.primaryMuscles ?? []
+                    secondaryMuscles: root.expandedDemoMeta?.secondaryMuscles ?? []
                     previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
                     animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
                     playing: root.expandedDemoMeta !== null && root.detailDemoPlaying
+                    externalPlayingControl: true
                     allowExpand: false
                     stageBgColor: root.colSurfaceBase
                     surfaceCardColor: root.colCardElevated
@@ -2826,10 +2830,12 @@ Item {
                     textColor: root.colText
                     mutedColor: root.colSubtext
                     accentColor: root.colAccent
+                    primaryColor: root.colAccent
+                    secondaryColor: root.colSecondaryMuscle
                     toggledTextColor: root.colOnToggled
                     activePinColor: root.colErrorText
                     borderColor: root.colBorder
-                    onPlayingChanged: root.detailDemoPlaying = playing
+                    onTogglePlayRequested: root.detailDemoPlaying = !root.detailDemoPlaying
                 }
             }
         }

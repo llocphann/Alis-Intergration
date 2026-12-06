@@ -26,6 +26,15 @@ ColumnLayout {
     readonly property string previewUrl: String(detail?.previewUrl || "")
     readonly property string animUrl: String(detail?.animationUrl || "")
     readonly property bool hasMedia: previewUrl.length > 0 || animUrl.length > 0
+    // Unified 3D Target Muscle & Exercise Demo stage mode: "demo" (3D exercise demo w/ live muscle highlights) | "orbit" (360° anatomical map)
+    property string stageMode: "demo"
+
+    Connections {
+        target: exerciseDetailPanel.root
+        function onInspectedExerciseIdChanged() {
+            exerciseDetailPanel.stageMode = "demo"
+        }
+    }
 
     // Detail Header: Back to Body Tracker + Title + Quick Rest Timer
     RowLayout {
@@ -103,83 +112,7 @@ ColumnLayout {
             width: detailFlickable.width
             spacing: 10
 
-            // 1. Interactive Demo Stage with Step Anchor Pins & Directional Arrows
-            Rectangle {
-                objectName: "exercisesDetailMediaCard"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                implicitHeight: mediaCol.implicitHeight + 16
-                radius: Appearance.rounding.small
-                color: root.colCardElevated
-                border.width: 0
-
-                ColumnLayout {
-                    id: mediaCol
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 6
-
-                        MaterialSymbol {
-                            text: "play_circle"
-                            iconSize: 16
-                            color: root.colAccent
-                        }
-
-                        StyledText {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: Translation.tr("Form Demo & Interactive Cues")
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            font.weight: Font.DemiBold
-                            color: root.colText
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    LocalComp.ExerciseDemoStage {
-                        id: detailDemoStage
-                        objectName: "exercisesDetailDemoStage"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        implicitHeight: Math.round(Math.max(210, Math.min(290, width * 0.68)))
-                        exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise
-                        steps: exerciseDetailPanel.detail?.steps ?? []
-                        previewUrl: exerciseDetailPanel.previewUrl
-                        animationUrl: exerciseDetailPanel.animUrl
-                        playing: root.detailDemoPlaying
-                        allowExpand: true
-                        stageBgColor: root.colCard
-                        surfaceCardColor: root.colCardElevated
-                        pillBgColor: root.colInputBg
-                        pillHoverColor: root.colCardHover
-                        pillToggledColor: root.colToggledBg
-                        pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
-                        textColor: root.colText
-                        mutedColor: root.colSubtext
-                        accentColor: root.colAccent
-                        toggledTextColor: root.colOnToggled
-                        activePinColor: root.colErrorText
-                        borderColor: root.colBorder
-                        onPlayingChanged: root.detailDemoPlaying = playing
-                        onExpandRequested: {
-                            root.expandedDemoMeta = ({
-                                name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",
-                                exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise,
-                                steps: exerciseDetailPanel.detail?.steps ?? [],
-                                previewUrl: exerciseDetailPanel.previewUrl,
-                                animationUrl: exerciseDetailPanel.animUrl
-                            })
-                        }
-                    }
-                }
-            }
-
-            // 2. Interactive 3D Target Muscle Map
+            // 1. Unified 3D Target Muscles & Exercise Demo Card
             Rectangle {
                 objectName: "exercisesDetailAnatomyCard"
                 Layout.fillWidth: true
@@ -195,59 +128,120 @@ ColumnLayout {
                     anchors.margins: 8
                     spacing: 8
 
-                    StyledText {
+                    // Header row: Target Muscles & 3D Demo + Primary/Secondary legend
+                    Flow {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: Translation.tr("Target Muscles")
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        font.weight: Font.DemiBold
-                        color: root.colText
-                        elide: Text.ElideRight
+                        spacing: 10
+
+                        StyledText {
+                            text: Translation.tr("Target Muscles")
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            font.weight: Font.DemiBold
+                            color: root.colText
+                        }
+
+                        Row {
+                            spacing: 6
+                            height: 18
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root.colAccent
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: Translation.tr("Primary")
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                color: root.colSubtext
+                            }
+                            Item { width: 4; height: 1 }
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root.colSecondaryMuscle
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: Translation.tr("Secondary")
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                color: root.colSubtext
+                            }
+                        }
                     }
 
-                    Row {
-                        spacing: 6
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 8
-                            height: 8
-                            radius: 4
-                            color: root.colAccent
-                        }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Translation.tr("Primary")
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: root.colSubtext
-                        }
-                        Item { width: 4; height: 1 }
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 8
-                            height: 8
-                            radius: 4
-                            color: root.colSecondaryMuscle
-                        }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Translation.tr("Secondary")
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            color: root.colSubtext
-                        }
-                    }
-
+                    // Unified 3D Stage hosting BOTH 3D Animated Exercise Demo (default) and 360° Target Muscle Turntable
                     Rectangle {
+                        id: unifiedStageRect
+                        objectName: "exercisesDetailUnified3DStage"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        implicitHeight: Math.max(260, Math.min(340, Math.round(width * 0.85)))
+                        implicitHeight: Math.max(300, Math.min(410, Math.round(width * 0.94)))
                         radius: Appearance.rounding.small
                         color: root.colCard
                         clip: true
 
+                        readonly property bool compactStageBar: unifiedStageRect.width < 320
+
+                        // Mode A (Default): 3D Model Exercise Demo with live theme-colored target muscles & interactive form cues
+                        LocalComp.ExerciseDemoStage {
+                            id: detailDemoStage
+                            objectName: "exercisesDetailDemoStage"
+                            anchors.fill: parent
+                            visible: exerciseDetailPanel.stageMode === "demo"
+                            embedded: true
+                            hideTopToolbar: true
+                            prefer3DArchetype: true
+                            topSafeInset: 38
+                            exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise
+                            steps: exerciseDetailPanel.detail?.steps ?? []
+                            primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
+                            secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? []
+                            previewUrl: exerciseDetailPanel.previewUrl
+                            animationUrl: exerciseDetailPanel.animUrl
+                            playing: visible && root.detailDemoPlaying && root.expandedDemoMeta === null
+                            externalPlayingControl: true
+                            allowExpand: true
+                            stageBgColor: root.colCard
+                            surfaceCardColor: root.colCardElevated
+                            pillBgColor: root.colInputBg
+                            pillHoverColor: root.colCardHover
+                            pillToggledColor: root.colToggledBg
+                            pillToggledHoverColor: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                            textColor: root.colText
+                            mutedColor: root.colSubtext
+                            accentColor: root.colAccent
+                            primaryColor: root.colAccent
+                            secondaryColor: root.colSecondaryMuscle
+                            toggledTextColor: root.colOnToggled
+                            activePinColor: root.colErrorText
+                            borderColor: root.colBorder
+                            onTogglePlayRequested: root.detailDemoPlaying = !root.detailDemoPlaying
+                            onExpandRequested: {
+                                root.expandedDemoMeta = ({
+                                    name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",
+                                    exerciseMeta: exerciseDetailPanel.detail || root.inspectedExercise,
+                                    steps: exerciseDetailPanel.detail?.steps ?? [],
+                                    primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? [],
+                                    secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? [],
+                                    previewUrl: exerciseDetailPanel.previewUrl,
+                                    animationUrl: exerciseDetailPanel.animUrl
+                                })
+                            }
+                        }
+
+                        // Mode B: Interactive 360° 3D Target Muscle Map (same silver clay mannequin)
                         LocalComp.BodyMannequin3DCanvas {
                             id: detailBodyMapCanvas
                             objectName: "exercisesDetailBodyMapCanvas"
                             anchors.fill: parent
+                            anchors.topMargin: 26
+                            visible: exerciseDetailPanel.stageMode === "orbit"
                             mode: "muscle"
                             gender: String(root.backend?.bodyProfile?.gender ?? "male")
                             primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
@@ -265,9 +259,216 @@ ColumnLayout {
                             }
                         }
 
+                        // Top-left floating segmented switcher: 3D Demo | 360° Map
+                        Rectangle {
+                            id: stageModeToggle
+                            objectName: "exercisesDetailStageModeToggle"
+                            z: 12
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.topMargin: 8
+                            anchors.leftMargin: 8
+                            implicitHeight: 30
+                            implicitWidth: stageModeRow.implicitWidth + 6
+                            radius: 15
+                            color: ColorUtils.transparentize(root.colCardElevated, 0.10)
+                            border.width: 1
+                            border.color: ColorUtils.transparentize(root.colText, 0.88)
+
+                            Row {
+                                id: stageModeRow
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                RippleButton {
+                                    id: modeDemoBtn
+                                    objectName: "exercisesDetailModeDemoButton"
+                                    implicitHeight: 24
+                                    implicitWidth: modeDemoInner.implicitWidth + (unifiedStageRect.compactStageBar ? 10 : 14)
+                                    buttonRadius: 12
+                                    toggled: exerciseDetailPanel.stageMode === "demo"
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colAccentFill
+                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                    onClicked: exerciseDetailPanel.stageMode = "demo"
+                                    contentItem: Item {
+                                        implicitWidth: modeDemoInner.implicitWidth
+                                        implicitHeight: modeDemoInner.implicitHeight
+                                        Row {
+                                            id: modeDemoInner
+                                            anchors.centerIn: parent
+                                            spacing: 4
+                                            MaterialSymbol {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "play_circle"
+                                                iconSize: 14
+                                                color: modeDemoBtn.toggled ? root.colOnAccent : root.colSubtext
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: !unifiedStageRect.compactStageBar
+                                                text: Translation.tr("3D Demo")
+                                                font.pixelSize: 10
+                                                font.weight: modeDemoBtn.toggled ? Font.Bold : Font.Medium
+                                                color: modeDemoBtn.toggled ? root.colOnAccent : root.colText
+                                            }
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("3D animated exercise demonstration") }
+                                }
+
+                                RippleButton {
+                                    id: modeOrbitBtn
+                                    objectName: "exercisesDetailModeOrbitButton"
+                                    implicitHeight: 24
+                                    implicitWidth: modeOrbitInner.implicitWidth + (unifiedStageRect.compactStageBar ? 10 : 14)
+                                    buttonRadius: 12
+                                    toggled: exerciseDetailPanel.stageMode === "orbit"
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colAccentFill
+                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                    onClicked: exerciseDetailPanel.stageMode = "orbit"
+                                    contentItem: Item {
+                                        implicitWidth: modeOrbitInner.implicitWidth
+                                        implicitHeight: modeOrbitInner.implicitHeight
+                                        Row {
+                                            id: modeOrbitInner
+                                            anchors.centerIn: parent
+                                            spacing: 4
+                                            MaterialSymbol {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "360"
+                                                iconSize: 14
+                                                color: modeOrbitBtn.toggled ? root.colOnAccent : root.colSubtext
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: !unifiedStageRect.compactStageBar
+                                                text: Translation.tr("360° Map")
+                                                font.pixelSize: 10
+                                                font.weight: modeOrbitBtn.toggled ? Font.Bold : Font.Medium
+                                                color: modeOrbitBtn.toggled ? root.colOnAccent : root.colText
+                                            }
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Inspect 360° target muscle anatomy") }
+                                }
+                            }
+                        }
+
+                        // Top-right floating Demo Controls (Play/Pause, Cues, Expand)
+                        Rectangle {
+                            id: demoControlsPill
+                            objectName: "exercisesDetailDemoControls"
+                            z: 12
+                            visible: exerciseDetailPanel.stageMode === "demo"
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.topMargin: 8
+                            anchors.rightMargin: 8
+                            implicitHeight: 30
+                            implicitWidth: demoControlsRow.implicitWidth + 6
+                            radius: 15
+                            color: ColorUtils.transparentize(root.colCardElevated, 0.10)
+                            border.width: 1
+                            border.color: ColorUtils.transparentize(root.colText, 0.88)
+
+                            Row {
+                                id: demoControlsRow
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                RippleButton {
+                                    id: stagePlayBtn
+                                    objectName: "exercisesDetailPlayPauseButton"
+                                    implicitHeight: 24
+                                    implicitWidth: 26
+                                    buttonRadius: 12
+                                    toggled: root.detailDemoPlaying
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colToggledBg
+                                    colBackgroundToggledHover: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                                    onClicked: root.detailDemoPlaying = !root.detailDemoPlaying
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            text: root.detailDemoPlaying ? "pause" : "play_arrow"
+                                            iconSize: 14
+                                            color: stagePlayBtn.toggled ? root.colOnToggled : root.colText
+                                        }
+                                    }
+                                    StyledToolTip { text: root.detailDemoPlaying ? Translation.tr("Pause demo") : Translation.tr("Play demo") }
+                                }
+
+                                RippleButton {
+                                    id: stageCuesBtn
+                                    objectName: "exerciseDemoCuesToggleButton"
+                                    implicitHeight: 24
+                                    implicitWidth: stageCuesInner.implicitWidth + (unifiedStageRect.compactStageBar ? 10 : 12)
+                                    buttonRadius: 12
+                                    toggled: detailDemoStage.showCues
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colToggledBg
+                                    colBackgroundToggledHover: ColorUtils.mix(root.colAccentFill, root.colToggledBg, 0.16)
+                                    onClicked: detailDemoStage.showCues = !detailDemoStage.showCues
+                                    contentItem: Item {
+                                        implicitWidth: stageCuesInner.implicitWidth
+                                        implicitHeight: stageCuesInner.implicitHeight
+                                        Row {
+                                            id: stageCuesInner
+                                            anchors.centerIn: parent
+                                            spacing: 3
+                                            MaterialSymbol {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: detailDemoStage.showCues ? "pin_drop" : "visibility_off"
+                                                iconSize: 13
+                                                color: stageCuesBtn.toggled ? root.colOnToggled : root.colSubtext
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: !unifiedStageRect.compactStageBar
+                                                text: Translation.tr("Cues")
+                                                font.pixelSize: 10
+                                                font.weight: stageCuesBtn.toggled ? Font.DemiBold : Font.Medium
+                                                color: stageCuesBtn.toggled ? root.colOnToggled : root.colSubtext
+                                            }
+                                        }
+                                    }
+                                    StyledToolTip { text: detailDemoStage.showCues ? Translation.tr("Hide form anchor pins & cues") : Translation.tr("Show form anchor pins & cues") }
+                                }
+
+                                RippleButton {
+                                    objectName: "exercisesDetailExpandDemoButton"
+                                    implicitHeight: 24
+                                    implicitWidth: 26
+                                    buttonRadius: 12
+                                    colBackground: "transparent"
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: detailDemoStage.expandRequested()
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            text: "open_in_full"
+                                            iconSize: 13
+                                            color: root.colText
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Open large demo stage") }
+                                }
+                            }
+                        }
+
+                        // Top-right floating 360° Orbit Controls (visible in 360° Map mode)
                         LocalComp.BodyOrbitControls {
+                            id: detailOrbitControls
+                            objectName: "exercisesDetailOrbitControls"
                             target: detailBodyMapCanvas
-                            z: 5
+                            visible: exerciseDetailPanel.stageMode === "orbit"
+                            z: 12
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.topMargin: 8
@@ -324,7 +525,7 @@ ColumnLayout {
                 }
             }
 
-            // 3. Movement Profile & Equipment
+            // 2. Movement Profile & Equipment
             Rectangle {
                 objectName: "exercisesDetailProfileCard"
                 Layout.fillWidth: true
@@ -432,7 +633,7 @@ ColumnLayout {
                 }
             }
 
-            // 4. Personal Tips & Notes from Nexus (Step instructions are integrated inside the Demo Stage above)
+            // 3. Personal Tips & Notes from Nexus (Step instructions are integrated inside the 3D Target Muscle & Demo stage above)
             Rectangle {
                 objectName: "exercisesDetailTipsCard"
                 visible: (exerciseDetailPanel.detail?.tips?.length ?? 0) > 0
