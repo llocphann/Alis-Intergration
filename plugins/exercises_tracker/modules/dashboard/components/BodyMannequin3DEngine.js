@@ -838,6 +838,7 @@ function paintTurntableOverlay(ctx, width, height, opts) {
     var yawNorm = ((yawDeg % 360) + 360) % 360;
     var mode = options.mode === "body" ? "body" : "muscle";
     var showRings = options.showMeasurements === true || mode === "body";
+    var tintShaderActive = options.tintShaderActive === true;
     var isFemale = String(options.gender || data.gender || "").toLowerCase() === "female";
 
     var colOutline = _parseColor(options.outlineColor, { r: 105, g: 118, b: 140, a: 1 });
@@ -974,16 +975,20 @@ function paintTurntableOverlay(ctx, width, height, opts) {
                 ctx.closePath();
 
                 if (isPri) {
-                    ctx.fillStyle = _rgba(colPrimary, isSelM ? 0.62 : 0.55);
-                    ctx.fill();
-                    ctx.strokeStyle = _rgba(colPrimary, 0.85);
-                    ctx.lineWidth = isSelM ? 2.0 : 1.5;
+                    if (!tintShaderActive) {
+                        ctx.fillStyle = _rgba(colPrimary, isSelM ? 0.62 : 0.55);
+                        ctx.fill();
+                    }
+                    ctx.strokeStyle = _rgba(colPrimary, tintShaderActive ? (isSelM ? 0.72 : 0.40) : 0.85);
+                    ctx.lineWidth = tintShaderActive ? (isSelM ? 1.5 : 0.9) : (isSelM ? 2.0 : 1.5);
                     ctx.stroke();
                 } else if (isSec) {
-                    ctx.fillStyle = _rgba(colSecondary, isSelM ? 0.45 : 0.35);
-                    ctx.fill();
-                    ctx.strokeStyle = _rgba(colSecondary, 0.72);
-                    ctx.lineWidth = isSelM ? 1.6 : 1.1;
+                    if (!tintShaderActive) {
+                        ctx.fillStyle = _rgba(colSecondary, isSelM ? 0.45 : 0.35);
+                        ctx.fill();
+                    }
+                    ctx.strokeStyle = _rgba(colSecondary, tintShaderActive ? (isSelM ? 0.58 : 0.32) : 0.72);
+                    ctx.lineWidth = tintShaderActive ? (isSelM ? 1.3 : 0.8) : (isSelM ? 1.6 : 1.1);
                     ctx.stroke();
                 } else {
                     ctx.fillStyle = _rgba(colAccent, 0.25);

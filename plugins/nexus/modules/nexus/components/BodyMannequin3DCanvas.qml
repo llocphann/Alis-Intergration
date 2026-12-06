@@ -37,6 +37,12 @@ Canvas {
         && Array.isArray(root._turntableData.frames)
         && root._turntableData.frames.length > 0
     )
+    readonly property bool _hasMaskData: Boolean(
+        root._turntableData
+        && Array.isArray(root._turntableData.maskOrder)
+        && root._turntableData.maskOrder.length > 0
+    )
+    readonly property bool _shaderSupported: GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Null
     readonly property int _frameCount: root._hasTurntableData ? root._turntableData.frames.length : 60
     readonly property real _degPerFrame: root._hasTurntableData ? (Number(root._turntableData.degPerFrame) || (360.0 / _frameCount)) : 6.0
     readonly property real _normYawDeg: ((Number(root.yawDeg) || 0) % 360 + 360) % 360
@@ -44,9 +50,105 @@ Canvas {
     readonly property int _targetFrameIdx: ((Math.round(_exactFrame) % _frameCount) + _frameCount) % _frameCount
     property int _shownFrameIdx: 0
     property bool _frontIsA: true
+    readonly property Image _activeBeautyBuf: root._frontIsA ? bufImgA : bufImgB
+    readonly property int _framesPerSheet: root._hasTurntableData
+        ? Math.max(1, Number(root._turntableData?.framesPerSheet) || 15)
+        : 15
+    readonly property int _beautyCols: (root._hasTurntableData && Array.isArray(root._turntableData?.beautyGrid) && root._turntableData.beautyGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.beautyGrid[0]) || 5)
+        : 5
+    readonly property int _beautyRows: (root._hasTurntableData && Array.isArray(root._turntableData?.beautyGrid) && root._turntableData.beautyGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.beautyGrid[1]) || 3)
+        : 3
+    readonly property int _beautyTileW: (root._hasTurntableData && Array.isArray(root._turntableData?.beautyTileSize) && root._turntableData.beautyTileSize.length >= 2)
+        ? Math.max(1, Number(root._turntableData.beautyTileSize[0]) || 360)
+        : 360
+    readonly property int _beautyTileH: (root._hasTurntableData && Array.isArray(root._turntableData?.beautyTileSize) && root._turntableData.beautyTileSize.length >= 2)
+        ? Math.max(1, Number(root._turntableData.beautyTileSize[1]) || 720)
+        : 720
+    readonly property string _maskSheetUrl: (root._hasTurntableData && root._hasMaskData)
+        ? String(Qt.resolvedUrl("body3d/" + (root._turntableData?.maskSheet || (root._normalizedGender + "_masks.webp"))))
+        : ""
+    readonly property int _maskCols: (root._hasMaskData && Array.isArray(root._turntableData?.maskGrid) && root._turntableData.maskGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.maskGrid[0]) || 10)
+        : 10
+    readonly property int _maskRows: (root._hasMaskData && Array.isArray(root._turntableData?.maskGrid) && root._turntableData.maskGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.maskGrid[1]) || 6)
+        : 6
+    readonly property int _maskTileW: (root._hasMaskData && Array.isArray(root._turntableData?.maskTileSize) && root._turntableData.maskTileSize.length >= 2)
+        ? Math.max(1, Number(root._turntableData.maskTileSize[0]) || 180)
+        : 180
+    readonly property int _maskTileH: (root._hasMaskData && Array.isArray(root._turntableData?.maskTileSize) && root._turntableData.maskTileSize.length >= 2)
+        ? Math.max(1, Number(root._turntableData.maskTileSize[1]) || 360)
+        : 360
+    readonly property vector4d _maskTileVec: Qt.vector4d(
+        root._shownFrameIdx % root._maskCols,
+        Math.floor(root._shownFrameIdx / root._maskCols),
+        root._maskCols,
+        root._maskRows
+    )
+    readonly property bool _needMask: root.mode === "muscle" && root._hasMaskData
+    readonly property bool _activeMaskReady: !root._needMask
+        || (maskSheet.status === Image.Ready && String(maskSheet.source) === root._maskSheetUrl)
+    readonly property var _slotVecs: {
+        const out = {
+            pri0: Qt.vector4d(-1, -1, -1, -1),
+            pri1: Qt.vector4d(-1, -1, -1, -1),
+            sec0: Qt.vector4d(-1, -1, -1, -1),
+            sec1: Qt.vector4d(-1, -1, -1, -1),
+            activeCount: 0
+        }
+        if (!root._hasMaskData || root.mode !== "muscle")
+            return out
+        const order = root._turntableData.maskOrder
+        const idxOf = m => {
+            const c = Mannequin3D.canonicalMuscle(m)
+            const i = order.indexOf(c)
+            return i >= 0 ? (i + 1) : -1
+        }
+        const pList = Mannequin3D.normalizeMuscleList(root.primaryMuscles)
+        const sList = Mannequin3D.normalizeMuscleList(root.secondaryMuscles)
+        const pIds = []
+        const seenP = {}
+        for (let i = 0; i < pList.length; i++) {
+            const id = idxOf(pList[i])
+            if (id > 0 && !seenP[id]) {
+                seenP[id] = true
+                pIds.push(id)
+            }
+        }
+        const sIds = []
+        const seenS = {}
+        for (let j = 0; j < sList.length; j++) {
+            const sid = idxOf(sList[j])
+            if (sid > 0 && !seenP[sid] && !seenS[sid]) {
+                seenS[sid] = true
+                sIds.push(sid)
+            }
+        }
+        const v4 = (arr, off) => Qt.vector4d(
+            arr.length > off ? arr[off] : -1,
+            arr.length > off + 1 ? arr[off + 1] : -1,
+            arr.length > off + 2 ? arr[off + 2] : -1,
+            arr.length > off + 3 ? arr[off + 3] : -1
+        )
+        out.pri0 = v4(pIds, 0)
+        out.pri1 = v4(pIds, 4)
+        out.sec0 = v4(sIds, 0)
+        out.sec1 = v4(sIds, 4)
+        out.activeCount = pIds.length + sIds.length
+        return out
+    }
+    readonly property bool _tintShaderActive: root._shaderSupported
+        && root._hasTurntableData
+        && root._hasMaskData
+        && root.mode === "muscle"
+        && root._activeMaskReady
+        && root._slotVecs.activeCount > 0
+        && tintEffect.status !== ShaderEffect.Error
     readonly property bool _frameReady: root._hasTurntableData
-        && ((root._frontIsA ? bufA.status : bufB.status) === Image.Ready)
-        && (String(root._frontIsA ? bufA.source : bufB.source) === String(root._frameUrl(root._targetFrameIdx)))
+        && ((root._frontIsA ? bufImgA.status : bufImgB.status) === Image.Ready)
+        && (String(root._frontIsA ? bufImgA.source : bufImgB.source) === String(root._sheetUrl(root._targetFrameIdx)))
         && (root._shownFrameIdx === root._targetFrameIdx)
 
     readonly property bool _showRings: root.showMeasurements === true || root.mode === "body"
@@ -84,11 +186,27 @@ Canvas {
     signal muscleClicked(string muscleKey)
     signal zoneClicked(string zoneKey)
 
-    function _frameUrl(idx): string {
-        if (!root._hasTurntableData)
+    function _sheetIdx(idx): int {
+        return Math.floor(Math.max(0, Number(idx) || 0) / root._framesPerSheet)
+    }
+
+    function _tileCol(idx): int {
+        return (Math.max(0, Number(idx) || 0) % root._framesPerSheet) % root._beautyCols
+    }
+
+    function _tileRow(idx): int {
+        return Math.floor((Math.max(0, Number(idx) || 0) % root._framesPerSheet) / root._beautyCols)
+    }
+
+    function _sheetUrl(idx): string {
+        const data = root._turntableData
+        if (!data || !Array.isArray(data.frames) || data.frames.length <= 0)
             return ""
-        const pad = idx < 10 ? ("0" + idx) : String(idx)
-        return Qt.resolvedUrl("body3d/" + root._normalizedGender + "_" + pad + ".webp")
+        const sIdx = root._sheetIdx(idx)
+        const sheets = data.beautySheets
+        if (Array.isArray(sheets) && sIdx < sheets.length)
+            return Qt.resolvedUrl("body3d/" + String(sheets[sIdx]))
+        return Qt.resolvedUrl("body3d/" + root._normalizedGender + "_beauty_" + sIdx + ".webp")
     }
 
     NumberAnimation {
@@ -140,13 +258,14 @@ Canvas {
             root.requestPaint()
     }
 
-    function _promoteIfReady(buf: Image, isBufA: bool): void {
+    function _promoteIfReady(buf: Item, img: Image, isBufA: bool): void {
         if (!root._hasTurntableData)
             return
         const wantIdx = root._targetFrameIdx
-        const wantUrl = String(root._frameUrl(wantIdx))
-        if (String(buf.source) !== wantUrl || buf.status !== Image.Ready)
+        const wantUrl = String(root._sheetUrl(wantIdx))
+        if (String(img.source) !== wantUrl || img.status !== Image.Ready)
             return
+        buf.frameIndex = wantIdx
         if (root._frontIsA === isBufA && root._shownFrameIdx === wantIdx)
             return
         root._frontIsA = isBufA
@@ -158,23 +277,37 @@ Canvas {
         if (!root._hasTurntableData)
             return
         const target = root._targetFrameIdx
-        const wantUrl = String(root._frameUrl(target))
+        const wantUrl = String(root._sheetUrl(target))
         const frontBuf = root._frontIsA ? bufA : bufB
         const backBuf = root._frontIsA ? bufB : bufA
+        const frontImg = root._frontIsA ? bufImgA : bufImgB
+        const backImg = root._frontIsA ? bufImgB : bufImgA
         const backIsA = !root._frontIsA
-        if (root._shownFrameIdx === target && String(frontBuf.source) === wantUrl && frontBuf.status === Image.Ready)
+        if (String(frontImg.source) === wantUrl && frontImg.status === Image.Ready) {
+            if (root._shownFrameIdx !== target || frontBuf.frameIndex !== target) {
+                frontBuf.frameIndex = target
+                root._shownFrameIdx = target
+                root.requestPaint()
+            }
             return
-        if (String(backBuf.source) !== wantUrl)
-            backBuf.source = wantUrl
-        if (backBuf.status === Image.Ready)
-            root._promoteIfReady(backBuf, backIsA)
+        }
+        backBuf.frameIndex = target
+        if (String(backImg.source) !== wantUrl)
+            backImg.source = wantUrl
+        if (backImg.status === Image.Ready)
+            root._promoteIfReady(backBuf, backImg, backIsA)
     }
 
     function _colorStr(c): string {
         return Qt.rgba(Math.min(0.92, c.r), Math.min(0.92, c.g), Math.min(0.92, c.b), c.a).toString()
     }
 
-    onModeChanged: if (visible) requestPaint()
+    onModeChanged: {
+        _syncFrameBuffers()
+        if (visible)
+            requestPaint()
+    }
+    on_TintShaderActiveChanged: if (visible) requestPaint()
     on_NormalizedGenderChanged: {
         _syncFrameBuffers()
         if (visible && !root._hasTurntableData)
@@ -218,6 +351,7 @@ Canvas {
                 measurements: root.measurements,
                 showMeasurements: root.showMeasurements,
                 yawDeg: root._shownFrameIdx * root._degPerFrame,
+                tintShaderActive: root._tintShaderActive,
                 selectedMuscle: root.selectedMuscle,
                 selectedZone: root.selectedZone,
                 surfaceColor: root._colorStr(root.surfaceColor),
@@ -277,7 +411,7 @@ Canvas {
         }
     }
 
-    Image {
+    Item {
         id: bufA
         objectName: "body3dFrameBufferA"
         z: -1
@@ -285,20 +419,29 @@ Canvas {
         y: root._imageRect.y
         width: root._imageRect.w
         height: root._imageRect.h
-        visible: root._hasTurntableData && root._frontIsA && status === Image.Ready
-        opacity: 1
-        asynchronous: true
-        cache: true
-        smooth: true
-        fillMode: Image.PreserveAspectFit
-        sourceSize: Qt.size(360, 720)
-        onStatusChanged: {
-            if (status === Image.Ready && !root._frontIsA)
-                root._promoteIfReady(bufA, true)
+        clip: true
+        property int frameIndex: 0
+        visible: root._hasTurntableData && root._frontIsA && bufImgA.status === Image.Ready
+
+        Image {
+            id: bufImgA
+            x: -root._tileCol(bufA.frameIndex) * root._imageRect.w
+            y: -root._tileRow(bufA.frameIndex) * root._imageRect.h
+            width: root._imageRect.w * root._beautyCols
+            height: root._imageRect.h * root._beautyRows
+            opacity: 1
+            asynchronous: true
+            cache: true
+            smooth: true
+            sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
+            onStatusChanged: {
+                if (status === Image.Ready && !root._frontIsA)
+                    root._promoteIfReady(bufA, bufImgA, true)
+            }
         }
     }
 
-    Image {
+    Item {
         id: bufB
         objectName: "body3dFrameBufferB"
         z: -1
@@ -306,17 +449,91 @@ Canvas {
         y: root._imageRect.y
         width: root._imageRect.w
         height: root._imageRect.h
-        visible: root._hasTurntableData && !root._frontIsA && status === Image.Ready
-        opacity: 1
+        clip: true
+        property int frameIndex: 0
+        visible: root._hasTurntableData && !root._frontIsA && bufImgB.status === Image.Ready
+
+        Image {
+            id: bufImgB
+            x: -root._tileCol(bufB.frameIndex) * root._imageRect.w
+            y: -root._tileRow(bufB.frameIndex) * root._imageRect.h
+            width: root._imageRect.w * root._beautyCols
+            height: root._imageRect.h * root._beautyRows
+            opacity: 1
+            asynchronous: true
+            cache: true
+            smooth: true
+            sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
+            onStatusChanged: {
+                if (status === Image.Ready && root._frontIsA)
+                    root._promoteIfReady(bufB, bufImgB, false)
+            }
+        }
+    }
+
+    Image {
+        id: maskSheet
+        z: -2
+        x: 0
+        y: 0
+        width: root._maskCols * root._maskTileW
+        height: root._maskRows * root._maskTileH
+        source: root._maskSheetUrl
+        visible: false
+        smooth: false
+        mipmap: false
         asynchronous: true
         cache: true
+        sourceSize: Qt.size(root._maskCols * root._maskTileW, root._maskRows * root._maskTileH)
+    }
+
+    ShaderEffectSource {
+        id: beautySource
+        visible: false
+        hideSource: root._tintShaderActive
         smooth: true
-        fillMode: Image.PreserveAspectFit
-        sourceSize: Qt.size(360, 720)
-        onStatusChanged: {
-            if (status === Image.Ready && root._frontIsA)
-                root._promoteIfReady(bufB, false)
-        }
+        live: root._tintShaderActive
+        textureSize: Qt.size(root._beautyTileW, root._beautyTileH)
+        sourceItem: root._tintShaderActive ? root._activeBeautyBuf : null
+        sourceRect: Qt.rect(
+            root._tileCol(root._shownFrameIdx) * Math.max(1, root._imageRect.w),
+            root._tileRow(root._shownFrameIdx) * Math.max(1, root._imageRect.h),
+            Math.max(1, root._imageRect.w),
+            Math.max(1, root._imageRect.h)
+        )
+    }
+
+    ShaderEffectSource {
+        id: maskSource
+        visible: false
+        hideSource: true
+        smooth: false
+        mipmap: false
+        live: root._tintShaderActive
+        textureSize: Qt.size(root._maskCols * root._maskTileW, root._maskRows * root._maskTileH)
+        sourceItem: root._tintShaderActive ? maskSheet : null
+    }
+
+    ShaderEffect {
+        id: tintEffect
+        z: -0.5
+        x: root._imageRect.x
+        y: root._imageRect.y
+        width: root._imageRect.w
+        height: root._imageRect.h
+        visible: root._tintShaderActive
+        blending: true
+        fragmentShader: Qt.resolvedUrl("BodyMuscleTint.frag.qsb")
+        readonly property var beauty: beautySource
+        readonly property var mask: maskSource
+        readonly property vector4d pri0: root._slotVecs.pri0
+        readonly property vector4d pri1: root._slotVecs.pri1
+        readonly property vector4d sec0: root._slotVecs.sec0
+        readonly property vector4d sec1: root._slotVecs.sec1
+        readonly property color colPrimary: root.primaryColor
+        readonly property color colSecondary: root.secondaryColor
+        readonly property vector4d params: Qt.vector4d(1.0 / root._maskTileW, 1.0 / root._maskTileH, 0.78, 0.08)
+        readonly property vector4d maskTile: root._maskTileVec
     }
 
     MouseArea {

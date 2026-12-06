@@ -37,21 +37,34 @@ DEST_DIRS = (
 SHEET_FRAMES = (0, 8, 15, 23, 30, 45)
 DARK_BG = (0x1A, 0x1F, 0x1D)
 LIGHT_BG = (0xF0, 0xEA, 0xF6)
+MASK_STEP = 12
+MASK_GRID = (10, 6)
+MASK_TILE_SIZE = (180, 360)
+BEAUTY_GRID = (5, 3)
+BEAUTY_TILE_SIZE = (360, 720)
+FRAMES_PER_SHEET = 15
 
 
-def _extract_polygons_for_frame(
+def _extract_polygons_and_mask(
     id_png: Path,
     muscle_colors: dict[str, list[int]],
-) -> dict[str, list[list[list[int]]]]:
+    mask_order: list[str],
+) -> tuple[dict[str, list[list[list[int]]]], np.ndarray]:
     rgba = np.asarray(Image.open(id_png).convert("RGBA"))
     alpha_mask = rgba[..., 3] > 200
     rgb = rgba[..., :3].astype(np.int32)
+    mask_arr = np.zeros(rgba.shape[:2], dtype=np.uint8)
+    best_dist = np.full(rgba.shape[:2], 40 * 40 + 1, dtype=np.int32)
 
     out: dict[str, list[list[list[int]]]] = {}
-    for muscle_name in sorted(muscle_colors.keys()):
+    for m_idx, muscle_name in enumerate(mask_order):
         target = np.array(muscle_colors[muscle_name], dtype=np.int32).reshape(1, 1, 3)
         dist_sq = np.sum((rgb - target) ** 2, axis=2)
-        mask = ((dist_sq <= 40 * 40) & alpha_mask).astype(np.uint8) * 255
+        hit = (dist_sq <= 40 * 40) & alpha_mask
+        closer = hit & (dist_sq < best_dist)
+        mask_arr[closer] = (m_idx + 1) * MASK_STEP
+        best_dist[closer] = dist_sq[closer]
+        mask = hit.astype(np.uint8) * 255
         if int(mask.sum()) == 0:
             continue
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -68,13 +81,15 @@ def _extract_polygons_for_frame(
                 polys.append(pts)
         if polys:
             out[muscle_name] = polys
-    return out
+
+    tile_w, tile_h = MASK_TILE_SIZE
+    mask_tile = cv2.resize(mask_arr, (tile_w, tile_h), interpolation=cv2.INTER_NEAREST)
+    return out, mask_tile
 
 
-def _convert_beauty_webp(src_png: Path, dst_webp: Path) -> None:
+def _load_beauty_rgba(src_png: Path) -> Image.Image:
     with Image.open(src_png) as im:
-        rgba = im.convert("RGBA")
-        rgba.save(dst_webp, format="WEBP", quality=82, method=6)
+        return im.convert("RGBA")
 
 
 def _project_ring(ring_pts: list[list[float]], yaw_deg: float, yaw_sign: int, ortho: dict) -> list[tuple[float, float, float]]:
@@ -121,16 +136,28 @@ def _render_contact_sheet(
     ortho = meta["ortho"]
     yaw_sign = int(meta["yawSign"])
     deg_per_frame = float(meta["degPerFrame"])
+    sheet_cache: dict[int, Image.Image] = {}
 
     for col_i, frame_idx in enumerate(SHEET_FRAMES):
         ox = pad + col_i * (cw + pad)
         oy = pad + 24
 
-        webp_path = webp_dir / f"{gender}_{frame_idx:02d}.webp"
-        if webp_path.is_file():
-            with Image.open(webp_path) as fr:
+        single_path = webp_dir / f"{gender}_{frame_idx:02d}.webp"
+        if single_path.is_file():
+            with Image.open(single_path) as fr:
                 rgba = fr.convert("RGBA")
                 sheet.paste(rgba, (ox, oy), rgba)
+        else:
+            s_idx = frame_idx // FRAMES_PER_SHEET
+            sheet_path = webp_dir / f"{gender}_beauty_{s_idx}.webp"
+            if sheet_path.is_file():
+                if s_idx not in sheet_cache:
+                    sheet_cache[s_idx] = Image.open(sheet_path).convert("RGBA")
+                local_j = frame_idx % FRAMES_PER_SHEET
+                bc = local_j % BEAUTY_GRID[0]
+                br = local_j // BEAUTY_GRID[0]
+                tile = sheet_cache[s_idx].crop((bc * cw, br * ch, (bc + 1) * cw, (br + 1) * ch))
+                sheet.paste(tile, (ox, oy), tile)
 
         # Draw sample muscle polygons at alpha ~0.55
         if frame_idx < len(frames_muscles):
@@ -190,6 +217,7 @@ def build_gender(
     threads: int,
     skip_render: bool,
     resume: bool,
+    id_only: bool = False,
 ) -> None:
     gender_work = work_dir / gender
     if not skip_render:
@@ -216,24 +244,71 @@ def build_gender(
         ]
         if resume:
             cmd.append("--skip-existing")
-        print(f"RENDER_START gender={gender} frames={frames} samples={samples} threads={threads} resume={resume}", flush=True)
+        if id_only:
+            cmd.append("--skip-beauty")
+        print(f"RENDER_START gender={gender} frames={frames} samples={samples} threads={threads} resume={resume} id_only={id_only}", flush=True)
         proc = subprocess.run(cmd, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"Blender render_body3d failed for {gender} with code {proc.returncode}")
 
     meta = json.loads((gender_work / f"{gender}_meta.json").read_text(encoding="utf-8"))
+    mask_order = sorted(meta["muscleColors"].keys())
     beauty_dir = gender_work / "beauty"
     id_dir = gender_work / "id"
+    existing_webp_dir = DEST_DIRS[0]
+
+    cols, rows = MASK_GRID
+    tile_w, tile_h = MASK_TILE_SIZE
+    mask_sheet_arr = np.zeros((rows * tile_h, cols * tile_w), dtype=np.uint8)
+
+    b_cols, b_rows = BEAUTY_GRID
+    bt_w, bt_h = BEAUTY_TILE_SIZE
+    num_sheets = (frames + FRAMES_PER_SHEET - 1) // FRAMES_PER_SHEET
+    beauty_sheets = [Image.new("RGBA", (b_cols * bt_w, b_rows * bt_h), (0, 0, 0, 0)) for _ in range(num_sheets)]
+    existing_sheet_cache: dict[int, Image.Image] = {}
 
     frames_data: list[dict] = []
     for i in range(frames):
         beauty_png = beauty_dir / f"{gender}_{i:02d}.png"
+        existing_webp = existing_webp_dir / f"{gender}_{i:02d}.webp"
+        s_idx = i // FRAMES_PER_SHEET
+        local_j = i % FRAMES_PER_SHEET
+        bc = local_j % b_cols
+        br = local_j // b_cols
+        existing_sheet_path = existing_webp_dir / f"{gender}_beauty_{s_idx}.webp"
         id_png = id_dir / f"{gender}_{i:02d}.png"
-        if not beauty_png.is_file() or not id_png.is_file():
-            raise FileNotFoundError(f"Missing rendered frame {i} for {gender}: {beauty_png} / {id_png}")
-        _convert_beauty_webp(beauty_png, stage_dir / f"{gender}_{i:02d}.webp")
-        polys = _extract_polygons_for_frame(id_png, meta["muscleColors"])
+        if not id_png.is_file():
+            raise FileNotFoundError(f"Missing rendered ID frame {i} for {gender}: {id_png}")
+        if beauty_png.is_file():
+            tile_rgba = _load_beauty_rgba(beauty_png)
+        elif id_only and existing_webp.is_file():
+            tile_rgba = _load_beauty_rgba(existing_webp)
+        elif id_only and existing_sheet_path.is_file():
+            if s_idx not in existing_sheet_cache:
+                existing_sheet_cache[s_idx] = Image.open(existing_sheet_path).convert("RGBA")
+            tile_rgba = existing_sheet_cache[s_idx].crop((bc * bt_w, br * bt_h, (bc + 1) * bt_w, (br + 1) * bt_h))
+        else:
+            raise FileNotFoundError(f"Missing beauty frame {i} for {gender}: {beauty_png}")
+        if tile_rgba.size != (bt_w, bt_h):
+            tile_rgba = tile_rgba.resize((bt_w, bt_h), Image.Resampling.LANCZOS)
+        beauty_sheets[s_idx].paste(tile_rgba, (bc * bt_w, br * bt_h))
+
+        polys, mask_tile = _extract_polygons_and_mask(id_png, meta["muscleColors"], mask_order)
+        c = i % cols
+        r = i // cols
+        mask_sheet_arr[r * tile_h:(r + 1) * tile_h, c * tile_w:(c + 1) * tile_w] = mask_tile
         frames_data.append({"muscles": polys})
+
+    beauty_sheet_names: list[str] = []
+    for s_idx, b_sheet in enumerate(beauty_sheets):
+        b_name = f"{gender}_beauty_{s_idx}.webp"
+        b_path = stage_dir / b_name
+        b_sheet.save(b_path, format="WEBP", quality=90, method=6)
+        beauty_sheet_names.append(b_name)
+        print(f"BEAUTY_SHEET path={b_name} kb={b_path.stat().st_size / 1024:.1f}", flush=True)
+
+    mask_sheet_name = f"{gender}_masks.webp"
+    Image.fromarray(mask_sheet_arr, mode="L").save(stage_dir / mask_sheet_name, format="WEBP", lossless=True)
 
     out_json = {
         "version": 1,
@@ -243,6 +318,15 @@ def build_gender(
         "yawSign": int(meta["yawSign"]),
         "imageSize": meta["imageSize"],
         "ortho": meta["ortho"],
+        "beautySheets": beauty_sheet_names,
+        "beautyGrid": [b_cols, b_rows],
+        "beautyTileSize": [bt_w, bt_h],
+        "framesPerSheet": FRAMES_PER_SHEET,
+        "maskOrder": mask_order,
+        "maskStep": MASK_STEP,
+        "maskSheet": mask_sheet_name,
+        "maskGrid": [cols, rows],
+        "maskTileSize": [tile_w, tile_h],
         "frames": frames_data,
         "rings": meta["rings"],
     }
@@ -267,6 +351,7 @@ def main() -> int:
     parser.add_argument("--samples", type=int, default=48)
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--skip-render", action="store_true", help="Reuse existing PNGs in --work-dir")
+    parser.add_argument("--id-only", action="store_true", help="Re-render ID passes and reuse existing beauty WebPs")
     parser.add_argument("--resume", action="store_true", help="Preserve existing PNGs and skip rendered frames")
     args = parser.parse_args()
 
@@ -299,6 +384,7 @@ def main() -> int:
                 args.threads,
                 args.skip_render,
                 args.resume,
+                args.id_only,
             )
         (stage_dir / "SOURCE.md").write_text(_source_markdown(args.frames, args.samples, bundle_path), encoding="utf-8")
 

@@ -83,6 +83,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--samples", type=int, default=48)
     parser.add_argument("--skip-id", action="store_true")
+    parser.add_argument("--skip-beauty", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
     return parser.parse_args(argv)
 
@@ -102,89 +103,142 @@ def _arm_split_x(zn: float, gender: str) -> float:
     return stops[-1][1]
 
 
+def _is_neutral_extremity(center: Vector, height_m: float, gender: str) -> bool:
+    zn = center.z / height_m
+    ax = abs(center.x)
+    wscale = 1.0 if gender == "male" else 0.90
+    if zn > 0.885 or zn < 0.065:
+        return True
+    if zn < 0.54 and ax > (0.34 * wscale):
+        return True
+    return False
+
+
 def _classify_face(center: Vector, normal: Vector, height_m: float, gender: str) -> str:
     zn = center.z / height_m
     fx = center.x
     ax = abs(fx)
     fy = center.y
     is_male = gender == "male"
+    wscale = 1.0 if is_male else 0.90
 
     # Head, face, hands, and feet stay neutral sculpted clay
-    if zn > 0.885 or zn < 0.065:
-        return ""
-    if zn < 0.54 and ax > (0.34 if is_male else 0.30):
+    if _is_neutral_extremity(center, height_m, gender):
         return ""
 
     arm_x = _arm_split_x(zn, gender)
-    sh_x = 0.160 if is_male else 0.135
+    sh_x = 0.160 if is_male else 0.138
 
-    # 1. Deltoids & Arms
-    if zn >= 0.745 and ax >= sh_x and zn <= 0.845:
+    # 1. Deltoids (curved ellipsoid cap) & Arms
+    sh_jx = sh_x + 0.035 * wscale
+    sh_rx = 0.075 * wscale
+    sh_rz = 0.060
+    in_shoulder = (
+        ax >= (sh_x - 0.010 * wscale)
+        and (((ax - sh_jx) / sh_rx) ** 2 + ((zn - 0.795) / sh_rz) ** 2) <= 1.0
+    )
+    if in_shoulder:
         return "shoulders"
-    if zn >= 0.495 and zn < 0.745 and ax >= arm_x:
-        if zn < 0.640:
+
+    if zn >= 0.495 and zn < 0.775 and ax >= arm_x:
+        forearm_top = 0.640 - 0.010 * max(0.0, min(1.0, (ax - arm_x) / 0.08))
+        if zn < forearm_top:
             return "forearms"
-        # Front vs back upper arm: front -Y
         if fy <= 0.022 and normal.y < 0.25:
             return "biceps"
         return "triceps"
 
     # 2. Lower body (Legs)
     if zn < 0.455:
-        if zn < 0.288:
-            if zn >= 0.082 and (fy > 0.018 or normal.y > 0.14):
+        if zn < 0.292:
+            in_back_calf = 0.120 <= zn <= 0.290 and (fy > 0.016 or normal.y > 0.14)
+            in_side_calf = 0.160 <= zn <= 0.270 and abs(normal.x) > 0.55 and fy > -0.025
+            if in_back_calf or in_side_calf:
                 return "calves"
             return ""
         leg_cx = 0.095 if is_male else 0.088
-        if zn >= 0.285:
-            # Inner thigh
-            if ax < leg_cx - 0.014 and zn >= 0.325 and fy <= 0.055:
+        if zn >= 0.292:
+            # Inner thigh (softened teardrop cutoff)
+            ad_limit = leg_cx - 0.012 - 0.010 * max(0.0, (0.37 - zn) / 0.08)
+            if ax < ad_limit and zn >= 0.318 and fy <= 0.055:
                 return "adductors"
-            # Outer hip / TFL / upper IT tract
-            if ax > leg_cx + (0.066 if is_male else 0.060) and zn >= 0.370 and abs(normal.y) < 0.68:
+            # Lateral hip abductors stay above mid-thigh (no rectangular bite into anterior quads)
+            if ax > leg_cx + (0.068 * wscale) and zn >= 0.432 and abs(normal.x) > 0.65 and fy > -0.020:
                 return "abductors"
             if fy > 0.016 or normal.y > 0.20:
                 return "hamstrings"
-            return "quadriceps"
+            u_quad = min(1.0, max(0.0, (ax - leg_cx) / max(0.03, 0.075 * wscale)))
+            quad_bottom = 0.300 + 0.008 * abs(ax - leg_cx) / 0.06
+            quad_top = 0.440 + 0.020 * u_quad
+            if quad_bottom <= zn <= quad_top:
+                return "quadriceps"
+            return ""
         return ""
 
-    # 3. Pelvis & Hip band
+    # 3. Pelvis & Glutes band (curved per-side ellipse on back/rear)
     if zn < 0.555:
-        if fy > 0.018 or normal.y > 0.20:
-            return "glutes"
-        if ax >= (0.135 if is_male else 0.130) and zn >= 0.465:
+        if fy > 0.015 or normal.y > 0.18:
+            gl_cx = 0.075 * wscale
+            gl_rx = 0.095 * wscale
+            gl_rz = 0.060
+            if (((ax - gl_cx) / gl_rx) ** 2 + ((zn - 0.500) / gl_rz) ** 2) <= 1.0 or (
+                ax < 0.030 * wscale and 0.455 <= zn <= 0.540
+            ):
+                return "glutes"
+        if ax >= (0.135 * wscale) and zn >= 0.455 and fy >= -0.030 and abs(normal.x) > 0.50:
             return "abductors"
-        # Anterior pelvis stays neutral until lower abs
-        if zn >= 0.515 and ax < (0.068 if is_male else 0.062):
+        # Anterior pelvis stays neutral until lower abs start
+        if zn >= 0.525 and ax < (0.068 * wscale) and fy <= 0.012 and normal.y <= 0.22:
             return "abdominals"
         return ""
 
-    # 4. Torso & Upper Back
-    # Traps (neck-to-shoulder slope + upper medial back V-trapezoid)
-    if zn >= 0.822 and ax < sh_x + 0.03:
-        return "traps"
-    if (fy > 0.015 or normal.y > 0.18) and zn >= 0.765 and ax < (0.145 if zn > 0.805 else 0.105):
-        return "traps"
+    # 4. Torso, Back & Lateral Obliques/Lats
+    # Traps: lateral/posterior neck slope (keep front larynx neutral) + upper posterior diamond [0.715..0.835]
+    if 0.818 <= zn <= 0.865 and ax < sh_x + 0.025 * wscale:
+        if fy > -0.015 or ax >= 0.042 * wscale:
+            return "traps"
+    is_back = fy > 0.015 or normal.y > 0.18
+    if is_back and 0.715 <= zn <= 0.835:
+        trap_half = (0.145 * wscale) * ((zn - 0.715) / (0.835 - 0.715))
+        if ax < trap_half:
+            return "traps"
 
-    # Anterior torso (front -Y)
+    # Anterior Chest (2 rounded pec lobes with curved lower edge) & Abs
+    u_pec = min(1.0, ax / max(0.05, sh_x + 0.020 * wscale))
+    pec_bottom = (0.700 + 0.030 * (u_pec ** 2)) if is_male else (0.705 + 0.025 * (u_pec ** 2))
+    pec_top = 0.808 + 0.012 * u_pec
+
     if fy <= 0.012 and normal.y <= 0.22:
-        chest_top = 0.798 + 0.024 * min(1.0, ax / max(0.05, sh_x))
-        if zn >= 0.688 and zn < chest_top:
+        if 0.006 < ax < (arm_x - 0.005 * wscale) and pec_bottom <= zn < pec_top:
             return "chest"
-        if zn >= 0.518 and zn < 0.692:
-            t_ab = (zn - 0.518) / (0.692 - 0.518)
-            abs_half = (0.082 if is_male else 0.072) * (0.72 + 0.28 * min(1.0, t_ab * 1.4))
+        if 0.525 <= zn < pec_bottom:
+            t_ab = max(0.0, min(1.0, (zn - 0.525) / max(0.05, pec_bottom - 0.525)))
+            abs_half = (0.082 * wscale) * (0.72 + 0.28 * min(1.0, t_ab * 1.4))
             if ax < abs_half:
                 return "abdominals"
-            return "obliques"
+            if fy < 0.030:
+                return "obliques"
         return ""
 
-    # Posterior torso (back +Y): middle back, wide V-taper lats, and lower back
-    if zn >= 0.712 and zn < 0.778 and ax < 0.098:
-        return "middle back"
-    if zn >= 0.625 and zn < 0.822:
-        return "lats"
-    if zn >= 0.555 and zn < 0.655:
+    # Lateral obliques wrapping onto the side waist while fy < 0.028
+    if 0.525 <= zn < pec_bottom and fy < 0.028 and (normal.y <= 0.32 or abs(normal.x) > 0.55) and ax < (arm_x - 0.004 * wscale) and ax >= (0.075 * wscale):
+        return "obliques"
+
+    # Posterior torso & lateral V-taper Lats (continuous sweep to arm_x, curved scapular upper border)
+    if is_back and 0.675 <= zn <= 0.775:
+        t_mb = max(0.0, min(1.0, (zn - 0.675) / 0.100))
+        mb_half = (0.088 * wscale) * math.sin(math.pi * t_mb)
+        if ax < mb_half:
+            return "middle back"
+
+    lat_top = 0.785 - 0.035 * max(0.0, min(1.0, (ax - 0.095 * wscale) / max(0.02, arm_x - 0.095 * wscale)))
+    if (is_back or (abs(normal.x) > 0.36 and fy >= -0.022)) and 0.595 <= zn < lat_top and ax < (arm_x - 0.002 * wscale):
+        t_lat = max(0.0, min(1.0, (zn - 0.595) / (0.745 - 0.595)))
+        s_lat = t_lat * t_lat * (3.0 - 2.0 * t_lat)
+        lat_half = (0.068 * wscale) * (1.0 - s_lat) + (arm_x - 0.002 * wscale) * s_lat
+        if ax < lat_half or (abs(normal.x) > 0.42 and zn >= 0.635):
+            return "lats"
+    if is_back and 0.555 <= zn < 0.635 and ax < (0.068 * wscale):
         return "lower back"
     return ""
 
@@ -520,9 +574,71 @@ def _build_id_mesh(body: bpy.types.Object, pivot: bpy.types.Object, target_h: fl
         mesh.materials.append(mat)
         mat_idx_map[m_name] = idx
 
+    from collections import Counter, deque
+
+    labels: list[str] = []
+    locked_neutral: list[bool] = []
     for poly in mesh.polygons:
-        m_name = _classify_face(poly.center, poly.normal, target_h, gender)
-        poly.material_index = mat_idx_map.get(m_name, 0)
+        labels.append(_classify_face(poly.center, poly.normal, target_h, gender))
+        locked_neutral.append(_is_neutral_extremity(poly.center, target_h, gender))
+
+    # Build edge-shared face adjacency via bmesh for majority smoothing & island cleanup
+    bm_adj = bmesh.new()
+    bm_adj.from_mesh(mesh)
+    bm_adj.faces.ensure_lookup_table()
+    neighbors: list[list[int]] = [[] for _ in bm_adj.faces]
+    for f in bm_adj.faces:
+        nbr_set: set[int] = set()
+        for e in f.edges:
+            for nf in e.link_faces:
+                if nf.index != f.index:
+                    nbr_set.add(nf.index)
+        neighbors[f.index] = list(nbr_set)
+    bm_adj.free()
+
+    # 4 majority-vote passes over self + adjacent faces; >= 3 votes wins
+    for _pass in range(4):
+        next_labels = list(labels)
+        for fi, cur in enumerate(labels):
+            if locked_neutral[fi]:
+                continue
+            counts = Counter([cur])
+            for ni in neighbors[fi]:
+                counts[labels[ni]] += 1
+            best_lbl, best_cnt = max(counts.items(), key=lambda kv: (kv[1], kv[0] == cur, kv[0]))
+            if best_cnt >= 3:
+                next_labels[fi] = best_lbl
+        labels = next_labels
+
+    # Reassign connected islands smaller than 30 faces to dominant neighbor label
+    visited = [False] * len(labels)
+    for start in range(len(labels)):
+        lbl = labels[start]
+        if visited[start] or not lbl:
+            visited[start] = True
+            continue
+        comp: list[int] = []
+        ext_counts: Counter[str] = Counter()
+        q = deque([start])
+        visited[start] = True
+        while q:
+            u = q.popleft()
+            comp.append(u)
+            for v in neighbors[u]:
+                if labels[v] == lbl:
+                    if not visited[v]:
+                        visited[v] = True
+                        q.append(v)
+                else:
+                    ext_counts[labels[v]] += 1
+        if len(comp) < 30 and ext_counts:
+            rep_lbl = ext_counts.most_common(1)[0][0]
+            for u in comp:
+                if not locked_neutral[u]:
+                    labels[u] = rep_lbl
+
+    for fi, poly in enumerate(mesh.polygons):
+        poly.material_index = mat_idx_map.get(labels[fi], 0)
 
     return id_obj
 
@@ -571,19 +687,20 @@ def main() -> int:
 
     scene = bpy.context.scene
     # 1. Beauty Pass
-    scene.cycles.samples = max(4, int(args.samples))
-    scene.cycles.use_denoising = True
-    scene.cycles.denoiser = "OPENIMAGEDENOISE"
-    scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
-    scene.cycles.filter_width = 1.4
-    for i in indices:
-        beauty_out = beauty_dir / f"{args.gender}_{i:02d}.png"
-        if args.skip_existing and beauty_out.is_file() and beauty_out.stat().st_size > 0:
-            continue
-        deg = YAW_SIGN * i * (360.0 / float(args.frames))
-        pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
-        scene.render.filepath = str(beauty_out)
-        bpy.ops.render.render(write_still=True)
+    if not args.skip_beauty:
+        scene.cycles.samples = max(4, int(args.samples))
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
+        scene.cycles.filter_width = 1.4
+        for i in indices:
+            beauty_out = beauty_dir / f"{args.gender}_{i:02d}.png"
+            if args.skip_existing and beauty_out.is_file() and beauty_out.stat().st_size > 0:
+                continue
+            deg = YAW_SIGN * i * (360.0 / float(args.frames))
+            pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
+            scene.render.filepath = str(beauty_out)
+            bpy.ops.render.render(write_still=True)
 
     # 2. Exact Muscle ID Pass
     if not args.skip_id:
