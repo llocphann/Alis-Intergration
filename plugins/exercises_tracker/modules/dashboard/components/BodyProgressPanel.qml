@@ -302,8 +302,10 @@ Flickable {
                         visible: circTrendCol.parent.filteredCircPts.length >= 2
                         text: {
                             const arr = circTrendCol.parent.filteredCircPts
+                            if (!Array.isArray(arr) || arr.length < 2)
+                                return ""
                             const k = progressPanel.activeCircMetric
-                            const d = Math.round((Number(arr[arr.length - 1][k]) - Number(arr[0][k])) * 10) / 10
+                            const d = Math.round((Number(arr[arr.length - 1]?.[k]) - Number(arr[0]?.[k])) * 10) / 10
                             return (d > 0 ? "+" : "") + d.toFixed(1) + " cm"
                         }
                         font.pixelSize: Appearance.font.pixelSize.smallest
