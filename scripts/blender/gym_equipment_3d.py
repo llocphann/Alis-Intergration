@@ -930,24 +930,24 @@ def create_lat_pulldown_station(
     _box((0.52, 1.10, 0.05), (0.0, -0.34, 0.025))
     for sx in (-0.18, 0.18):
         _box((0.06, 0.06, pulley_z + 0.08), (sx, -0.74, (pulley_z + 0.08) * 0.5))
-    # Overhead top cap & forward pulley cantilever over Y = -0.14
-    _box((0.46, 0.72, 0.07), (0.0, -0.44, pulley_z + 0.05))
+    # Overhead top cap & forward pulley cantilever over Y = -0.24 (clears face cleanly!)
+    _box((0.46, 0.78, 0.07), (0.0, -0.47, pulley_z + 0.05))
     for k in range(8):
         _box((0.30, 0.22, 0.066), (0.0, -0.70, 0.14 + k * 0.086))
-    # Pulley wheel at (0, -0.14, pulley_z)
+    # Pulley wheel at (0, -0.24, pulley_z)
     bmesh.ops.create_cone(
         bm, cap_ends=True, cap_tris=False, segments=18, radius1=0.052, radius2=0.052, depth=0.028,
-        matrix=Matrix.Translation(Vector((0.0, -0.14, pulley_z))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
+        matrix=Matrix.Translation(Vector((0.0, -0.24, pulley_z))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
     )
     # Seat post + upholstered seat pad (top at seat_z=0.44)
     _box((0.065, 0.065, seat_z - 0.05), (0.0, -0.02, (seat_z - 0.05) * 0.5))
     _box((0.30, 0.36, 0.068), (0.0, -0.02, seat_z - 0.034))
-    # Knee-roller support upright & horizontal thigh rollers
-    _box((0.055, 0.055, 0.54), (0.0, -0.34, 0.27))
-    _box((0.05, 0.12, 0.05), (0.0, -0.28, 0.54))
+    # Knee-roller support upright & horizontal thigh rollers (rests cleanly atop seated thighs at Z=0.65)
+    _box((0.055, 0.055, 0.64), (0.0, -0.34, 0.32))
+    _box((0.05, 0.14, 0.05), (0.0, -0.27, 0.64))
     bmesh.ops.create_cone(
-        bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.048, radius2=0.048, depth=0.42,
-        matrix=Matrix.Translation(Vector((0.0, -0.22, 0.55))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
+        bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.044, radius2=0.044, depth=0.42,
+        matrix=Matrix.Translation(Vector((0.0, -0.21, 0.65))) @ Matrix.Rotation(math.radians(90.0), 4, "Y"),
     )
 
     bmesh.ops.bevel(
@@ -974,7 +974,7 @@ def create_lat_pulldown_station(
         is_pad = (p.center.y > -0.30 and p.center.z > 0.37 and p.center.z < 0.65) or (p.center.y < -0.56 and p.center.z < 0.85)
         p.material_index = 1 if is_pad else 0
 
-    return obj, Vector((0.0, -0.14, pulley_z - 0.04))
+    return obj, Vector((0.0, -0.24, pulley_z - 0.04))
 
 
 def create_low_row_station(

@@ -993,6 +993,21 @@ Item {
         return true
     }
 
+    function addExercisesBatch(specs): int {
+        if (!Array.isArray(specs) || specs.length === 0)
+            return 0
+        const res = Engine.addExercisesBatch(root.state, root.selectedDate, specs)
+        if (!res || res.addedCount <= 0)
+            return 0
+        const next = Engine.updateDayMetadata(res.state, root.selectedDate, { plannerDetached: false })
+        root.statusMessage = res.addedCount === 1
+            ? HostServices.Translation.tr("Added 1 exercise")
+            : HostServices.Translation.tr("Added %1 exercises").arg(res.addedCount)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return res.addedCount
+    }
+
     function updateExercise(exerciseId: string, patch): void {
         const next = Engine.updateExercise(root.state, root.selectedDate, exerciseId, patch)
         root._commitState(next, root.selectedDate)
@@ -1161,6 +1176,34 @@ Item {
         const next = Engine.removeExercise(root.state, root.selectedDate, exerciseId)
         root._commitState(next, root.selectedDate)
         root._schedulePlannerSync(root.selectedDate)
+    }
+
+    function removeExercises(exerciseIds): int {
+        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+            return 0
+        const res = Engine.removeExercises(root.state, root.selectedDate, exerciseIds)
+        if (!res || res.removedCount <= 0)
+            return 0
+        root.statusMessage = res.removedCount === 1
+            ? HostServices.Translation.tr("Removed 1 exercise")
+            : HostServices.Translation.tr("Removed %1 exercises").arg(res.removedCount)
+        root._commitState(res.state, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return res.removedCount
+    }
+
+    function setExercisesCompleted(exerciseIds, completed: bool): int {
+        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+            return 0
+        const res = Engine.setExercisesCompleted(root.state, root.selectedDate, exerciseIds, completed, new Date().toISOString())
+        if (!res || res.updatedCount <= 0)
+            return 0
+        root.statusMessage = completed
+            ? HostServices.Translation.tr("Marked %1 done").arg(res.updatedCount)
+            : HostServices.Translation.tr("Marked %1 undone").arg(res.updatedCount)
+        root._commitState(res.state, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return res.updatedCount
     }
 
     function moveExercise(exerciseId: string, delta: int): void {

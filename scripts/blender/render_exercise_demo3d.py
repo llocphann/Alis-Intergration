@@ -828,7 +828,7 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
     elif prop_kind == "flat_bench_hip_barbell":
         bench = eq.create_flat_bench("Equip_FlatBench", length_y=0.92, width_x=0.44, height_z=0.43)
         bench.location = Vector((0.0, 0.48, 0.0))
-        bb = eq.create_barbell("Equip_Barbell", length_m=1.56)
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.78)
         equip_objs.extend([bench, bb])
         ctx["barbell"] = bb
     elif prop_kind == "incline_bench_dumbbells":
@@ -868,8 +868,9 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
     elif prop_kind in ("cable_woodchopper", "cable_face_pull", "cable_pushdown"):
         pulley_z = 1.84 if prop_kind in ("cable_woodchopper", "cable_pushdown") else 1.54
         tower_x = -0.96 if prop_kind == "cable_woodchopper" else -0.92
+        tower_y = -0.36 if prop_kind == "cable_woodchopper" else 0.0
         tower, pulley_pt = eq.create_cable_tower(
-            "Equip_CableTower", tower_pos=Vector((tower_x, 0.0, 0.0)), pulley_z=pulley_z
+            "Equip_CableTower", tower_pos=Vector((tower_x, tower_y, 0.0)), pulley_z=pulley_z
         )
         cable_line = eq.create_dynamic_cable("Equip_CableLine")
         equip_objs.extend([tower, cable_line])
@@ -894,7 +895,7 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
         ctx["cable_line"] = cable_line
         ctx["handle_style"] = "v_bar"
     elif prop_kind == "inverted_row":
-        st = eq.create_inverted_row_bar("Equip_InvertedRowBar", bar_z=0.94, width_x=1.36)
+        st = eq.create_inverted_row_bar("Equip_InvertedRowBar", bar_z=0.94, width_x=1.52)
         equip_objs.append(st)
         ctx["bar_z"] = 0.94
     elif prop_kind == "kettlebell":
@@ -1178,6 +1179,65 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
 
     def _pose_frame(t_val: float) -> None:
         poses.pose_exercise_and_props(poser, body, arch, spec, prop_ctx, t_val)
+
+    # Auto-fit orthographic camera center & scale to the full motion union bbox (body + equipment)
+    # across the entire rep cycle so heads, feet, hands, and props NEVER clip the viewport edges!
+    bpy.context.view_layer.update()
+    multires_prev: list[tuple[bpy.types.Modifier, bool]] = []
+    for mod in body.modifiers:
+        if mod.type == "MULTIRES":
+            multires_prev.append((mod, mod.show_viewport))
+            mod.show_viewport = False
+    cam_inv = cam_obj.matrix_world.inverted()
+    deps_fit = bpy.context.evaluated_depsgraph_get()
+    min_cx = min_cy = 1e9
+    max_cx = max_cy = -1e9
+    fit_ts = (0.0, 0.167, 0.333, 0.5, 0.667, 0.833) if arch == "cardio_run_cycle" else (0.0, 0.25, 0.5, 0.75, 1.0)
+    for t_fit in fit_ts:
+        _pose_frame(t_fit)
+        deps_fit.update()
+        ev_b = body.evaluated_get(deps_fit)
+        m_b = ev_b.to_mesh()
+        m_w = body.matrix_world
+        for v in m_b.vertices:
+            c = cam_inv @ (m_w @ v.co)
+            if c.x < min_cx:
+                min_cx = c.x
+            if c.x > max_cx:
+                max_cx = c.x
+            if c.y < min_cy:
+                min_cy = c.y
+            if c.y > max_cy:
+                max_cy = c.y
+        ev_b.to_mesh_clear()
+        for eq_obj in equip_objs:
+            if eq_obj is None or eq_obj.type != "MESH" or eq_obj.hide_render:
+                continue
+            eq_mw = eq_obj.matrix_world
+            for v in eq_obj.data.vertices:
+                c = cam_inv @ (eq_mw @ v.co)
+                if c.x < min_cx:
+                    min_cx = c.x
+                if c.x > max_cx:
+                    max_cx = c.x
+                if c.y < min_cy:
+                    min_cy = c.y
+                if c.y > max_cy:
+                    max_cy = c.y
+    for mod, prev_vis in multires_prev:
+        mod.show_viewport = prev_vis
+    if max_cx > min_cx and max_cy > min_cy:
+        cx_mid = 0.5 * (min_cx + max_cx)
+        cy_mid = 0.5 * (min_cy + max_cy)
+        cam_rot = cam_obj.matrix_world.to_3x3()
+        cam_obj.location = cam_obj.location + cam_rot @ Vector((cx_mid, cy_mid, 0.0))
+        aspect = float(args.width) / max(1.0, float(args.height))
+        span_x = max_cx - min_cx
+        span_y = max_cy - min_cy
+        # Guaranteed >= 7% vertical margin & >= 10% horizontal margin (outer gutter for form-cue pins!)
+        # With sensor_fit="VERTICAL", ortho_scale is exact viewport height in world meters.
+        cam_obj.data.ortho_scale = max(1.45, span_y / 0.86, span_x / (aspect * 0.80))
+        bpy.context.view_layer.update()
 
     # Measure motion arrow start (t=0) and peak (t=1 or t=0.25 for cyclic)
     _pose_frame(0.0)

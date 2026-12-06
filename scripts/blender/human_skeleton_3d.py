@@ -933,34 +933,46 @@ class SkeletonPoser:
         d_upper = (E - S).normalized()
         d_fore = (T_eff - E).normalized()
 
-        # 3. Compute exact anatomical elbow-back (+Z_local) vector in the bend plane
-        # When arm is bent, (E - proj_ST(E)) points directly out the back of the elbow (olecranon)!
-        elbow_back = v_dir.copy()
+        # 3. Compute exact anatomical elbow-back (+Z_local) vector & bend-plane hinge axis (+X_local)
+        # u_dir = shoulder->wrist, v_dir = elbow pole perp u_dir.
+        # u_dir x v_dir is invariant across ALL elbow bend angles (0..180 deg) with zero sign flips!
+        elbow_x = u_dir.cross(v_dir)
+        if elbow_x.length < 1e-5:
+            elbow_x = Vector((1.0, 0.0, 0.0))
+        else:
+            elbow_x.normalize()
+        upper_hinge_z = elbow_x.cross(d_upper)
+        if upper_hinge_z.length < 1e-5:
+            upper_hinge_z = v_dir.copy()
+        else:
+            upper_hinge_z.normalize()
+
         # Smoothly reference chest posterior direction for upper_arm proximal twist (prevents deltoid candy-wrapper!)
         chest_b = self.bone_world_basis("chest")
         chest_back = (-chest_b.col[2]).normalized()  # posterior torso direction
         chest_side = (s * chest_b.col[0]).normalized()
 
-        # Ideal neutral proximal Z for upper arm (posterior relative to torso, falling back to elbow_back)
+        # Ideal neutral proximal Z for upper arm (posterior relative to torso, falling back to upper_hinge_z)
         prox_z = chest_back - d_upper * chest_back.dot(d_upper)
         if prox_z.length < 0.25:
             prox_z = (chest_back + chest_side * 0.45) - d_upper * (chest_back + chest_side * 0.45).dot(d_upper)
         if prox_z.length < 1e-4:
-            prox_z = elbow_back
+            prox_z = upper_hinge_z
         else:
             prox_z.normalize()
 
-        # Blend proximal twist 40% toward elbow_back so shoulder stays plush and zero-pinch
-        tw_humeral = _signed_angle_around(prox_z, elbow_back, d_upper)
-        tw_humeral = _clamp(tw_humeral, math.radians(-85.0), math.radians(85.0))
+        # Split glenohumeral rotation cleanly across upper_arm (42%) & upper_arm_twist (58%)
+        tw_humeral = _signed_angle_around(prox_z, upper_hinge_z, d_upper)
+        tw_humeral = _clamp(tw_humeral, math.radians(-135.0), math.radians(135.0))
         upper_z = (Quaternion(d_upper, tw_humeral * 0.42) @ prox_z).normalized()
         upper_tw_z = (Quaternion(d_upper, tw_humeral) @ prox_z).normalized()
 
         self.set_bone_aim(f"upper_arm.{side}", d_upper, upper_z)
         self.set_bone_aim(f"upper_arm_twist.{side}", d_upper, upper_tw_z)
 
-        # 4. Forearm proximal keeps exact elbow hinge plane (zero twist across elbow joint!)
-        fore_hinge_z = elbow_back - d_fore * elbow_back.dot(d_fore)
+        # 4. Forearm derives its hinge plane strictly from upper_arm_twist's X_local (guaranteed 0 deg elbow twist!)
+        upper_tw_x = basis_from_aim_and_z(d_upper, upper_tw_z).col[0].normalized()
+        fore_hinge_z = upper_tw_x.cross(d_fore)
         if fore_hinge_z.length < 1e-4:
             fore_hinge_z = upper_tw_z
         else:
@@ -1017,13 +1029,16 @@ class SkeletonPoser:
 
         eb_u = elbow_back_hint - d_up * elbow_back_hint.dot(d_up)
         eb_u = eb_u.normalized() if eb_u.length > 1e-4 else prox_z
-        tw_h = _clamp(_signed_angle_around(prox_z, eb_u, d_up), math.radians(-80.0), math.radians(80.0))
+        tw_h = _clamp(_signed_angle_around(prox_z, eb_u, d_up), math.radians(-135.0), math.radians(135.0))
+        upper_tw_z = (Quaternion(d_up, tw_h) @ prox_z).normalized()
 
         self.set_bone_aim(f"upper_arm.{side}", d_up, (Quaternion(d_up, tw_h * 0.42) @ prox_z).normalized())
-        self.set_bone_aim(f"upper_arm_twist.{side}", d_up, (Quaternion(d_up, tw_h) @ prox_z).normalized())
+        self.set_bone_aim(f"upper_arm_twist.{side}", d_up, upper_tw_z)
 
-        eb_f = elbow_back_hint - d_fo * elbow_back_hint.dot(d_fo)
-        eb_f = eb_f.normalized() if eb_f.length > 1e-4 else eb_u
+        # Derive forearm Z strictly from upper_arm_twist's hinge axis (zero twist & zero 180-deg flip!)
+        upper_tw_x = basis_from_aim_and_z(d_up, upper_tw_z).col[0].normalized()
+        eb_f = upper_tw_x.cross(d_fo)
+        eb_f = eb_f.normalized() if eb_f.length > 1e-4 else upper_tw_z
         self.set_bone_aim(f"forearm.{side}", d_fo, eb_f)
 
         fore_tw_z = eb_f
@@ -1079,11 +1094,20 @@ class SkeletonPoser:
         d_thigh = (K - H).normalized()
         d_shin = (A_eff - K).normalized()
 
-        # For legs, +Z_local is POSTERIOR (opposite knee pole v_dir)
-        self.set_bone_aim(f"thigh.{side}", d_thigh, -v_dir)
-        self.set_bone_aim(f"shin.{side}", d_shin, -v_dir)
+        # Construct exact bend-plane knee hinge axis (+X_local = Left): invariant for all bends 0..179 deg!
+        knee_x = u_dir.cross(-v_dir)
+        if knee_x.length < 1e-5:
+            knee_x = basis_from_aim_and_z(d_thigh, -v_dir).col[0].normalized()
+        else:
+            knee_x.normalize()
+        thigh_z = knee_x.cross(d_thigh)
+        thigh_z = thigh_z.normalized() if thigh_z.length > 1e-5 else -v_dir
+        shin_z = knee_x.cross(d_shin)
+        shin_z = shin_z.normalized() if shin_z.length > 1e-5 else thigh_z
+        self.set_bone_aim(f"thigh.{side}", d_thigh, thigh_z)
+        self.set_bone_aim(f"shin.{side}", d_shin, shin_z)
         # Zero-twist anatomical ankle hinge axis (+X_local of shin = Left medial-lateral axis)
-        shin_x = basis_from_aim_and_z(d_shin, -v_dir).col[0].normalized()
+        shin_x = knee_x
 
         if foot_dir_world is None:
             # Default: flat sole on ground (anatomical ankle->ball downward slope ~30 deg, horizontal toes!)
@@ -1120,12 +1144,26 @@ class SkeletonPoser:
         toe_dir: Vector | None = None,
         foot_up: Vector = Vector((0.0, 0.0, 1.0)),
     ) -> None:
-        """Direct twist-safe anatomical leg FK using exact orthonormal bases (zero ankle twist)."""
+        """Direct twist-safe anatomical leg FK using exact orthonormal bases (zero knee & ankle twist)."""
         d_th = thigh_dir.normalized()
         d_sh = shin_dir.normalized()
-        self.set_bone_aim(f"thigh.{side}", d_th, -knee_fwd_hint)
-        self.set_bone_aim(f"shin.{side}", d_sh, -knee_fwd_hint)
-        shin_x = basis_from_aim_and_z(d_sh, -knee_fwd_hint).col[0].normalized()
+        k_hint = knee_fwd_hint.normalized() if knee_fwd_hint.length > 1e-5 else Vector((0.0, -1.0, 0.0))
+        if abs(d_th.dot(k_hint)) > 0.96 and d_th.cross(d_sh).length > 0.05:
+            knee_x = d_th.cross(d_sh).normalized()
+            pelv_x = self.bone_world_basis("pelvis").col[0].normalized()
+            if knee_x.dot(pelv_x) < 0.0:
+                knee_x = -knee_x
+            thigh_z = knee_x.cross(d_th).normalized()
+        else:
+            th_basis = basis_from_aim_and_z(d_th, -k_hint)
+            knee_x = th_basis.col[0].normalized()
+            thigh_z = th_basis.col[2].normalized()
+        # Derive shin Z strictly from thigh's hinge axis (x x y = z) -> ZERO 180-deg flip at deep knee bends!
+        shin_z = knee_x.cross(d_sh)
+        shin_z = shin_z.normalized() if shin_z.length > 1e-5 else thigh_z
+        self.set_bone_aim(f"thigh.{side}", d_th, thigh_z)
+        self.set_bone_aim(f"shin.{side}", d_sh, shin_z)
+        shin_x = knee_x
         f_dir = foot_dir.normalized()
         f_up = f_dir.cross(shin_x)
         f_up = f_up.normalized() if f_up.length > 1e-4 else foot_up

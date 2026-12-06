@@ -160,6 +160,7 @@ def build_checks(tmp_root: Path, host_root: Path | None, companion_root: Path | 
             "cmd": py("test-sr-prompts-runtime.py", "--output", str(sr_out)),
         },
         {"name": "test-exercises-tracker-runtime.py", "group": "runtime", "cmd": py("test-exercises-tracker-runtime.py")},
+        {"name": "test-exercises-multiselect-and-bodylines.py", "group": "runtime", "cmd": py("test-exercises-multiselect-and-bodylines.py")},
         {"name": "test-exercise-demo3d-manifest.py", "group": "runtime", "cmd": py("test-exercise-demo3d-manifest.py")},
         {"name": "test-exercises-tracker-contrast.py", "group": "runtime", "cmd": py("test-exercises-tracker-contrast.py")},
         {"name": "test-local-music-demand-runtime.py", "group": "runtime", "cmd": py("test-local-music-demand-runtime.py")},

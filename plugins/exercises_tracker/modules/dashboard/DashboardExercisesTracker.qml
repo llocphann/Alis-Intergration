@@ -165,6 +165,10 @@ Item {
     property string draftNexusRelPath: ""
     property var draftNexusMeta: null
     property bool exerciseSearchOpen: false
+    onExerciseSearchOpenChanged: {
+        if (!exerciseSearchOpen)
+            root.clearSearchSelection()
+    }
     property bool searchDropdownHovered: false
     property int exerciseSearchIndex: -1
     property string draftCategory: "chest"
@@ -176,6 +180,11 @@ Item {
 
     // Inspected exercise detail state (replaces right-hand Body Tracker temporarily)
     property string inspectedExerciseId: ""
+    property var selectedExerciseIds: []
+    property int exerciseSelectionAnchor: -1
+    property string _selectionDate: ""
+    property var selectedSearchItems: []
+    property int searchSelectionAnchor: -1
     property bool detailDemoPlaying: true
     property var expandedDemoMeta: null
     property string largeDemoStageMode: "demo"
@@ -346,12 +355,288 @@ Item {
         return root.backend.resolveExerciseMetadata(root.inspectedExercise)
     }
 
+    readonly property bool allSelectedExercisesDone: {
+        if (root.selectedExerciseIds.length === 0)
+            return false
+        const list = root.filteredDayExercises
+        let matched = 0
+        for (let i = 0; i < list.length; i++) {
+            const ex = list[i]
+            if (ex && root.selectedExerciseIds.includes(ex.id)) {
+                matched++
+                if (!ex.completed)
+                    return false
+            }
+        }
+        return matched > 0
+    }
+
+    function _pruneSelectedExerciseIds(): void {
+        const list = root.filteredDayExercises
+        if (root.exerciseSelectionAnchor >= list.length)
+            root.exerciseSelectionAnchor = -1
+        if (root.selectedExerciseIds.length === 0)
+            return
+        const validSet = ({})
+        for (let i = 0; i < list.length; i++) {
+            if (list[i]?.id)
+                validSet[String(list[i].id)] = true
+        }
+        const next = root.selectedExerciseIds.filter(id => Boolean(validSet[String(id)]))
+        if (next.length !== root.selectedExerciseIds.length)
+            root.selectedExerciseIds = next
+        if (next.length === 0)
+            root.exerciseSelectionAnchor = -1
+    }
+
+    function clearExerciseSelection(): void {
+        root.selectedExerciseIds = []
+        root.exerciseSelectionAnchor = -1
+    }
+
+    function selectAllFilteredExercises(): void {
+        const list = root.filteredDayExercises
+        const ids = []
+        for (let i = 0; i < list.length; i++) {
+            if (list[i]?.id)
+                ids.push(String(list[i].id))
+        }
+        root.selectedExerciseIds = ids
+        root.exerciseSelectionAnchor = ids.length > 0 ? 0 : -1
+    }
+
+    function handleChecklistItemClick(ex, idx: int, modifiers: int): void {
+        if (!ex)
+            return
+        const exId = String(ex.id ?? "")
+        if (!exId.length)
+            return
+        const isShift = Boolean(modifiers & Qt.ShiftModifier)
+        const isCtrl = Boolean(modifiers & Qt.ControlModifier)
+        const list = root.filteredDayExercises
+
+        if (isShift && list.length > 0) {
+            let anchor = root.exerciseSelectionAnchor
+            if (anchor < 0 || anchor >= list.length) {
+                anchor = list.findIndex(item => String(item?.id ?? "") === root.inspectedExerciseId)
+                if (anchor < 0)
+                    anchor = idx
+                root.exerciseSelectionAnchor = anchor
+            }
+            const lo = Math.max(0, Math.min(anchor, idx))
+            const hi = Math.min(list.length - 1, Math.max(anchor, idx))
+            const next = isCtrl ? root.selectedExerciseIds.slice() : []
+            const seen = ({})
+            for (let k = 0; k < next.length; k++)
+                seen[next[k]] = true
+            for (let i = lo; i <= hi; i++) {
+                const rid = String(list[i]?.id ?? "")
+                if (rid.length && !seen[rid]) {
+                    seen[rid] = true
+                    next.push(rid)
+                }
+            }
+            root.selectedExerciseIds = next
+            root.forceActiveFocus()
+            return
+        }
+
+        if (isCtrl) {
+            const next = root.selectedExerciseIds.slice()
+            if (next.length === 0 && root.inspectedExerciseId.length > 0 && root.inspectedExerciseId !== exId
+                    && list.some(item => String(item?.id ?? "") === root.inspectedExerciseId)) {
+                next.push(root.inspectedExerciseId)
+            }
+            const pos = next.indexOf(exId)
+            if (pos >= 0) {
+                next.splice(pos, 1)
+                if (root.exerciseSelectionAnchor < 0)
+                    root.exerciseSelectionAnchor = idx
+            } else {
+                next.push(exId)
+                root.exerciseSelectionAnchor = idx
+            }
+            root.selectedExerciseIds = next
+            root.forceActiveFocus()
+            return
+        }
+
+        root.selectedExerciseIds = []
+        root.exerciseSelectionAnchor = idx
+        root.inspectExercise(ex)
+    }
+
+    function toggleSelectedExercisesDone(): void {
+        if (!root.backend || root.selectedExerciseIds.length === 0)
+            return
+        const targetDone = !root.allSelectedExercisesDone
+        root.backend.setExercisesCompleted(root.selectedExerciseIds.slice(), targetDone)
+    }
+
+    function deleteSelectedExercises(): void {
+        if (!root.backend || root.selectedExerciseIds.length === 0)
+            return
+        const ids = root.selectedExerciseIds.slice()
+        root.clearExerciseSelection()
+        root.backend.removeExercises(ids)
+    }
+
+    function _searchItemKey(item): string {
+        if (!item)
+            return ""
+        const rel = String(item.relPath ?? "").trim().toLowerCase()
+        if (rel.length > 0)
+            return "rel:" + rel
+        return "title:" + String(item.title ?? "").trim().toLowerCase()
+    }
+
+    function isSearchItemSelected(item): bool {
+        const key = root._searchItemKey(item)
+        if (!key.length)
+            return false
+        for (let i = 0; i < root.selectedSearchItems.length; i++) {
+            if (root.selectedSearchItems[i]?.key === key)
+                return true
+        }
+        return false
+    }
+
+    function clearSearchSelection(): void {
+        root.selectedSearchItems = []
+        root.searchSelectionAnchor = -1
+    }
+
+    function handleSearchResultClick(item, idx: int, modifiers: int): void {
+        if (!item)
+            return
+        const isShift = Boolean(modifiers & Qt.ShiftModifier)
+        const isCtrl = Boolean(modifiers & Qt.ControlModifier)
+        const results = root.exerciseSearchResults
+
+        if (isShift && results.length > 0) {
+            searchCloseTimer.stop()
+            root.exerciseSearchOpen = true
+            let anchor = root.searchSelectionAnchor
+            if (anchor < 0 || anchor >= results.length) {
+                anchor = (root.exerciseSearchIndex >= 0 && root.exerciseSearchIndex < results.length)
+                    ? root.exerciseSearchIndex
+                    : idx
+                root.searchSelectionAnchor = anchor
+            }
+            const lo = Math.max(0, Math.min(anchor, idx))
+            const hi = Math.min(results.length - 1, Math.max(anchor, idx))
+            const next = isCtrl ? root.selectedSearchItems.slice() : []
+            const seen = ({})
+            for (let k = 0; k < next.length; k++)
+                seen[next[k].key] = true
+            for (let i = lo; i <= hi; i++) {
+                const candidate = results[i]
+                const key = root._searchItemKey(candidate)
+                if (key.length && !seen[key]) {
+                    seen[key] = true
+                    next.push({ key: key, item: candidate })
+                }
+            }
+            root.selectedSearchItems = next
+            root.exerciseSearchIndex = idx
+            return
+        }
+
+        if (isCtrl) {
+            searchCloseTimer.stop()
+            root.exerciseSearchOpen = true
+            const key = root._searchItemKey(item)
+            const next = root.selectedSearchItems.slice()
+            const pos = next.findIndex(entry => entry.key === key)
+            if (pos >= 0) {
+                next.splice(pos, 1)
+                if (root.searchSelectionAnchor < 0)
+                    root.searchSelectionAnchor = idx
+            } else if (key.length > 0) {
+                next.push({ key: key, item: item })
+                root.searchSelectionAnchor = idx
+            }
+            root.selectedSearchItems = next
+            root.exerciseSearchIndex = idx
+            return
+        }
+
+        root.clearSearchSelection()
+        root.searchSelectionAnchor = idx
+        root.selectSearchExercise(item)
+    }
+
+    function _payloadFromSearchItem(item): var {
+        const title = String(item?.title ?? "").trim()
+        if (!title.length)
+            return null
+        const fallbackSets = Math.max(1, Math.min(30, Number(setsSpinField.text) || root.draftSets || 3))
+        const fallbackReps = repsTextField.text.trim() || "10"
+        const fallbackRest = Math.max(15, Math.min(600, Number(restTextField.text) || root.draftRestSec || 90))
+        const payload = {
+            name: title,
+            category: String(item.category || root.draftCategory || "chest"),
+            sets: Number(item.sets) > 0 ? Math.max(1, Math.min(30, Number(item.sets))) : fallbackSets,
+            reps: String(item.reps || "").trim().length > 0 ? String(item.reps).trim() : fallbackReps,
+            weight: Number(item.weight) > 0 ? Number(item.weight) : Math.max(0, Number(weightTextField.text) || 0),
+            weightUnit: item.weightUnit === "lb" ? "lb" : root.preferredWeightUnit,
+            durationSec: Number(item.durationSec) > 0 ? Math.round(Number(item.durationSec)) : 0,
+            restSec: Number(item.restSec) > 0 ? Math.max(15, Math.min(600, Number(item.restSec))) : fallbackRest
+        }
+        if (String(item.relPath || "").length > 0)
+            payload.nexusRelPath = String(item.relPath)
+        if (item.equipment)
+            payload.equipment = String(item.equipment)
+        if (item.level)
+            payload.level = String(item.level)
+        if (item.force)
+            payload.force = String(item.force)
+        if (item.mechanic)
+            payload.mechanic = String(item.mechanic)
+        if (Array.isArray(item.primaryMuscles) && item.primaryMuscles.length > 0)
+            payload.primaryMuscles = item.primaryMuscles
+        if (Array.isArray(item.secondaryMuscles) && item.secondaryMuscles.length > 0)
+            payload.secondaryMuscles = item.secondaryMuscles
+        if (item.previewUrl)
+            payload.previewUrl = String(item.previewUrl)
+        if (item.animationUrl)
+            payload.animationUrl = String(item.animationUrl)
+        return payload
+    }
+
+    function addSelectedSearchExercises(): int {
+        if (!root.backend || root.selectedSearchItems.length === 0)
+            return 0
+        const specs = []
+        for (let i = 0; i < root.selectedSearchItems.length; i++) {
+            const p = root._payloadFromSearchItem(root.selectedSearchItems[i]?.item)
+            if (p)
+                specs.push(p)
+        }
+        if (specs.length === 0)
+            return 0
+        const added = root.backend.addExercisesBatch(specs)
+        root.resetExerciseDraft()
+        return added
+    }
+
     onDayPlanChanged: {
+        const curDate = String(root.backend?.selectedDate ?? "")
+        if (curDate !== root._selectionDate) {
+            root._selectionDate = curDate
+            root.clearExerciseSelection()
+        }
         if (root.inspectedExerciseId.length > 0) {
             const exists = (root.dayPlan?.exercises ?? []).some(ex => String(ex?.id ?? "") === root.inspectedExerciseId)
             if (!exists)
                 root.inspectedExerciseId = ""
         }
+        root._pruneSelectedExerciseIds()
+    }
+
+    onActiveMuscleFilterChanged: {
+        root.exerciseSelectionAnchor = -1
+        root._pruneSelectedExerciseIds()
     }
 
     function inspectExercise(ex): void {
@@ -400,6 +685,7 @@ Item {
         root.draftNexusMeta = null
         root.exerciseSearchOpen = false
         root.exerciseSearchIndex = -1
+        root.clearSearchSelection()
         exerciseNameField.text = ""
         root.draftCategory = "chest"
         root.draftSets = root.backend?.preferences?.defaultSets ?? 3
@@ -468,6 +754,10 @@ Item {
     function submitExerciseDraft(): void {
         if (!root.backend)
             return
+        if (root.editingExerciseId.length === 0 && root.selectedSearchItems.length > 0) {
+            root.addSelectedSearchExercises()
+            return
+        }
         const cleanName = exerciseNameField.text.trim()
         if (!cleanName.length)
             return
@@ -589,8 +879,16 @@ Item {
             return true
         }
         if (root.exerciseSearchOpen) {
+            if (root.selectedSearchItems.length > 0) {
+                root.clearSearchSelection()
+                return true
+            }
             root.exerciseSearchOpen = false
             root.exerciseSearchIndex = -1
+            return true
+        }
+        if (root.selectedExerciseIds.length > 0) {
+            root.clearExerciseSelection()
             return true
         }
         if (root.inspectedExerciseId.length > 0) {
@@ -632,7 +930,7 @@ Item {
         interval: 120
         repeat: false
         onTriggered: {
-            if (!root.searchDropdownHovered && !exerciseNameField.activeFocus) {
+            if (!root.searchDropdownHovered && !exerciseNameField.activeFocus && root.selectedSearchItems.length === 0) {
                 root.exerciseSearchOpen = false
                 root.exerciseSearchIndex = -1
             }
@@ -644,15 +942,48 @@ Item {
     }
 
     Keys.onPressed: event => {
-        if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
-            const focusItem = Qt.application.focusObject
-            const isTextInput = focusItem && (focusItem.toString().indexOf("TextInput") !== -1 || focusItem.toString().indexOf("TextEdit") !== -1 || focusItem.toString().indexOf("TextField") !== -1)
-            if (!isTextInput && root.backend?.canUndo) {
-                if (root.backend.undoLastAction()) {
-                    event.accepted = true
-                    return
-                }
+        const focusItem = Qt.application.focusObject
+        const isTextInput = focusItem && (focusItem.toString().indexOf("TextInput") !== -1 || focusItem.toString().indexOf("TextEdit") !== -1 || focusItem.toString().indexOf("TextField") !== -1)
+        if (!isTextInput && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
+            if (root.backend?.canUndo && root.backend.undoLastAction()) {
+                event.accepted = true
+                return
             }
+        }
+        if (!isTextInput && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
+            if (root.filteredDayExercises.length > 0) {
+                root.selectAllFilteredExercises()
+                event.accepted = true
+                return
+            }
+        }
+        if (!isTextInput && (event.modifiers & Qt.ShiftModifier)
+                && (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
+                && root.filteredDayExercises.length > 0) {
+            const list = root.filteredDayExercises
+            const delta = event.key === Qt.Key_Down ? 1 : -1
+            let cur = root.exerciseSelectionAnchor
+            if (cur < 0 || cur >= list.length)
+                cur = list.findIndex(item => String(item?.id ?? "") === root.inspectedExerciseId)
+            if (root.selectedExerciseIds.length > 0) {
+                const lastId = root.selectedExerciseIds[root.selectedExerciseIds.length - 1]
+                const lastIdx = list.findIndex(item => String(item?.id ?? "") === lastId)
+                if (lastIdx >= 0)
+                    cur = lastIdx
+            }
+            if (cur < 0)
+                cur = delta > 0 ? -1 : list.length
+            const nextIdx = Math.max(0, Math.min(list.length - 1, cur + delta))
+            if (root.exerciseSelectionAnchor < 0 || root.exerciseSelectionAnchor >= list.length)
+                root.exerciseSelectionAnchor = Math.max(0, Math.min(list.length - 1, cur < 0 ? 0 : cur))
+            root.handleChecklistItemClick(list[nextIdx], nextIdx, Qt.ShiftModifier)
+            event.accepted = true
+            return
+        }
+        if (!isTextInput && event.key === Qt.Key_Delete && root.selectedExerciseIds.length > 0) {
+            root.deleteSelectedExercises()
+            event.accepted = true
+            return
         }
     }
 
@@ -1257,6 +1588,7 @@ Item {
                                             root.draftNameQuery = text
                                             root.exerciseSearchOpen = true
                                             root.exerciseSearchIndex = -1
+                                            root.searchSelectionAnchor = -1
                                             if (root.draftNexusMeta && text.trim() !== String(root.draftNexusMeta.title || "")) {
                                                 root.draftNexusRelPath = ""
                                                 root.draftNexusMeta = null
@@ -1270,7 +1602,11 @@ Item {
                                             const count = root.exerciseSearchResults.length
                                             if (count > 0) {
                                                 root.exerciseSearchOpen = true
-                                                root.exerciseSearchIndex = (root.exerciseSearchIndex + 1) % count
+                                                const nextIdx = (root.exerciseSearchIndex + 1) % count
+                                                if (event.modifiers & Qt.ShiftModifier)
+                                                    root.handleSearchResultClick(root.exerciseSearchResults[nextIdx], nextIdx, Qt.ShiftModifier)
+                                                else
+                                                    root.exerciseSearchIndex = nextIdx
                                                 event.accepted = true
                                             }
                                         }
@@ -1278,12 +1614,19 @@ Item {
                                             const count = root.exerciseSearchResults.length
                                             if (count > 0) {
                                                 root.exerciseSearchOpen = true
-                                                root.exerciseSearchIndex = root.exerciseSearchIndex <= 0 ? (count - 1) : (root.exerciseSearchIndex - 1)
+                                                const nextIdx = root.exerciseSearchIndex <= 0 ? (count - 1) : (root.exerciseSearchIndex - 1)
+                                                if (event.modifiers & Qt.ShiftModifier)
+                                                    root.handleSearchResultClick(root.exerciseSearchResults[nextIdx], nextIdx, Qt.ShiftModifier)
+                                                else
+                                                    root.exerciseSearchIndex = nextIdx
                                                 event.accepted = true
                                             }
                                         }
                                         Keys.onReturnPressed: event => {
-                                            if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
+                                            if (root.selectedSearchItems.length > 0) {
+                                                root.addSelectedSearchExercises()
+                                                event.accepted = true
+                                            } else if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
                                                     && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
                                                 root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
                                                 event.accepted = true
@@ -1293,7 +1636,10 @@ Item {
                                             }
                                         }
                                         Keys.onEnterPressed: event => {
-                                            if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
+                                            if (root.selectedSearchItems.length > 0) {
+                                                root.addSelectedSearchExercises()
+                                                event.accepted = true
+                                            } else if (root.exerciseSearchOpen && root.exerciseSearchIndex >= 0
                                                     && root.exerciseSearchIndex < root.exerciseSearchResults.length) {
                                                 root.selectSearchExercise(root.exerciseSearchResults[root.exerciseSearchIndex])
                                                 event.accepted = true
@@ -1391,7 +1737,11 @@ Item {
                                         objectName: "exerciseSubmitButton"
                                         accentFill: true
                                         iconName: root.editingExerciseId.length > 0 ? "check" : "add"
-                                        label: root.editingExerciseId.length > 0 ? Translation.tr("Save") : Translation.tr("Add")
+                                        label: root.editingExerciseId.length > 0
+                                            ? Translation.tr("Save")
+                                            : (root.selectedSearchItems.length > 0
+                                                ? Translation.tr("Add %1").arg(root.selectedSearchItems.length)
+                                                : Translation.tr("Add"))
                                         onClicked: root.submitExerciseDraft()
                                     }
 
@@ -1461,14 +1811,14 @@ Item {
                                 Item { Layout.fillWidth: true }
                             }
 
-                            // Search autocomplete dropdown (Nexus library + recent history + presets)
+                            // Search autocomplete dropdown (Nexus library + recent history + presets; supports Ctrl/Shift multi-select)
                             Rectangle {
                                 id: exerciseSearchDropdown
                                 objectName: "exerciseSearchDropdown"
                                 visible: root.exerciseSearchOpen && root.exerciseSearchResults.length > 0
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                Layout.preferredHeight: Math.min(184, Math.max(44, searchResultsList.contentHeight + 8))
+                                Layout.preferredHeight: Math.min(228, Math.max(44, Math.min(180, searchResultsList.contentHeight + 8) + (searchMultiFooter.visible ? (searchMultiFooter.implicitHeight + 6) : 0)))
                                 radius: Appearance.rounding.small
                                 color: root.colCard
                                 border.width: 1
@@ -1479,115 +1829,240 @@ Item {
                                     onHoveredChanged: root.searchDropdownHovered = hovered
                                 }
 
-                                ListView {
-                                    id: searchResultsList
+                                ColumnLayout {
                                     anchors.fill: parent
                                     anchors.margins: 4
-                                    spacing: 3
-                                    clip: true
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    model: root.exerciseSearchResults
+                                    spacing: 4
 
-                                    delegate: RippleButton {
-                                        id: searchItemBtn
-                                        required property var modelData
-                                        required property int index
-                                        objectName: "exerciseSearchResult_" + index
-                                        width: searchResultsList.width
-                                        implicitHeight: 40
-                                        buttonRadius: Appearance.rounding.small - 2
-                                        colBackground: index === root.exerciseSearchIndex ? root.colBannerBg : "transparent"
-                                        colBackgroundHover: root.colCardHover
-                                        onClicked: root.selectSearchExercise(searchItemBtn.modelData)
+                                    ListView {
+                                        id: searchResultsList
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        model: root.exerciseSearchResults
 
-                                        contentItem: RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 6
-                                            anchors.rightMargin: 6
-                                            spacing: 8
+                                        delegate: RippleButton {
+                                            id: searchItemBtn
+                                            required property var modelData
+                                            required property int index
+                                            objectName: "exerciseSearchResult_" + index
+                                            focusPolicy: Qt.NoFocus
+                                            property int _pressModifiers: Qt.NoModifier
+                                            readonly property bool isMultiSelected: {
+                                                void root.selectedSearchItems
+                                                return root.isSearchItemSelected(searchItemBtn.modelData)
+                                            }
+                                            width: searchResultsList.width
+                                            implicitHeight: 40
+                                            buttonRadius: Appearance.rounding.small - 2
+                                            toggled: searchItemBtn.isMultiSelected
+                                            colBackground: (searchItemBtn.isMultiSelected || index === root.exerciseSearchIndex) ? root.colBannerBg : "transparent"
+                                            colBackgroundHover: root.colCardHover
+                                            colBackgroundToggled: root.colBannerBg
+                                            colBackgroundToggledHover: root.colCardHover
+                                            downAction: event => {
+                                                searchItemBtn._pressModifiers = event ? event.modifiers : Qt.NoModifier
+                                            }
+                                            onClicked: {
+                                                const mods = searchItemBtn._pressModifiers
+                                                searchItemBtn._pressModifiers = Qt.NoModifier
+                                                root.handleSearchResultClick(searchItemBtn.modelData, searchItemBtn.index, mods)
+                                            }
 
-                                            Rectangle {
-                                                Layout.preferredWidth: 28
-                                                Layout.preferredHeight: 28
-                                                radius: 6
-                                                color: root.colCardElevated
-                                                clip: true
+                                            contentItem: RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 6
+                                                anchors.rightMargin: 6
+                                                spacing: 8
 
-                                                Image {
-                                                    anchors.fill: parent
-                                                    visible: String(searchItemBtn.modelData.previewUrl || "").length > 0
-                                                    asynchronous: true
-                                                    cache: false
-                                                    sourceSize: Qt.size(64, 64)
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    source: searchItemBtn.modelData.previewUrl || ""
+                                                Rectangle {
+                                                    visible: searchItemBtn.isMultiSelected
+                                                    Layout.preferredWidth: 18
+                                                    Layout.preferredHeight: 18
+                                                    radius: 9
+                                                    color: root.colAccentFill
+
+                                                    MaterialSymbol {
+                                                        anchors.centerIn: parent
+                                                        text: "check"
+                                                        iconSize: 12
+                                                        color: root.colOnAccent
+                                                    }
                                                 }
 
-                                                Canvas {
-                                                    anchors.fill: parent
-                                                    anchors.margins: 2
-                                                    visible: String(searchItemBtn.modelData.previewUrl || "").length === 0
-                                                    onVisibleChanged: if (visible) requestPaint()
-                                                    onPaint: {
-                                                        const ctx = getContext("2d")
-                                                        const prim = searchItemBtn.modelData.primaryMuscles?.[0] ?? searchItemBtn.modelData.category ?? "chest"
-                                                        ExerciseAnatomyData.paintMiniMuscleIcon(ctx, width, height, prim, String(root.colSubtext), String(root.colAccent))
+                                                Rectangle {
+                                                    Layout.preferredWidth: 28
+                                                    Layout.preferredHeight: 28
+                                                    radius: 6
+                                                    color: root.colCardElevated
+                                                    clip: true
+
+                                                    Image {
+                                                        anchors.fill: parent
+                                                        visible: String(searchItemBtn.modelData.previewUrl || "").length > 0
+                                                        asynchronous: true
+                                                        cache: false
+                                                        sourceSize: Qt.size(64, 64)
+                                                        fillMode: Image.PreserveAspectCrop
+                                                        source: searchItemBtn.modelData.previewUrl || ""
+                                                    }
+
+                                                    Canvas {
+                                                        anchors.fill: parent
+                                                        anchors.margins: 2
+                                                        visible: String(searchItemBtn.modelData.previewUrl || "").length === 0
+                                                        onVisibleChanged: if (visible) requestPaint()
+                                                        onPaint: {
+                                                            const ctx = getContext("2d")
+                                                            const prim = searchItemBtn.modelData.primaryMuscles?.[0] ?? searchItemBtn.modelData.category ?? "chest"
+                                                            ExerciseAnatomyData.paintMiniMuscleIcon(ctx, width, height, prim, String(root.colSubtext), String(root.colAccent))
+                                                        }
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    spacing: 0
+
+                                                    StyledText {
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
+                                                        text: searchItemBtn.modelData.title || ""
+                                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                                        font.weight: Font.DemiBold
+                                                        color: root.colText
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    StyledText {
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
+                                                        text: {
+                                                            const parts = []
+                                                            const prims = searchItemBtn.modelData.primaryMuscles
+                                                            if (Array.isArray(prims) && prims.length > 0)
+                                                                parts.push(prims.slice(0, 2).join(", "))
+                                                            else
+                                                                parts.push(String(searchItemBtn.modelData.category || "").toUpperCase())
+                                                            if (searchItemBtn.modelData.equipment)
+                                                                parts.push(searchItemBtn.modelData.equipment)
+                                                            if (Number(searchItemBtn.modelData.weight) > 0) {
+                                                                const histUnit = searchItemBtn.modelData.weightUnit === "lb" ? "lb" : "kg"
+                                                                parts.push("Last: " + searchItemBtn.modelData.sets + "×" + searchItemBtn.modelData.reps + " · " + searchItemBtn.modelData.weight + " " + histUnit)
+                                                            }
+                                                            return parts.join(" · ")
+                                                        }
+                                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                                        color: root.colSubtext
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    radius: 8
+                                                    implicitHeight: 20
+                                                    implicitWidth: srcTagTxt.implicitWidth + 12
+                                                    color: searchItemBtn.modelData.source === "nexus" ? root.colBannerBg : root.colInputBg
+
+                                                    StyledText {
+                                                        id: srcTagTxt
+                                                        anchors.centerIn: parent
+                                                        text: searchItemBtn.modelData.sourceLabel || ""
+                                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                                        font.weight: Font.DemiBold
+                                                        color: searchItemBtn.modelData.source === "nexus" ? root.colOnBanner : root.colSubtext
                                                     }
                                                 }
                                             }
 
-                                            ColumnLayout {
+                                            StyledToolTip { text: Translation.tr("Click to pick · Ctrl/Shift+click for multi-select") }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        id: searchMultiFooter
+                                        objectName: "exerciseSearchMultiBar"
+                                        visible: root.selectedSearchItems.length > 0
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        implicitHeight: searchMultiRow.implicitHeight + 8
+                                        radius: Appearance.rounding.small - 2
+                                        color: root.colBannerBg
+
+                                        RowLayout {
+                                            id: searchMultiRow
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 8
+                                            anchors.rightMargin: 6
+                                            anchors.topMargin: 4
+                                            anchors.bottomMargin: 4
+                                            spacing: 6
+
+                                            StyledText {
                                                 Layout.fillWidth: true
                                                 Layout.minimumWidth: 0
-                                                spacing: 0
+                                                text: Translation.tr("%1 selected").arg(root.selectedSearchItems.length)
+                                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                                font.weight: Font.DemiBold
+                                                color: root.colOnBanner
+                                                elide: Text.ElideRight
+                                            }
 
-                                                StyledText {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    text: searchItemBtn.modelData.title || ""
-                                                    font.pixelSize: Appearance.font.pixelSize.smaller
-                                                    font.weight: Font.DemiBold
-                                                    color: root.colText
-                                                    elide: Text.ElideRight
-                                                }
-
-                                                StyledText {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    text: {
-                                                        const parts = []
-                                                        const prims = searchItemBtn.modelData.primaryMuscles
-                                                        if (Array.isArray(prims) && prims.length > 0)
-                                                            parts.push(prims.slice(0, 2).join(", "))
-                                                        else
-                                                            parts.push(String(searchItemBtn.modelData.category || "").toUpperCase())
-                                                        if (searchItemBtn.modelData.equipment)
-                                                            parts.push(searchItemBtn.modelData.equipment)
-                                                        if (Number(searchItemBtn.modelData.weight) > 0) {
-                                                            const histUnit = searchItemBtn.modelData.weightUnit === "lb" ? "lb" : "kg"
-                                                            parts.push("Last: " + searchItemBtn.modelData.sets + "×" + searchItemBtn.modelData.reps + " · " + searchItemBtn.modelData.weight + " " + histUnit)
-                                                        }
-                                                        return parts.join(" · ")
+                                            RippleButton {
+                                                objectName: "exerciseSearchClearSelectedButton"
+                                                focusPolicy: Qt.NoFocus
+                                                implicitHeight: 24
+                                                implicitWidth: clearSearchSelLbl.implicitWidth + 14
+                                                buttonRadius: 12
+                                                colBackground: root.colCardElevated
+                                                colBackgroundHover: root.colCardHover
+                                                onClicked: root.clearSearchSelection()
+                                                contentItem: Item {
+                                                    StyledText {
+                                                        id: clearSearchSelLbl
+                                                        anchors.centerIn: parent
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        text: Translation.tr("Clear")
+                                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                                        font.weight: Font.DemiBold
+                                                        color: root.colText
                                                     }
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    color: root.colSubtext
-                                                    elide: Text.ElideRight
                                                 }
                                             }
 
-                                            Rectangle {
-                                                radius: 8
-                                                implicitHeight: 20
-                                                implicitWidth: srcTagTxt.implicitWidth + 12
-                                                color: searchItemBtn.modelData.source === "nexus" ? root.colBannerBg : root.colInputBg
-
-                                                StyledText {
-                                                    id: srcTagTxt
-                                                    anchors.centerIn: parent
-                                                    text: searchItemBtn.modelData.sourceLabel || ""
-                                                    font.pixelSize: Appearance.font.pixelSize.smallest
-                                                    font.weight: Font.DemiBold
-                                                    color: searchItemBtn.modelData.source === "nexus" ? root.colOnBanner : root.colSubtext
+                                            RippleButton {
+                                                objectName: "exerciseSearchAddSelectedButton"
+                                                focusPolicy: Qt.NoFocus
+                                                implicitHeight: 24
+                                                implicitWidth: addSearchSelRow.implicitWidth + 16
+                                                buttonRadius: 12
+                                                colBackground: root.colAccentFill
+                                                colBackgroundHover: Qt.lighter(root.colAccentFill, 1.08)
+                                                onClicked: root.addSelectedSearchExercises()
+                                                contentItem: Item {
+                                                    Row {
+                                                        id: addSearchSelRow
+                                                        anchors.centerIn: parent
+                                                        spacing: 3
+                                                        MaterialSymbol {
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            text: "add"
+                                                            iconSize: 13
+                                                            color: root.colOnAccent
+                                                        }
+                                                        StyledText {
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            text: Translation.tr("Add %1").arg(root.selectedSearchItems.length)
+                                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                                            font.weight: Font.DemiBold
+                                                            color: root.colOnAccent
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1682,6 +2157,119 @@ Item {
                         }
                     }
 
+                    // Multi-Select Bulk Action Bar (Ctrl+click / Shift+click / Ctrl+A on checklist)
+                    Rectangle {
+                        objectName: "exercisesSelectionBar"
+                        visible: root.selectedExerciseIds.length > 0
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        implicitHeight: selectionBarFlow.implicitHeight + 10
+                        radius: Appearance.rounding.small
+                        color: root.colBannerBg
+
+                        Flow {
+                            id: selectionBarFlow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            StyledText {
+                                height: 24
+                                verticalAlignment: Text.AlignVCenter
+                                text: Translation.tr("%1 selected").arg(root.selectedExerciseIds.length)
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                font.weight: Font.DemiBold
+                                color: root.colOnBanner
+                            }
+
+                            RippleButton {
+                                objectName: "exercisesSelectionToggleDoneButton"
+                                implicitHeight: 24
+                                implicitWidth: selDoneRow.implicitWidth + 14
+                                buttonRadius: 12
+                                colBackground: root.colAccentFill
+                                colBackgroundHover: Qt.lighter(root.colAccentFill, 1.08)
+                                onClicked: root.toggleSelectedExercisesDone()
+                                contentItem: Item {
+                                    Row {
+                                        id: selDoneRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        MaterialSymbol {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.allSelectedExercisesDone ? "undo" : "done_all"
+                                            iconSize: 13
+                                            color: root.colOnAccent
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: root.allSelectedExercisesDone ? Translation.tr("Undone") : Translation.tr("Done")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: Font.DemiBold
+                                            color: root.colOnAccent
+                                        }
+                                    }
+                                }
+                            }
+
+                            RippleButton {
+                                objectName: "exercisesSelectionDeleteButton"
+                                implicitHeight: 24
+                                implicitWidth: selDelRow.implicitWidth + 14
+                                buttonRadius: 12
+                                colBackground: root.colCardElevated
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.deleteSelectedExercises()
+                                contentItem: Item {
+                                    Row {
+                                        id: selDelRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        MaterialSymbol {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "delete"
+                                            iconSize: 13
+                                            color: root.colErrorText
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: Translation.tr("Delete")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: Font.DemiBold
+                                            color: root.colErrorText
+                                        }
+                                    }
+                                }
+                            }
+
+                            RippleButton {
+                                objectName: "exercisesSelectionClearButton"
+                                implicitHeight: 24
+                                implicitWidth: selClearLbl.implicitWidth + 14
+                                buttonRadius: 12
+                                colBackground: root.colCardElevated
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.clearExerciseSelection()
+                                contentItem: Item {
+                                    StyledText {
+                                        id: selClearLbl
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: Translation.tr("Clear")
+                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                        font.weight: Font.Medium
+                                        color: root.colText
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Exercise Checklist ListView
                     ListView {
                         id: checklistView
@@ -1741,17 +2329,32 @@ Item {
                             required property int index
                             objectName: "exerciseItem_" + modelData.id
                             readonly property bool isInspected: root.inspectedExerciseId === modelData.id
+                            readonly property bool isMultiSelected: root.selectedExerciseIds.includes(modelData.id)
+                            readonly property bool showSelectedStyle: root.selectedExerciseIds.length > 0
+                                ? exRow.isMultiSelected
+                                : exRow.isInspected
                             property bool setDetailsExpanded: false
                             width: checklistView.width
                             implicitHeight: Math.max(50, exCardCol.implicitHeight + 14)
                             radius: Appearance.rounding.small
-                            color: exRow.isInspected
+                            color: exRow.showSelectedStyle
                                 ? root.colBannerBg
                                 : modelData.completed
                                     ? root.colCompletedRowBg
                                     : root.colCardElevated
-                            border.width: exRow.isInspected ? 1.5 : 0
-                            border.color: exRow.isInspected ? root.colAccent : "transparent"
+                            border.width: exRow.showSelectedStyle ? 1.5 : 0
+                            border.color: exRow.showSelectedStyle ? root.colAccent : "transparent"
+
+                            MouseArea {
+                                anchors.fill: parent
+                                z: -1
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => root.handleChecklistItemClick(
+                                    exRow.modelData,
+                                    exRow.index,
+                                    mouse ? mouse.modifiers : Qt.NoModifier
+                                )
+                            }
 
                             ColumnLayout {
                                 id: exCardCol
@@ -1801,6 +2404,21 @@ Item {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                             spacing: 5
+
+                                            Rectangle {
+                                                visible: exRow.isMultiSelected
+                                                Layout.preferredWidth: 16
+                                                Layout.preferredHeight: 16
+                                                radius: 8
+                                                color: root.colAccentFill
+
+                                                MaterialSymbol {
+                                                    anchors.centerIn: parent
+                                                    text: "check"
+                                                    iconSize: 11
+                                                    color: root.colOnAccent
+                                                }
+                                            }
 
                                             StyledText {
                                                 Layout.fillWidth: true
@@ -1858,7 +2476,11 @@ Item {
                                         objectName: "exerciseInspectArea_" + exRow.modelData.id
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.inspectExercise(exRow.modelData)
+                                        onClicked: mouse => root.handleChecklistItemClick(
+                                            exRow.modelData,
+                                            exRow.index,
+                                            mouse ? mouse.modifiers : Qt.NoModifier
+                                        )
                                     }
                                 }
 

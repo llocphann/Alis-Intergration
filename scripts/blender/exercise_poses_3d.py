@@ -202,9 +202,9 @@ def pose_exercise_and_props(
         poser.sync_deps()
         for side, s in (("L", 1.0), ("R", -1.0)):
             sh = poser.bone_world_pt(f"upper_arm.{side}", 0.0)
-            hand_t = Vector((s * (sh_x_rest + 0.078), sh.y - 0.02, max(0.30 * hs, sh.z - 0.575 * hs)))
+            hand_t = Vector((s * (sh_x_rest + 0.125 * hs), sh.y + 0.03, max(0.32 * hs, sh.z - 0.560 * hs)))
             poser.solve_arm_ik(
-                side, hand_t, Vector((s * 0.18, 0.95, -0.22)),
+                side, hand_t, Vector((s * 0.24, 0.95, -0.20)).normalized(),
                 palm_dir_world=Vector((-s, 0.0, 0.0)), grip_curl=0.92,
             )
 
@@ -249,7 +249,7 @@ def pose_exercise_and_props(
         )
         poser.sync_deps()
         ch_pt = poser.bone_world_pt("chest", 0.45)
-        arm_obj.location = Vector((0.0, 0.12 - ch_pt.y, 0.558 - ch_pt.z))
+        arm_obj.location = Vector((0.0, 0.06 - ch_pt.y, 0.588 - ch_pt.z))
         poser.sync_deps()
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_leg_ik(
@@ -263,14 +263,18 @@ def pose_exercise_and_props(
         pelv_pt = poser.bone_world_pt("pelvis", 0.25)
         pelv_b = poser.bone_world_basis("pelvis")
         pelv_fwd = pelv_b.col[2].normalized()
-        bar_pos = pelv_pt + pelv_fwd * (0.138 * hs) + Vector((0.0, -0.02, 0.04))
+        thigh_top = poser.bone_world_pt("thigh.L", 0.28)
+        pelv_crest = pelv_pt + pelv_fwd * (0.155 * hs)
+        bar_y = 0.55 * pelv_crest.y + 0.45 * thigh_top.y - 0.01
+        bar_z = max(pelv_crest.z + 0.072 * hs, thigh_top.z + 0.132 * hs)
+        bar_pos = Vector((0.0, bar_y, bar_z))
         explicit_bar_pos = bar_pos
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_arm_ik(
                 side,
-                Vector((s * (sh_x_rest + 0.095), bar_pos.y, bar_pos.z)),
+                Vector((s * (sh_x_rest + 0.090), bar_pos.y, bar_pos.z)),
                 Vector((s * 0.48, 0.68, -0.55)),
-                palm_dir_world=-pelv_fwd,
+                palm_dir_world=Vector((0.0, 0.15, -0.99)).normalized(),
                 grip_curl=0.92,
                 palm_surface_offset=0.020,
             )
@@ -281,7 +285,7 @@ def pose_exercise_and_props(
         lean_r = math.radians(lean_deg)
         L_thigh = (arm_obj.data.bones["thigh.L"].tail_local - arm_obj.data.bones["thigh.L"].head_local).length
         knee_y = 0.04
-        knee_z = 0.068
+        knee_z = 0.078
         # Compute exact hip position rotating straight forward around fixed knee pivot
         hip_y = knee_y - L_thigh * math.sin(lean_r)
         hip_z = knee_z + L_thigh * math.cos(lean_r)
@@ -299,18 +303,18 @@ def pose_exercise_and_props(
         h_cur = 0.5 * (poser.bone_world_pt("thigh.L", 0.0) + poser.bone_world_pt("thigh.R", 0.0))
         arm_obj.location = Vector((0.0, hip_y - h_cur.y, hip_z - h_cur.z))
         poser.sync_deps()
-        # Thighs align collinear with torso down to fixed knee; shins rest flat along mat to +Y
+        # Thighs align collinear with torso down to fixed knee; shins & plantar-flexed feet rest atop mat
         thigh_dir = Vector((0.0, math.sin(lean_r), -math.cos(lean_r))).normalized()
-        shin_dir = Vector((0.0, 1.0, 0.01)).normalized()
+        shin_dir = Vector((0.0, 1.0, 0.02)).normalized()
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_leg_fk(
                 side,
                 thigh_dir=thigh_dir,
                 shin_dir=shin_dir,
                 knee_fwd_hint=Vector((0.0, -math.cos(lean_r), -math.sin(lean_r))),
-                foot_dir=Vector((0.0, 0.72, -0.69)).normalized(),
-                toe_dir=Vector((0.0, 0.99, -0.10)).normalized(),
-                foot_up=Vector((0.0, 0.96, 0.25)),
+                foot_dir=Vector((0.0, 0.96, -0.28)).normalized(),
+                toe_dir=Vector((0.0, 1.0, -0.02)).normalized(),
+                foot_up=Vector((0.0, -0.28, -0.96)),
             )
         poser.sync_deps()
         # Arms held bent ready in front of chest (natural athletic catch guard)
@@ -385,8 +389,8 @@ def pose_exercise_and_props(
         sh_pt = poser.bone_world_pt("upper_arm.L", 0.0)
         sh_y = sh_pt.y
         top_z = sh_pt.z + 0.648 * hs
-        bot_z = sh_pt.z + 0.165 * hs
-        bar_y = sh_y - 0.03 - 0.11 * hs * u
+        bot_z = sh_pt.z + 0.195 * hs
+        bar_y = sh_y - 0.04 - 0.10 * hs * u
         bar_z = top_z - (top_z - bot_z) * u
         explicit_bar_pos = Vector((0.0, bar_y, bar_z))
         for side, s in (("L", 1.0), ("R", -1.0)):
@@ -425,14 +429,14 @@ def pose_exercise_and_props(
         poser.sync_deps()
         sh_pt = poser.bone_world_pt("upper_arm.L", 0.0)
         for side, s in (("L", 1.0), ("R", -1.0)):
-            hx = s * (sh_x_rest + 0.155 - 0.145 * hs * u)
-            hy = sh_pt.y - 0.19 * hs + 0.05 * u
-            hz = (sh_pt.z + 0.03) + (0.60 * hs) * u
+            hx = s * (sh_x_rest + 0.155 - 0.125 * hs * u)
+            hy = sh_pt.y - 0.22 * hs + 0.03 * u
+            hz = (sh_pt.z + 0.09 * hs) + (0.52 * hs) * u
             poser.solve_arm_ik(
                 side,
                 Vector((hx, hy, hz)),
-                Vector((s * 0.72, -0.35, -0.60)),
-                palm_dir_world=Vector((0.0, -0.92, 0.38)),
+                Vector((s * 0.72, -0.20, -0.66)).normalized(),
+                palm_dir_world=Vector((0.0, -0.96, -0.28)).normalized(),
                 grip_curl=0.92,
             )
 
@@ -462,14 +466,14 @@ def pose_exercise_and_props(
         poser.sync_deps()
         sh_pt = poser.bone_world_pt("upper_arm.L", 0.0)
         sh_x = abs(sh_pt.x)
-        ang = math.radians(82.0 * (1.0 - u) - 9.0 * u)
-        arc_r = 0.605 * hs
+        ang = math.radians(76.0 * (1.0 - u) - 6.0 * u)
+        arc_r = 0.578 * hs
         for side, s in (("L", 1.0), ("R", -1.0)):
             hx = s * (sh_x + arc_r * math.sin(ang))
-            hz = sh_pt.z + 0.04 + arc_r * math.cos(ang)
+            hz = sh_pt.z + 0.05 + arc_r * math.cos(ang)
             hy = sh_pt.y - 0.08 * hs
-            pole = Vector((s * (0.42 + 0.48 * u), -0.18, -0.82 + 0.36 * u)).normalized()
-            palm = Vector((-s * math.cos(max(0.0, ang)), 0.0, -math.sin(max(0.0, ang)))).normalized()
+            pole = Vector((s * (0.42 + 0.42 * u), -0.18, -0.85 + 0.32 * u)).normalized()
+            palm = Vector((-s * math.cos(max(0.0, ang)), 0.0, math.sin(max(0.0, ang)))).normalized()
             poser.solve_arm_ik(side, Vector((hx, hy, hz)), pole, palm_dir_world=palm, grip_curl=0.92)
 
     elif arch == "pushup":
@@ -505,11 +509,11 @@ def pose_exercise_and_props(
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_arm_ik(
                 side,
-                Vector((s * (sh_x_rest + 0.076), sh_y - 0.02, 0.036)),
+                Vector((s * (sh_x_rest + 0.076), sh_y - 0.02, 0.032)),
                 Vector((s * 0.58, 0.72, 0.38)),
-                palm_dir_world=Vector((0.0, 0.0, -1.0)),
+                palm_dir_world=Vector((-s * 0.12, 0.99, 0.0)).normalized(),
                 grip_curl=0.0,
-                wrist_ext_deg=76.0,
+                wrist_ext_deg=76.0 - 20.0 * u,
                 protract_deg=6.0 * (1.0 - u),
             )
 
@@ -661,21 +665,24 @@ def pose_exercise_and_props(
             )
         poser.sync_deps()
         sh_pt = poser.bone_world_pt("upper_arm.L", 0.0)
-        el_y = sh_pt.y + 0.095 * hs
+        el_y = sh_pt.y + 0.085 * hs
         el_z = sh_pt.z + 0.295 * hs
-        # u=0: bar just above forehead/crown (forearm tilted back ~108 deg from +Z)
-        # u=1: straight-arm lockout collinear with ~18 deg upper arm tilt!
-        ang_f = math.radians(108.0 * (1.0 - u) + 18.0 * u)
-        fore_arc = 0.358 * hs
+        # u=0: bar cleanly above forehead/brow (forearm tilted back ~96 deg from +Z)
+        # u=1: straight-arm lockout collinear with ~16 deg upper arm tilt!
+        ang_f = math.radians(96.0 * (1.0 - u) + 16.0 * u)
+        fore_arc = 0.355 * hs
         bar_y = el_y + fore_arc * math.sin(ang_f)
         bar_z = el_z + fore_arc * math.cos(ang_f)
         explicit_bar_pos = Vector((0.0, bar_y, bar_z))
+        # Exact pronated palm orthogonal to forearm (0, sin(ang_f), cos(ang_f)):
+        # u=1 -> (-0.96, +0.28) toward feet; u=0 -> (+0.10, +0.99) cradling bar from beneath!
+        palm_sc = Vector((0.0, -math.cos(ang_f), math.sin(ang_f))).normalized()
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_arm_ik(
                 side,
-                Vector((s * max(0.14, sh_x_rest - 0.015), bar_y, bar_z)),
+                Vector((s * max(0.145, sh_x_rest - 0.010), bar_y, bar_z)),
                 Vector((s * 0.18, -0.95, 0.22)),
-                palm_dir_world=Vector((0.0, math.sin(ang_f) * 0.6 - 0.2, math.cos(ang_f) * 0.8 + 0.2)).normalized(),
+                palm_dir_world=palm_sc,
                 grip_curl=0.92,
                 palm_surface_offset=0.018,
             )
@@ -692,13 +699,13 @@ def pose_exercise_and_props(
         fore_len = (0.350 * (1.0 - u) + 0.305 * u) * hs
         for side, s in (("L", 1.0), ("R", -1.0)):
             sh = poser.bone_world_pt(f"upper_arm.{side}", 0.0)
-            el_y = sh.y + 0.01 - 0.025 * u
+            el_y = sh.y + 0.01 - 0.020 * u
             el_z = sh.z - ua_len * 0.96
-            hx = s * (sh_x_rest + 0.062 * hs - 0.032 * hs * u)
+            hx = s * (sh_x_rest + 0.038 * hs - 0.018 * hs * u)
             hy = el_y - fore_len * math.sin(theta)
             hz = el_z - fore_len * math.cos(theta)
-            pole = Vector((s * 0.18, 0.96, -0.22)).normalized()
-            sup_palm = Vector((-s * 0.22 * (1.0 - u), math.cos(theta), math.sin(theta))).normalized()
+            pole = Vector((s * 0.14, 0.98, -0.16)).normalized()
+            sup_palm = Vector((-s * 0.18 * (1.0 - u), -math.cos(theta), math.sin(theta))).normalized()
             poser.solve_arm_ik(
                 side, Vector((hx, hy, hz)), pole, palm_dir_world=sup_palm, grip_curl=0.92
             )
@@ -747,16 +754,16 @@ def pose_exercise_and_props(
     elif arch == "lat_pulldown":
         poser.set_torso_chain(
             yaw_deg=0.0,
-            pelvis_pitch=-4.0 - 4.0 * u,
-            spine_lo_pitch=-6.0 - 6.0 * u,
-            spine_hi_pitch=-8.0 - 7.0 * u,
-            chest_pitch=-8.0 - 8.0 * u,
-            neck_pitch=-4.0,
-            head_pitch=0.0,
+            pelvis_pitch=-6.0 - 4.0 * u,
+            spine_lo_pitch=-11.0 - 5.0 * u,
+            spine_hi_pitch=-14.0 - 6.0 * u,
+            chest_pitch=-15.0 - 6.0 * u,
+            neck_pitch=-8.0 - 4.0 * u,
+            head_pitch=-4.0,
         )
         poser.sync_deps()
         pelv_pt = poser.bone_world_pt("pelvis", 0.30)
-        arm_obj.location = Vector((0.0, -0.02 - pelv_pt.y, 0.555 - pelv_pt.z))
+        arm_obj.location = Vector((0.0, 0.03 - pelv_pt.y, 0.555 - pelv_pt.z))
         poser.sync_deps()
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_leg_ik(
@@ -769,8 +776,8 @@ def pose_exercise_and_props(
         poser.sync_deps()
         sh_pt = poser.bone_world_pt("upper_arm.L", 0.0)
         top_z = sh_pt.z + 0.580 * hs
-        bot_z = sh_pt.z + 0.02
-        bar_y = (sh_pt.y - 0.16) + 0.02 * u
+        bot_z = sh_pt.z + 0.06
+        bar_y = -0.23 - 0.03 * u
         bar_z = top_z - (top_z - bot_z) * u
         for side, s in (("L", 1.0), ("R", -1.0)):
             poser.solve_arm_ik(
@@ -831,7 +838,7 @@ def pose_exercise_and_props(
         bar_z = float(prop_ctx.get("bar_z", 0.94))
         # Supine reverse plank under bar (facing UP): u=0 straight-arm hang, u=1 chest pulled up to bar;
         # compute plank pitch from planted heels (Z~0.065) so heels pivot cleanly on floor throughout rep.
-        arm_drop = (0.53 * (1.0 - u) + 0.16 * u) * hs
+        arm_drop = (0.54 * (1.0 - u) + 0.22 * u) * hs
         target_sh_z = bar_z - arm_drop
         body_span = 1.34 * hs
         plank_deg = math.degrees(math.asin(max(0.18, min(0.75, (target_sh_z - 0.065) / max(0.5, body_span)))))
@@ -866,7 +873,7 @@ def pose_exercise_and_props(
         sh_above_foot = sh_cur.z - foot_cur.z
         # Keep heels cleanly atop floor while pulling chest smoothly toward bar
         final_sh_z = max(sh_above_foot + 0.045, target_sh_z)
-        arm_obj.location = Vector((0.0, (0.04 + 0.05 * u) - sh_cur.y, final_sh_z - sh_cur.z))
+        arm_obj.location = Vector((0.0, 0.01 - sh_cur.y, final_sh_z - sh_cur.z))
         poser.sync_deps()
         grip_x = max(0.28, sh_x_rest + 0.12)
         for side, s in (("L", 1.0), ("R", -1.0)):
@@ -1235,15 +1242,15 @@ def pose_exercise_and_props(
             foot_dir_world=Vector((0.03, -0.99, 0.0)),
             toe_dir_world=Vector((0.03, -0.99, 0.0)),
         )
-        # Right free leg sweeps out straight forward ~88 deg parallel to floor!
-        r_ang = 18.0 + 70.0 * u
+        # Right free leg held clearly above floor (32 deg -> 90 deg horizontal) with dorsiflexed ankle!
+        r_ang = 32.0 + 58.0 * u
         poser.solve_leg_fk(
             "R",
             thigh_dir=_dir_pitch_x(r_ang, -2.0),
             shin_dir=_dir_pitch_x(r_ang, -2.0),
             knee_fwd_hint=Vector((0.0, -math.cos(math.radians(r_ang)), math.sin(math.radians(r_ang)))),
-            foot_dir=_dir_pitch_x(r_ang - 18.0),
-            toe_dir=_dir_pitch_x(r_ang - 18.0),
+            foot_dir=_dir_pitch_x(r_ang + 78.0, -2.0),
+            toe_dir=_dir_pitch_x(r_ang + 78.0, -2.0),
             foot_up=Vector((0.0, -0.2, 0.98)),
         )
         poser.sync_deps()
@@ -1283,8 +1290,8 @@ def pose_exercise_and_props(
             )
         poser.sync_deps()
         sh_cur = 0.5 * (poser.bone_world_pt("upper_arm.L", 0.0) + poser.bone_world_pt("upper_arm.R", 0.0))
-        top_sh_z = 0.618 * hs + 0.036
-        bot_sh_z = top_sh_z - 0.23 * hs
+        top_sh_z = 0.625 * hs + 0.036
+        bot_sh_z = top_sh_z - 0.200 * hs
         target_sh_z = top_sh_z * (1.0 - u) + bot_sh_z * u
         arm_obj.location = Vector((0.0, 0.04 * u - sh_cur.y, target_sh_z - sh_cur.z))
         poser.sync_deps()
@@ -1293,14 +1300,15 @@ def pose_exercise_and_props(
                 side,
                 Vector((s * (sh_x_rest + 0.038), 0.0, 0.036)),
                 Vector((s * 0.62, -0.60, 0.50)).normalized(),
-                palm_dir_world=Vector((0.0, 0.0, -1.0)),
+                palm_dir_world=Vector((-s * 0.12, -0.99, 0.0)).normalized(),
                 grip_curl=0.0,
-                wrist_ext_deg=76.0,
+                wrist_ext_deg=78.0,
             )
 
     elif arch == "woodchopper":
         body_x = 0.12
-        arm_obj.location = Vector((body_x, 0.0, -0.04))
+        body_y = 0.14
+        arm_obj.location = Vector((body_x, body_y, -0.04))
         pelv_yaw = -34.0 + 66.0 * u
         torso_twist = -28.0 + 58.0 * u
         poser.set_torso_chain(
@@ -1314,17 +1322,17 @@ def pose_exercise_and_props(
             spine_twist_deg=torso_twist,
         )
         _pin_standing_feet(
-            poser, stance_half_x=0.22 * hs, ankle_y=0.02, ankle_z=ank_z,
+            poser, stance_half_x=0.22 * hs, ankle_y=body_y + 0.02, ankle_z=ank_z,
             toe_out_deg=14.0, yaw_deg=0.0, body_offset_x=body_x,
         )
         poser.sync_deps()
         sh_mid = 0.5 * (poser.bone_world_pt("upper_arm.L", 0.0) + poser.bone_world_pt("upper_arm.R", 0.0))
-        chop_ang = math.radians(-58.0 + 116.0 * u)
-        elev_ang = math.radians(24.0 - 70.0 * u)
-        arc_r = 0.605 * hs
+        chop_ang = math.radians(-56.0 + 110.0 * u)
+        elev_ang = math.radians(24.0 - 68.0 * u)
+        arc_r = 0.595 * hs
         grip_c = sh_mid + Vector((
             arc_r * math.sin(chop_ang) * math.cos(elev_ang),
-            -arc_r * math.cos(chop_ang) * math.cos(elev_ang) - 0.04,
+            -arc_r * math.cos(chop_ang) * math.cos(elev_ang) - 0.08,
             arc_r * math.sin(elev_ang),
         ))
         poser.solve_arm_ik(
@@ -1338,7 +1346,7 @@ def pose_exercise_and_props(
 
     elif arch == "ab_wheel":
         knee_y = 0.34 * hs
-        knee_z = 0.068
+        knee_z = 0.078
         thigh_lean_deg = 6.0 + 58.0 * u
         torso_pitch_deg = 54.0 + 28.0 * u
         L_thigh = (arm_obj.data.bones["thigh.L"].tail_local - arm_obj.data.bones["thigh.L"].head_local).length
@@ -1366,9 +1374,9 @@ def pose_exercise_and_props(
                 thigh_dir=thigh_dir,
                 shin_dir=Vector((0.0, 1.0, 0.02)).normalized(),
                 knee_fwd_hint=Vector((0.0, -math.cos(tl_r), -math.sin(tl_r))),
-                foot_dir=Vector((0.0, 0.72, -0.69)).normalized(),
-                toe_dir=Vector((0.0, 0.99, -0.10)).normalized(),
-                foot_up=Vector((0.0, 0.96, 0.25)),
+                foot_dir=Vector((0.0, 0.96, -0.28)).normalized(),
+                toe_dir=Vector((0.0, 1.0, -0.02)).normalized(),
+                foot_up=Vector((0.0, -0.28, -0.96)),
             )
         poser.sync_deps()
         sh_l = poser.bone_world_pt("upper_arm.L", 0.0)
@@ -1445,7 +1453,7 @@ def pose_exercise_and_props(
         # Front Left foot planted FLAT on mat AND Back Right knee + shin resting SOLIDLY on mat (ZERO floating knee!)
         rot_z = -14.0 + 74.0 * u  # -14 deg closed -> +60 deg open-book chest rotation!
         knee_r_y = 0.14 * hs
-        knee_r_z = 0.068
+        knee_r_z = 0.078
         L_thigh = (arm_obj.data.bones["thigh.R"].tail_local - arm_obj.data.bones["thigh.R"].head_local).length
         back_lean = math.radians(10.0 + 14.0 * u)
         hip_y = knee_r_y - L_thigh * math.sin(back_lean)
@@ -1469,11 +1477,11 @@ def pose_exercise_and_props(
         poser.solve_leg_fk(
             "R",
             thigh_dir=Vector((0.0, math.sin(back_lean), -math.cos(back_lean))).normalized(),
-            shin_dir=Vector((0.0, 1.0, 0.01)).normalized(),
+            shin_dir=Vector((0.0, 1.0, 0.02)).normalized(),
             knee_fwd_hint=Vector((0.0, -1.0, 0.0)),
-            foot_dir=Vector((0.0, 0.72, -0.69)).normalized(),
-            toe_dir=Vector((0.0, 0.99, -0.10)).normalized(),
-            foot_up=Vector((0.0, 0.96, 0.25)),
+            foot_dir=Vector((0.0, 0.96, -0.28)).normalized(),
+            toe_dir=Vector((0.0, 1.0, -0.02)).normalized(),
+            foot_up=Vector((0.0, -0.28, -0.96)),
         )
         poser.solve_leg_ik(
             "L",

@@ -277,6 +277,12 @@ Canvas {
             root.requestPaint()
     }
 
+    function _repaintAll(): void {
+        root.requestPaint()
+        if (behindLeaderCanvas.visible)
+            behindLeaderCanvas.requestPaint()
+    }
+
     function _syncFrameBuffers(): void {
         if (!root._hasTurntableData)
             return
@@ -287,7 +293,7 @@ Canvas {
         if (img && String(img.source) === wantUrl && img.status === Image.Ready) {
             if (root._shownFrameIdx !== target) {
                 root._shownFrameIdx = target
-                root.requestPaint()
+                root._repaintAll()
             }
         }
     }
@@ -299,42 +305,46 @@ Canvas {
     onModeChanged: {
         _syncFrameBuffers()
         if (visible)
-            requestPaint()
+            _repaintAll()
     }
-    on_TintShaderActiveChanged: if (visible) requestPaint()
+    on_TintShaderActiveChanged: if (visible) _repaintAll()
     on_NormalizedGenderChanged: {
         _syncFrameBuffers()
-        if (visible && !root._hasTurntableData)
-            requestPaint()
+        if (visible)
+            _repaintAll()
     }
     on_TurntableDataChanged: {
         _syncFrameBuffers()
         if (visible)
-            requestPaint()
+            _repaintAll()
     }
     on_TargetFrameIdxChanged: _syncFrameBuffers()
-    on_HasTurntableDataChanged: _syncFrameBuffers()
-    onPrimaryMusclesChanged: if (visible) requestPaint()
-    onSecondaryMusclesChanged: if (visible) requestPaint()
-    onMeasurementsChanged: if (visible) requestPaint()
-    onShowMeasurementsChanged: if (visible) requestPaint()
-    onChipTopInsetLeftChanged: if (visible) requestPaint()
-    onChipTopInsetRightChanged: if (visible) requestPaint()
-    onYawDegChanged: if (visible && !root._hasTurntableData) requestPaint()
-    onPitchDegChanged: if (visible && !root._hasTurntableData) requestPaint()
-    onSelectedMuscleChanged: if (visible) requestPaint()
-    onSelectedZoneChanged: if (visible) requestPaint()
-    onSurfaceColorChanged: if (visible) requestPaint()
-    onOutlineColorChanged: if (visible) requestPaint()
-    onPrimaryColorChanged: if (visible) requestPaint()
-    onSecondaryColorChanged: if (visible) requestPaint()
-    onAccentColorChanged: if (visible) requestPaint()
-    onWidthChanged: if (visible) requestPaint()
-    onHeightChanged: if (visible) requestPaint()
+    on_HasTurntableDataChanged: {
+        _syncFrameBuffers()
+        if (visible)
+            _repaintAll()
+    }
+    onPrimaryMusclesChanged: if (visible) _repaintAll()
+    onSecondaryMusclesChanged: if (visible) _repaintAll()
+    onMeasurementsChanged: if (visible) _repaintAll()
+    onShowMeasurementsChanged: if (visible) _repaintAll()
+    onChipTopInsetLeftChanged: if (visible) _repaintAll()
+    onChipTopInsetRightChanged: if (visible) _repaintAll()
+    onYawDegChanged: if (visible && !root._hasTurntableData) _repaintAll()
+    onPitchDegChanged: if (visible && !root._hasTurntableData) _repaintAll()
+    onSelectedMuscleChanged: if (visible) _repaintAll()
+    onSelectedZoneChanged: if (visible) _repaintAll()
+    onSurfaceColorChanged: if (visible) _repaintAll()
+    onOutlineColorChanged: if (visible) _repaintAll()
+    onPrimaryColorChanged: if (visible) _repaintAll()
+    onSecondaryColorChanged: if (visible) _repaintAll()
+    onAccentColorChanged: if (visible) _repaintAll()
+    onWidthChanged: if (visible) _repaintAll()
+    onHeightChanged: if (visible) _repaintAll()
     onVisibleChanged: {
         if (visible) {
             _syncFrameBuffers()
-            requestPaint()
+            _repaintAll()
         }
     }
 
@@ -350,6 +360,7 @@ Canvas {
                 secondaryMuscles: root.secondaryMuscles,
                 measurements: root.measurements,
                 showMeasurements: root.showMeasurements,
+                calloutLayer: "chips",
                 chipTopInsetLeft: root.chipTopInsetLeft,
                 chipTopInsetRight: root.chipTopInsetRight,
                 yawDeg: root._shownFrameIdx * root._degPerFrame,
@@ -407,11 +418,51 @@ Canvas {
                     root._turntableCache = nextCache
                     root._syncFrameBuffers()
                     if (root.visible)
-                        root.requestPaint()
+                        root._repaintAll()
                 }
             } catch (_err) {
                 // Keep procedural fallback intact if JSON fails to parse
             }
+        }
+    }
+
+    // Draw outer measurement callout leaders behind the RGBA mannequin (z: -1.5 < -1)
+    // so hanging arms, forearms, hands, and torso naturally occlude every leader segment
+    // with zero line pixels ever crossing over the rendered body silhouette.
+    Canvas {
+        id: behindLeaderCanvas
+        objectName: "body3dLeaderCanvas"
+        renderStrategy: Canvas.Cooperative
+        anchors.fill: parent
+        z: -1.5
+        visible: root._hasTurntableData && root._showRings
+        onVisibleChanged: if (visible) requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            if (!root._hasTurntableData || !root._showRings) {
+                ctx.clearRect(0, 0, width, height)
+                return
+            }
+            Mannequin3D.paintTurntableOverlay(ctx, width, height, {
+                data: root._turntableData,
+                imageRect: root._imageRect,
+                mode: root.mode,
+                gender: root._normalizedGender,
+                measurements: root.measurements,
+                showMeasurements: root.showMeasurements,
+                calloutLayer: "leaders",
+                chipTopInsetLeft: root.chipTopInsetLeft,
+                chipTopInsetRight: root.chipTopInsetRight,
+                yawDeg: root._shownFrameIdx * root._degPerFrame,
+                selectedZone: root.selectedZone,
+                surfaceColor: root._colorStr(root.surfaceColor),
+                outlineColor: root._colorStr(root.outlineColor),
+                primaryColor: root._colorStr(root.primaryColor),
+                secondaryColor: root._colorStr(root.secondaryColor),
+                accentColor: root._colorStr(root.accentColor),
+                textColor: root._colorStr(root.textColor),
+                labelBgColor: root._colorStr(root.labelBgColor)
+            })
         }
     }
 

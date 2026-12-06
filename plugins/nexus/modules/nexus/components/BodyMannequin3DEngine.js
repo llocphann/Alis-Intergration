@@ -669,60 +669,10 @@ function _traceRoundedRect(ctx, x, y, w, h, r) {
     ctx.closePath();
 }
 
-function _strokeRingSide(ctx, layout, frontSide, backAlpha) {
-    var pts = layout.pts;
-    ctx.save();
-    if (frontSide) {
-        ctx.strokeStyle = _rgba(layout.col, layout.selected ? 0.96 : (layout.value > 0 ? 0.90 : 0.52));
-        ctx.lineWidth = layout.selected ? 2.6 : 1.7;
-    } else {
-        ctx.strokeStyle = _rgba(layout.col, backAlpha !== undefined ? backAlpha : 0.25);
-        ctx.lineWidth = 1.0;
-        ctx.setLineDash([3, 3]);
-    }
-    ctx.beginPath();
-    var active = false;
-    for (var i = 0; i < pts.length; i++) {
-        var cur = pts[i];
-        var isF = cur.nz >= 0;
-        if (i > 0) {
-            var prev = pts[i - 1];
-            var prevF = prev.nz >= 0;
-            if (isF !== prevF) {
-                var denom = prev.nz - cur.nz;
-                var tCross = Math.abs(denom) > 1e-6 ? _clamp(prev.nz / denom, 0, 1) : 0.5;
-                var crossX = prev.sx + (cur.sx - prev.sx) * tCross;
-                var crossY = prev.sy + (cur.sy - prev.sy) * tCross;
-                if (prevF === frontSide) {
-                    if (!active)
-                        ctx.moveTo(prev.sx, prev.sy);
-                    ctx.lineTo(crossX, crossY);
-                    active = false;
-                } else {
-                    ctx.moveTo(crossX, crossY);
-                    active = true;
-                }
-            }
-        }
-        if (isF === frontSide) {
-            if (!active) {
-                ctx.moveTo(cur.sx, cur.sy);
-                active = true;
-            } else {
-                ctx.lineTo(cur.sx, cur.sy);
-            }
-        } else {
-            active = false;
-        }
-    }
-    ctx.stroke();
-    ctx.restore();
-}
-
-function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, topInsetLeft, topInsetRight) {
+function _layoutMeasurementCallouts(width, height, ringLayouts, chipW, topInsetLeft, topInsetRight) {
     var ringHitZones = [];
     if (!ringLayouts || ringLayouts.length === 0)
-        return ringHitZones;
+        return { placed: [], ringZones: ringHitZones };
 
     var boxW = chipW;
     var minGapY = 5;
@@ -730,11 +680,41 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
     var minTopRight = Math.max(4, Number(topInsetRight) || 4);
     var sideBuckets = { left: [], right: [] };
 
+    var torsoLeftSx = Infinity;
+    var torsoRightSx = -Infinity;
+    for (var ti = 0; ti < ringLayouts.length; ti++) {
+        var tk = ringLayouts[ti].spec.key;
+        if (tk === "chestCm" || tk === "waistCm") {
+            var tpts = ringLayouts[ti].pts;
+            for (var tp = 0; tp < tpts.length; tp++) {
+                if (tpts[tp].sx < torsoLeftSx)
+                    torsoLeftSx = tpts[tp].sx;
+                if (tpts[tp].sx > torsoRightSx)
+                    torsoRightSx = tpts[tp].sx;
+            }
+        }
+    }
+
     for (var rf = 0; rf < ringLayouts.length; rf++) {
         var rl = ringLayouts[rf];
-        _strokeRingSide(ctx, rl, true);
 
         var onRight = rl.spec.side === "right";
+        if (rl.spec.key === "armCm" && torsoLeftSx < torsoRightSx) {
+            var armMinSx = rl.pts[0].sx;
+            var armMaxSx = rl.pts[0].sx;
+            for (var ai = 1; ai < rl.pts.length; ai++) {
+                if (rl.pts[ai].sx < armMinSx)
+                    armMinSx = rl.pts[ai].sx;
+                if (rl.pts[ai].sx > armMaxSx)
+                    armMaxSx = rl.pts[ai].sx;
+            }
+            var leftCrossDepth = armMinSx - torsoLeftSx;
+            var rightCrossDepth = torsoRightSx - armMaxSx;
+            if (!onRight && leftCrossDepth > 4 && rightCrossDepth < leftCrossDepth)
+                onRight = true;
+            else if (onRight && rightCrossDepth > 4 && leftCrossDepth < rightCrossDepth)
+                onRight = false;
+        }
         var edgePt = rl.pts[0];
         for (var pi2 = 1; pi2 < rl.pts.length; pi2++) {
             var pt2 = rl.pts[pi2];
@@ -783,25 +763,61 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
         var by = Math.round(cItem.by);
         var bxPos = Math.round(cItem.bx);
         var boxH = cItem.boxH;
-        var chipEdgeX = cItem.onRight ? bxPos : (bxPos + boxW);
-        var elbowX = Math.round(cItem.onRight ? Math.max(cItem.edgePt.sx, bxPos - 10) : Math.min(cItem.edgePt.sx, bxPos + boxW + 10));
-        var chipMidY = Math.round(by + boxH * 0.5);
+        cItem.bxPos = bxPos;
+        cItem.byPos = by;
+        cItem.chipEdgeX = cItem.onRight ? bxPos : (bxPos + boxW);
+        cItem.elbowX = Math.round(cItem.onRight ? Math.max(cItem.edgePt.sx, bxPos - 10) : Math.min(cItem.edgePt.sx, bxPos + boxW + 10));
+        cItem.chipMidY = Math.round(by + boxH * 0.5);
+        ringHitZones.push({
+            zone: rObj.spec.key,
+            x: bxPos,
+            y: by,
+            w: boxW,
+            h: boxH,
+            ringY: cItem.edgePt.sy
+        });
+    }
+    return { placed: placedAll, ringZones: ringHitZones };
+}
+
+function _paintMeasurementLeaders(ctx, placedAll) {
+    if (!placedAll || placedAll.length === 0)
+        return;
+    for (var pl = 0; pl < placedAll.length; pl++) {
+        var cItem = placedAll[pl];
+        var rObj = cItem.rl;
         var lineAlpha = (cItem.hasVal || rObj.selected) ? 0.85 : 0.45;
+        var dotX = cItem.edgePt.sx + (cItem.onRight ? 1.5 : -1.5);
 
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(cItem.edgePt.sx, cItem.edgePt.sy);
-        ctx.lineTo(elbowX, chipMidY);
-        ctx.lineTo(chipEdgeX, chipMidY);
+        ctx.lineTo(cItem.elbowX, cItem.chipMidY);
+        ctx.lineTo(cItem.chipEdgeX, cItem.chipMidY);
         ctx.strokeStyle = _rgba(rObj.col, lineAlpha);
         ctx.lineWidth = rObj.selected ? 1.5 : 1.1;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(cItem.edgePt.sx, cItem.edgePt.sy, 2.5, 0, Math.PI * 2);
+        ctx.arc(dotX, cItem.edgePt.sy, 2.5, 0, Math.PI * 2);
         ctx.fillStyle = _rgba(rObj.col, Math.min(0.95, lineAlpha + 0.1));
         ctx.fill();
+        ctx.restore();
+    }
+}
 
+function _paintMeasurementChips(ctx, placedAll, boxW, colPrimary, colOutline, colText, colCardBg) {
+    if (!placedAll || placedAll.length === 0)
+        return;
+    for (var pl = 0; pl < placedAll.length; pl++) {
+        var cItem = placedAll[pl];
+        var rObj = cItem.rl;
+        var bxPos = cItem.bxPos;
+        var by = cItem.byPos;
+        var boxH = cItem.boxH;
+        var chipMidY = cItem.chipMidY;
+
+        ctx.save();
         _traceRoundedRect(ctx, bxPos, by, boxW, boxH, 7);
         var chipFill = rObj.selected ? _mixRgb(colCardBg, colPrimary, 0.18) : colCardBg;
         ctx.fillStyle = _rgba(chipFill, 0.94);
@@ -833,17 +849,17 @@ function _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPri
             ctx.fillText(emptyLbl, centerTxtX, chipMidY, maxTxtW);
         }
         ctx.restore();
-
-        ringHitZones.push({
-            zone: rObj.spec.key,
-            x: bxPos,
-            y: by,
-            w: boxW,
-            h: boxH,
-            ringY: cItem.edgePt.sy
-        });
     }
-    return ringHitZones;
+}
+
+function _paintMeasurementCallouts(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, topInsetLeft, topInsetRight, calloutLayer) {
+    var layout = _layoutMeasurementCallouts(width, height, ringLayouts, chipW, topInsetLeft, topInsetRight);
+    var layer = calloutLayer || "all";
+    if (layer !== "chips")
+        _paintMeasurementLeaders(ctx, layout.placed);
+    if (layer !== "leaders")
+        _paintMeasurementChips(ctx, layout.placed, chipW, colPrimary, colOutline, colText, colCardBg);
+    return layout.ringZones;
 }
 
 function paintTurntableOverlay(ctx, width, height, opts) {
@@ -974,10 +990,17 @@ function paintTurntableOverlay(ctx, width, height, opts) {
             var ringCol = isSel ? colPrimary : (val > 0 ? colAccent : colOutline);
             ringLayouts.push({ spec: zSpec, pts: chosen.pts, value: val, selected: isSel, col: ringCol });
         }
+    }
 
-        // Subtle dashed back halves before foreground muscle highlights
-        for (var rb = 0; rb < ringLayouts.length; rb++)
-            _strokeRingSide(ctx, ringLayouts[rb], false, 0.28);
+    var calloutLayer = options.calloutLayer || "all";
+    if (calloutLayer === "leaders") {
+        var leaderZones = showRings
+            ? _paintMeasurementCallouts(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight, "leaders")
+            : [];
+        return {
+            hitZones: [],
+            ringZones: leaderZones
+        };
     }
 
     // Paint muscle contours & highlighted targets for closest quantized frame
@@ -1065,7 +1088,7 @@ function paintTurntableOverlay(ctx, width, height, opts) {
     }
 
     var ringHitZones = showRings
-        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight)
+        ? _paintMeasurementCallouts(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight, calloutLayer)
         : [];
 
     return {
@@ -1350,10 +1373,6 @@ function paintMannequin(ctx, width, height, opts) {
         }
     }
 
-    // Back halves of measurement rings drawn behind body
-    for (var rb = 0; rb < ringLayouts.length; rb++)
-        _strokeRingSide(ctx, ringLayouts[rb], false, 0.25);
-
     function traceLimbTubePath(part) {
         var centers = part.centers;
         var leftSide = part.leftSide;
@@ -1453,6 +1472,14 @@ function paintMannequin(ctx, width, height, opts) {
         ctx.restore();
     }
 
+    // Paint outer callout leader lines behind the mannequin so hanging limbs & torso
+    // naturally occlude any leader segment (zero lines ever cross over the body).
+    var calloutLayout = showRings
+        ? _layoutMeasurementCallouts(width, height, ringLayouts, chipW, options.chipTopInsetLeft, options.chipTopInsetRight)
+        : { placed: [], ringZones: [] };
+    if (showRings)
+        _paintMeasurementLeaders(ctx, calloutLayout.placed);
+
     // Paint all body parts back-to-front
     for (var ri = 0; ri < renderParts.length; ri++) {
         var rPart = renderParts[ri];
@@ -1510,10 +1537,10 @@ function paintMannequin(ctx, width, height, opts) {
         }
     }
 
-    // Front halves of measurement rings & clean non-overlapping chips on top
-    var ringHitZones = showRings
-        ? _paintChipsAndFrontRings(ctx, width, height, ringLayouts, chipW, colPrimary, colOutline, colText, colCardBg, options.chipTopInsetLeft, options.chipTopInsetRight)
-        : [];
+    // Paint non-overlapping measurement chips on top (leaders already painted behind mannequin)
+    var ringHitZones = calloutLayout.ringZones;
+    if (showRings)
+        _paintMeasurementChips(ctx, calloutLayout.placed, chipW, colPrimary, colOutline, colText, colCardBg);
 
     return {
         hitZones: hitZones,

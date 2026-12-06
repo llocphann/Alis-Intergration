@@ -775,6 +775,27 @@ function addExercise(state, dateStr, spec) {
     return next;
 }
 
+function addExercisesBatch(state, dateStr, specs) {
+    var next = cloneState(state);
+    if (!Array.isArray(specs) || specs.length === 0)
+        return { state: next, addedCount: 0 };
+    var dk = formatDateStr(dateStr);
+    var day = ensureDay(next, dk, false);
+    var added = 0;
+    for (var i = 0; i < specs.length; i++) {
+        var spec = specs[i];
+        if (!spec || !String(spec.name || "").trim().length)
+            continue;
+        var id = "ex-" + String(next.nextSeq++);
+        var ex = normalizeExercise(Object.assign({}, spec, { id: id }), next.nextSeq, next.preferences.weightUnit, next.preferences.defaultRestSeconds);
+        if (ex) {
+            day.exercises.push(ex);
+            added++;
+        }
+    }
+    return { state: next, addedCount: added };
+}
+
 function updateExercise(state, dateStr, exerciseId, patch) {
     var next = cloneState(state);
     var dk = formatDateStr(dateStr);
@@ -850,6 +871,54 @@ function removeExercise(state, dateStr, exerciseId) {
         return next;
     day.exercises = day.exercises.filter(function(ex) { return ex.id !== exerciseId; });
     return next;
+}
+
+function removeExercises(state, dateStr, exerciseIds) {
+    var next = cloneState(state);
+    if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        return { state: next, removedCount: 0 };
+    var dk = formatDateStr(dateStr);
+    var day = next.days[dk];
+    if (!day || !Array.isArray(day.exercises))
+        return { state: next, removedCount: 0 };
+    var idSet = {};
+    for (var i = 0; i < exerciseIds.length; i++)
+        idSet[String(exerciseIds[i])] = true;
+    var before = day.exercises.length;
+    day.exercises = day.exercises.filter(function(ex) { return !idSet[String(ex.id)]; });
+    return { state: next, removedCount: before - day.exercises.length };
+}
+
+function setExercisesCompleted(state, dateStr, exerciseIds, completed, nowIso) {
+    var next = cloneState(state);
+    if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        return { state: next, updatedCount: 0 };
+    var dk = formatDateStr(dateStr);
+    var day = next.days[dk];
+    if (!day || !Array.isArray(day.exercises))
+        return { state: next, updatedCount: 0 };
+    var idSet = {};
+    for (var i = 0; i < exerciseIds.length; i++)
+        idSet[String(exerciseIds[i])] = true;
+    var flag = Boolean(completed);
+    var stamp = flag ? String(nowIso || new Date().toISOString()) : "";
+    var updated = 0;
+    for (var j = 0; j < day.exercises.length; j++) {
+        var ex = day.exercises[j];
+        if (!idSet[String(ex.id)])
+            continue;
+        ex.completed = flag;
+        ex.completedSets = flag ? ex.sets : 0;
+        ex.completedAt = stamp;
+        if (Array.isArray(ex.setLogs) && ex.setLogs.length > 0) {
+            for (var s = 0; s < ex.setLogs.length; s++) {
+                if (ex.setLogs[s] && typeof ex.setLogs[s] === "object")
+                    ex.setLogs[s].done = flag;
+            }
+        }
+        updated++;
+    }
+    return { state: next, updatedCount: updated };
 }
 
 function moveExercise(state, dateStr, exerciseId, delta) {
