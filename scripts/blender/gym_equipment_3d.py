@@ -802,8 +802,9 @@ def update_dynamic_cable(
     pulley_pt: Vector,
     hand_pts: list[Vector],
     handle_style: str = "single",
+    handle_axis: Vector | None = None,
 ) -> None:
-    """Rebuild taut cable geometry from pulley_pt to hand_pts for the current animation frame."""
+    """Rebuild taut cable + ergonomic handle geometry from pulley_pt to hand_pts for the current frame."""
     bm = bmesh.new()
     if not hand_pts:
         bm.to_mesh(cable_obj.data)
@@ -820,7 +821,7 @@ def update_dynamic_cable(
         mid = (p0 + p1) * 0.5
         rot = vec.normalized().to_track_quat("Z", "Y").to_matrix().to_4x4()
         res = bmesh.ops.create_cone(
-            bm, cap_ends=True, cap_tris=False, segments=10,
+            bm, cap_ends=True, cap_tris=False, segments=12,
             radius1=radius, radius2=radius, depth=length,
             matrix=Matrix.Translation(mid) @ rot,
         )
@@ -828,35 +829,89 @@ def update_dynamic_cable(
             for f in v.link_faces:
                 f.material_index = mat_idx
 
+    def _add_cap(pt: Vector, radius: float, mat_idx: int):
+        res = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=radius, matrix=Matrix.Translation(pt))
+        for v in res["verts"]:
+            for f in v.link_faces:
+                f.material_index = mat_idx
+
     if handle_style == "bar" and len(hand_pts) >= 2:
-        # Pulley -> center of straight bar -> straight bar spanning both hands
-        _add_seg(pulley_pt, mid_hand, 0.007, 0)
-        span = (hand_pts[1] - hand_pts[0])
+        # Revolving straight pushdown bar with center clevis + end collars
+        pull_dir = (pulley_pt - mid_hand).normalized() if (pulley_pt - mid_hand).length > 1e-4 else Vector((0.0, 0.0, 1.0))
+        clevis = mid_hand + pull_dir * 0.042
+        _add_seg(pulley_pt, clevis, 0.0065, 0)
+        _add_seg(clevis, mid_hand, 0.011, 1)
+        span = hand_pts[1] - hand_pts[0]
         if span.length > 0.05:
             d = span.normalized()
-            _add_seg(hand_pts[0] - d * 0.06, hand_pts[1] + d * 0.06, 0.017, 1)
+            p_a = hand_pts[0] - d * 0.075
+            p_b = hand_pts[1] + d * 0.075
+            _add_seg(p_a, p_b, 0.017, 1)
+            _add_cap(p_a, 0.024, 1)
+            _add_cap(p_b, 0.024, 1)
     elif handle_style == "lat_bar" and len(hand_pts) >= 2:
-        _add_seg(pulley_pt, mid_hand, 0.007, 0)
-        span = (hand_pts[1] - hand_pts[0])
+        # Ergonomic wide lat-pulldown bar with angled outer tips & center swivel collar
+        pull_dir = (pulley_pt - mid_hand).normalized() if (pulley_pt - mid_hand).length > 1e-4 else Vector((0.0, 0.0, 1.0))
+        clevis = mid_hand + pull_dir * 0.055
+        _add_seg(pulley_pt, clevis, 0.0065, 0)
+        _add_seg(clevis, mid_hand, 0.012, 1)
+        span = hand_pts[1] - hand_pts[0]
         if span.length > 0.05:
             d = span.normalized()
-            _add_seg(hand_pts[0] - d * 0.14, hand_pts[1] + d * 0.14, 0.017, 1)
+            p0_in = hand_pts[0] - d * 0.06
+            p1_in = hand_pts[1] + d * 0.06
+            _add_seg(p0_in, p1_in, 0.017, 1)
+            # Subtle 22-deg downward ergonomic tip bend beyond the hands
+            tip_a = p0_in - d * 0.12 - Vector((0.0, 0.0, 0.045))
+            tip_b = p1_in + d * 0.12 - Vector((0.0, 0.0, 0.045))
+            _add_seg(p0_in, tip_a, 0.016, 1)
+            _add_seg(p1_in, tip_b, 0.016, 1)
+            _add_cap(tip_a, 0.020, 1)
+            _add_cap(tip_b, 0.020, 1)
     elif handle_style == "v_bar" and len(hand_pts) >= 2:
-        _add_seg(pulley_pt, mid_hand, 0.007, 0)
+        # Close-grip neutral V-bar row triangle: twin parallel grip bars meeting cleanly at front apex
+        pull_dir = (pulley_pt - mid_hand).normalized() if (pulley_pt - mid_hand).length > 1e-4 else Vector((-1.0, 0.0, 0.0))
+        apex = mid_hand + pull_dir * 0.125
+        _add_seg(pulley_pt, apex, 0.0065, 0)
+        _add_cap(apex, 0.018, 1)
+        g_ax = handle_axis.normalized() if (handle_axis is not None and handle_axis.length > 1e-4) else Vector((0.0, 0.0, 1.0))
         for hp in hand_pts:
-            _add_seg(hp - Vector((0.0, 0.0, 0.065)), hp + Vector((0.0, 0.0, 0.065)), 0.015, 1)
-            _add_seg(mid_hand, hp + Vector((0.0, 0.0, 0.065)), 0.011, 1)
+            top_p = hp + g_ax * 0.072
+            bot_p = hp - g_ax * 0.072
+            _add_seg(bot_p, top_p, 0.016, 1)
+            _add_seg(apex, top_p, 0.012, 1)
+            _add_seg(apex, bot_p, 0.012, 1)
     elif handle_style == "rope" and len(hand_pts) >= 2:
-        # Pulley -> junction point -> twin rope tails to each hand
-        junc = mid_hand.lerp(pulley_pt, 0.22)
-        _add_seg(pulley_pt, junc, 0.007, 0)
+        # Twin braided cable rope with sculpted rubber stopper knobs outside each pinky
+        pull_dir = (pulley_pt - mid_hand).normalized() if (pulley_pt - mid_hand).length > 1e-4 else Vector((-1.0, 0.0, 0.0))
+        sep = (hand_pts[1] - hand_pts[0]).length
+        junc_dist = max(0.16, min(0.32, 0.14 + sep * 0.45))
+        junc = mid_hand + pull_dir * junc_dist
+        _add_seg(pulley_pt, junc, 0.0065, 0)
+        _add_cap(junc, 0.020, 1)
         for hp in hand_pts:
-            _add_seg(junc, hp, 0.015, 1)
+            seg_d = (hp - junc).normalized() if (hp - junc).length > 1e-4 else -pull_dir
+            knob_pt = hp + seg_d * 0.068
+            _add_seg(junc, knob_pt, 0.016, 1)
+            _add_cap(knob_pt, 0.029, 1)
     else:
-        # Single D-handle / two-hand woodchopper grip
-        _add_seg(pulley_pt, mid_hand, 0.007, 0)
-        handle_dir = Vector((0.0, 0.0, 1.0))
-        _add_seg(mid_hand - handle_dir * 0.09, mid_hand + handle_dir * 0.09, 0.018, 1)
+        # Oriented D-handle / two-hand woodchopper stirrup aligned with actual hand grip axis
+        pull_dir = (pulley_pt - mid_hand).normalized() if (pulley_pt - mid_hand).length > 1e-4 else Vector((-1.0, 0.0, 0.0))
+        if handle_axis is not None and handle_axis.length > 1e-4:
+            g_ax = handle_axis - pull_dir * handle_axis.dot(pull_dir)
+            if g_ax.length < 1e-4:
+                g_ax = handle_axis
+            g_ax = g_ax.normalized()
+        else:
+            g_ax = Vector((0.0, 0.0, 1.0))
+        end_a = mid_hand - g_ax * 0.095
+        end_b = mid_hand + g_ax * 0.095
+        apex = mid_hand + pull_dir * 0.115
+        _add_seg(pulley_pt, apex, 0.0065, 0)
+        _add_seg(end_a, end_b, 0.017, 1)
+        _add_seg(apex, end_a, 0.010, 1)
+        _add_seg(apex, end_b, 0.010, 1)
+        _add_cap(apex, 0.014, 1)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(cable_obj.data)

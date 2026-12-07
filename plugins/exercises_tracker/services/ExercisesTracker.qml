@@ -1212,6 +1212,29 @@ Item {
         root._schedulePlannerSync(root.selectedDate)
     }
 
+    function reorderExercises(exerciseIds, insertIndex: int): bool {
+        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+            return false
+        const res = Engine.reorderExercises(root.state, root.selectedDate, exerciseIds, insertIndex)
+        if (!res || !res.moved)
+            return false
+        root._commitState(res.state)
+        root._schedulePlannerSync(root.selectedDate)
+        return true
+    }
+
+    function reorderExercise(exerciseId: string, toIndex: int): bool {
+        const list = root.dayPlan?.exercises ?? []
+        const curIdx = list.findIndex(ex => String(ex?.id ?? "") === String(exerciseId ?? ""))
+        if (curIdx < 0 || list.length < 2)
+            return false
+        const clampedTo = Math.max(0, Math.min(list.length - 1, Math.trunc(Number(toIndex) || 0)))
+        if (clampedTo === curIdx)
+            return false
+        const slot = clampedTo > curIdx ? (clampedTo + 1) : clampedTo
+        return root.reorderExercises([exerciseId], slot)
+    }
+
     function setDayMetadata(patch): void {
         const next = Engine.updateDayMetadata(root.state, root.selectedDate, patch)
         root._commitState(next)

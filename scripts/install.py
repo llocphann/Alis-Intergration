@@ -271,7 +271,12 @@ def assemble(source, target, sha, *, plugins=PLUGIN_IDS):
     if not all(path in files for path in required):
         raise ValueError("Missing mandatory package entrypoint")
     manifest.update(sourceSha=sha, layout="split-v2", files=files)
-    (target / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_text = json.dumps(manifest, indent=2) + "\n"
+    if len(manifest_text.encode("utf-8")) > 60000:
+        manifest_text = json.dumps(manifest, separators=(",", ":")) + "\n"
+    if len(manifest_text.encode("utf-8")) > 65536:
+        raise ValueError("Package manifest exceeds host 64 KiB limit")
+    (target / "manifest.json").write_text(manifest_text, encoding="utf-8")
 
 
 def owned_link(data_root):

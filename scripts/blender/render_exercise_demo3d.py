@@ -513,6 +513,163 @@ EXERCISE_SPECS: dict[str, dict] = {
         "previewFraction": 0.50,
         "motionArrowJoint": "foot.L",
     },
+    "one_arm_dumbbell_row": {
+        "name": "One-Arm Dumbbell Row",
+        "primaryMuscles": ["lats", "middle back"],
+        "secondaryMuscles": ["biceps", "shoulders", "forearms"],
+        "prop": "flat_bench_dumbbell_left",
+        "ground": "floor",
+        "camAzDeg": 54.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.15,
+        "aimZ": 0.62,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "barbell_squat": {
+        "name": "Barbell Back Squat",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["glutes", "hamstrings", "lower back"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 42.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "goblet_squat": {
+        "name": "Goblet Squat",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["glutes", "hamstrings", "abdominals"],
+        "prop": "single_dumbbell",
+        "ground": "feet",
+        "camAzDeg": 36.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.15,
+        "aimZ": 0.86,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "dumbbell_bench_press": {
+        "name": "Dumbbell Bench Press",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "flat_bench_dumbbells",
+        "ground": "bench_supine",
+        "camAzDeg": 52.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.68,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_shoulder_press": {
+        "name": "Dumbbell Shoulder Press",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["triceps"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 30.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.58,
+        "aimZ": 1.18,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "barbell_curl": {
+        "name": "Barbell Bicep Curl",
+        "primaryMuscles": ["biceps"],
+        "secondaryMuscles": ["forearms"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 38.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.90,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_row_bent": {
+        "name": "Bent-Over Dumbbell Row",
+        "primaryMuscles": ["middle back", "lats"],
+        "secondaryMuscles": ["biceps", "lower back"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 54.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.82,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "rear_delt_fly": {
+        "name": "Bent-Over Rear Delt Fly",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["middle back", "traps"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 36.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.84,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "overhead_tricep_extension": {
+        "name": "Overhead Triceps Extension",
+        "primaryMuscles": ["triceps"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "single_dumbbell",
+        "ground": "feet",
+        "camAzDeg": 122.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.62,
+        "verticalFill": 0.80,
+        "aimZ": 1.12,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "tricep_kickback": {
+        "name": "Dumbbell Tricep Kickback",
+        "primaryMuscles": ["triceps"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 66.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.82,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "front_raise": {
+        "name": "Dumbbell Front Raise",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["chest"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 52.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.92,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_pullover": {
+        "name": "Dumbbell Pullover",
+        "primaryMuscles": ["lats", "chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "flat_bench_single_dumbbell",
+        "ground": "bench_supine",
+        "camAzDeg": 64.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.66,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
 }
 
 # Explicit pilot aliases kept for 100% compatibility with existing demo3d manifest tests
@@ -808,6 +965,22 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
         objs, db_map = _create_dumbbells()
         equip_objs.extend(objs)
         ctx["dumbbells"] = db_map
+    elif prop_kind == "single_dumbbell":
+        db = eq.create_dumbbell("Equip_Dumbbell_Single")
+        equip_objs.append(db)
+        ctx["single_dumbbell"] = db
+    elif prop_kind == "flat_bench_dumbbell_left":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.06, 0.0))
+        db = eq.create_dumbbell("Equip_Dumbbell_L")
+        equip_objs.extend([bench, db])
+        ctx["dumbbells"] = {"L": db}
+    elif prop_kind == "flat_bench_single_dumbbell":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.06, 0.0))
+        db = eq.create_dumbbell("Equip_Dumbbell_Single")
+        equip_objs.extend([bench, db])
+        ctx["single_dumbbell"] = db
     elif prop_kind == "barbell":
         bb = eq.create_barbell("Equip_Barbell")
         equip_objs.append(bb)
@@ -924,6 +1097,10 @@ def _setup_demo_camera_and_lights(
             scene.eevee.use_raytracing = True
         if hasattr(scene.eevee, "ray_tracing_options") and hasattr(scene.eevee.ray_tracing_options, "resolution_scale"):
             scene.eevee.ray_tracing_options.resolution_scale = "2"
+        if hasattr(scene.eevee, "shadow_ray_count"):
+            scene.eevee.shadow_ray_count = 4
+        if hasattr(scene.eevee, "shadow_step_count"):
+            scene.eevee.shadow_step_count = 10
     else:
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
@@ -1035,6 +1212,7 @@ def _extract_frame_anchors_and_bbox(
 def _build_mask_mesh(
     body: bpy.types.Object,
     arm_obj: bpy.types.Object,
+    gender: str = "male",
 ) -> bpy.types.Object:
     """Create a 1-level subdivided companion mesh (~42k quads) for razor-smooth anatomical masks."""
     prev_states: list[tuple[bpy.types.Modifier, bool, bool, int, int]] = []
@@ -1081,7 +1259,7 @@ def _build_mask_mesh(
     bpy.context.view_layer.objects.active = mask_obj
     bpy.ops.object.modifier_apply(modifier=dt.name)
 
-    sk.add_mask_deform_modifiers(mask_obj, arm_obj)
+    sk.add_mask_deform_modifiers(mask_obj, arm_obj, gender=gender)
     mask_obj.hide_render = True
     return mask_obj
 
@@ -1093,8 +1271,8 @@ def _load_or_build_rigged_body(
     g_key = "female" if str(gender or "").strip().lower() == "female" else "male"
     body_name = f"GEO-body_{g_key}_realistic"
     rig_cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_blend = rig_cache_dir / f"rigged_{g_key}_v5.blend"
-    cached_labels = rig_cache_dir / f"rigged_{g_key}_v5_labels.json"
+    cached_blend = rig_cache_dir / f"rigged_{g_key}_v6.blend"
+    cached_labels = rig_cache_dir / f"rigged_{g_key}_v6_labels.json"
 
     if cached_blend.is_file() and cached_labels.is_file():
         bpy.ops.wm.open_mainfile(filepath=str(cached_blend))
@@ -1121,7 +1299,7 @@ def _load_or_build_rigged_body(
     arm_obj = sk.build_internal_skeleton(body, eyes, joints, target_h, gender=g_key)
     metrics = sk.validate_skeleton_integrity(body, arm_obj, target_h, gender=g_key)
     print(f"SKELETON_V5_READY gender={g_key} {json.dumps(metrics)}", flush=True)
-    body_mask = _build_mask_mesh(body, arm_obj)
+    body_mask = _build_mask_mesh(body, arm_obj, gender=g_key)
     mask_labels = _classify_body_faces(body_mask, target_h, min_island=10, gender=g_key)
     bpy.data.objects.remove(pivot, do_unlink=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(cached_blend))
@@ -1234,9 +1412,10 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         aspect = float(args.width) / max(1.0, float(args.height))
         span_x = max_cx - min_cx
         span_y = max_cy - min_cy
-        # Guaranteed >= 7% vertical margin & >= 10% horizontal margin (outer gutter for form-cue pins!)
+        # Guaranteed >= 7% vertical margin (or per-spec verticalFill) & >= 10% horizontal margin (outer gutter for form-cue pins!)
         # With sensor_fit="VERTICAL", ortho_scale is exact viewport height in world meters.
-        cam_obj.data.ortho_scale = max(1.45, span_y / 0.86, span_x / (aspect * 0.80))
+        v_fill = float(spec.get("verticalFill", 0.86))
+        cam_obj.data.ortho_scale = max(1.45, span_y / v_fill, span_x / (aspect * 0.80))
         bpy.context.view_layer.update()
 
     # Measure motion arrow start (t=0) and peak (t=1 or t=0.25 for cyclic)

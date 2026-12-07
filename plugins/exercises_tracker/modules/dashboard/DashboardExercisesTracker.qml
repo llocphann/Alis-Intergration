@@ -185,6 +185,19 @@ Item {
     property string _selectionDate: ""
     property var selectedSearchItems: []
     property int searchSelectionAnchor: -1
+    property bool exerciseDragActive: false
+    property string dragSourceId: ""
+    property string dragSourceLabel: ""
+    property var dragExerciseIds: []
+    property int dragFromIndex: -1
+    property int dragTargetSlot: -1
+    property real dragPointerY: 0
+    property real dragGrabOffsetY: 0
+    readonly property bool dragReorderEnabled: root.activeMuscleFilter.length === 0 && (root.filteredDayExercises?.length ?? 0) > 1
+    onDragReorderEnabledChanged: {
+        if (!dragReorderEnabled && root.exerciseDragActive)
+            root.cancelExerciseDrag()
+    }
     property bool detailDemoPlaying: true
     property var expandedDemoMeta: null
     property string largeDemoStageMode: "demo"
@@ -394,6 +407,136 @@ Item {
     function clearExerciseSelection(): void {
         root.selectedExerciseIds = []
         root.exerciseSelectionAnchor = -1
+    }
+
+    function cancelExerciseDrag(): void {
+        dragAutoScrollTimer.stop()
+        root.exerciseDragActive = false
+        root.dragSourceId = ""
+        root.dragSourceLabel = ""
+        root.dragExerciseIds = []
+        root.dragFromIndex = -1
+        root.dragTargetSlot = -1
+        root.dragPointerY = 0
+        root.dragGrabOffsetY = 0
+    }
+
+    function computeDropSlotForY(yInList: real): int {
+        const total = checklistView.count
+        if (total <= 1)
+            return 0
+        const origin = checklistView.originY
+        const contentYPos = Math.max(origin, yInList + checklistView.contentY)
+        const probeX = Math.max(4, checklistView.width * 0.5)
+        const hitIdx = checklistView.indexAt(probeX, contentYPos)
+        if (hitIdx >= 0 && hitIdx < total) {
+            const hitItem = checklistView.itemAtIndex(hitIdx)
+            if (hitItem)
+                return contentYPos < (hitItem.y + Math.max(24, hitItem.height) * 0.5) ? hitIdx : (hitIdx + 1)
+        }
+        let firstSeen = -1
+        let lastSeen = -1
+        for (let i = 0; i < total; i++) {
+            const rowItem = checklistView.itemAtIndex(i)
+            if (!rowItem)
+                continue
+            if (firstSeen < 0)
+                firstSeen = i
+            lastSeen = i
+            if (contentYPos < rowItem.y + Math.max(24, rowItem.height) * 0.5)
+                return i
+        }
+        if (lastSeen >= 0)
+            return Math.min(total, lastSeen + 1)
+        const span = Math.max(1, checklistView.contentHeight)
+        return Math.max(0, Math.min(total, Math.round(((contentYPos - origin) / span) * total)))
+    }
+
+    function dropIndicatorYForSlot(slot: int, scrollY: real): real {
+        const total = checklistView.count
+        if (total <= 0)
+            return 2
+        const clampedSlot = Math.max(0, Math.min(total, slot))
+        let contentYLine = checklistView.originY
+        if (clampedSlot === 0) {
+            const firstItem = checklistView.itemAtIndex(0)
+            contentYLine = firstItem ? (firstItem.y - 2) : checklistView.originY
+        } else if (clampedSlot >= total) {
+            const lastItem = checklistView.itemAtIndex(total - 1)
+            contentYLine = lastItem ? (lastItem.y + lastItem.height + 2) : (checklistView.originY + checklistView.contentHeight)
+        } else {
+            const nextItem = checklistView.itemAtIndex(clampedSlot)
+            const prevItem = checklistView.itemAtIndex(clampedSlot - 1)
+            if (nextItem && prevItem)
+                contentYLine = (prevItem.y + prevItem.height + nextItem.y) * 0.5
+            else if (nextItem)
+                contentYLine = nextItem.y - checklistView.spacing * 0.5
+            else if (prevItem)
+                contentYLine = prevItem.y + prevItem.height + checklistView.spacing * 0.5
+            else
+                contentYLine = checklistView.originY + (clampedSlot / total) * Math.max(1, checklistView.contentHeight)
+        }
+        return Math.max(2, Math.min(Math.max(2, checklistView.height - 4), contentYLine - scrollY))
+    }
+
+    function beginExerciseDrag(ex, rowIdx: int, pointerYInList: real, grabOffsetY: real): void {
+        if (!ex || !root.dragReorderEnabled)
+            return
+        const exId = String(ex.id ?? "")
+        if (!exId.length)
+            return
+        let ids = [exId]
+        if (root.selectedExerciseIds.length > 0 && root.selectedExerciseIds.includes(exId)) {
+            const ordered = []
+            const list = root.filteredDayExercises
+            for (let i = 0; i < list.length; i++) {
+                const rid = String(list[i]?.id ?? "")
+                if (rid.length && root.selectedExerciseIds.includes(rid))
+                    ordered.push(rid)
+            }
+            if (ordered.length > 0)
+                ids = ordered
+        }
+        root.dragSourceId = exId
+        root.dragSourceLabel = String(ex.name ?? "")
+        root.dragExerciseIds = ids
+        root.dragFromIndex = rowIdx
+        root.dragGrabOffsetY = Math.max(6, Math.min(34, grabOffsetY))
+        root.dragPointerY = Math.max(0, Math.min(checklistView.height, pointerYInList))
+        root.dragTargetSlot = root.computeDropSlotForY(root.dragPointerY)
+        root.exerciseDragActive = true
+        dragAutoScrollTimer.start()
+        root.forceActiveFocus()
+    }
+
+    function updateExerciseDrag(pointerYInList: real): void {
+        if (!root.exerciseDragActive)
+            return
+        root.dragPointerY = Math.max(0, Math.min(checklistView.height, pointerYInList))
+        root.dragTargetSlot = root.computeDropSlotForY(root.dragPointerY)
+    }
+
+    function finishExerciseDrag(): bool {
+        if (!root.exerciseDragActive)
+            return false
+        const ids = root.dragExerciseIds.slice()
+        const sourceId = root.dragSourceId
+        const slot = root.dragTargetSlot
+        root.cancelExerciseDrag()
+        if (ids.length > 0 && slot >= 0 && root.backend && typeof root.backend.reorderExercises === "function") {
+            const moved = root.backend.reorderExercises(ids, slot)
+            if (moved && root.exerciseSelectionAnchor >= 0) {
+                const list = root.filteredDayExercises
+                const nextAnchor = list.findIndex(item => String(item?.id ?? "") === sourceId)
+                root.exerciseSelectionAnchor = nextAnchor >= 0
+                    ? nextAnchor
+                    : (root.selectedExerciseIds.length > 0
+                        ? list.findIndex(item => root.selectedExerciseIds.includes(String(item?.id ?? "")))
+                        : -1)
+            }
+            return moved
+        }
+        return false
     }
 
     function selectAllFilteredExercises(): void {
@@ -623,6 +766,8 @@ Item {
     }
 
     onDayPlanChanged: {
+        if (root.exerciseDragActive)
+            root.cancelExerciseDrag()
         const curDate = String(root.backend?.selectedDate ?? "")
         if (curDate !== root._selectionDate) {
             root._selectionDate = curDate
@@ -637,6 +782,8 @@ Item {
     }
 
     onActiveMuscleFilterChanged: {
+        if (root.exerciseDragActive)
+            root.cancelExerciseDrag()
         root.exerciseSelectionAnchor = -1
         root._pruneSelectedExerciseIds()
     }
@@ -653,6 +800,8 @@ Item {
     }
 
     function syncBackendActive(): void {
+        if ((!root.presentationActive || !root.visible) && root.exerciseDragActive)
+            root.cancelExerciseDrag()
         if (root.presentationActive && root.visible
                 && HostServices.AlisIntergration
                 && typeof HostServices.AlisIntergration.demandExercisesTracker === "function") {
@@ -872,6 +1021,10 @@ Item {
     }
 
     function handleEscape(): bool {
+        if (root.exerciseDragActive) {
+            root.cancelExerciseDrag()
+            return true
+        }
         if (root.expandedDemoMeta !== null) {
             root.expandedDemoMeta = null
             return true
@@ -925,6 +1078,29 @@ Item {
             return true
         }
         return false
+    }
+
+    Timer {
+        id: dragAutoScrollTimer
+        interval: 16
+        repeat: true
+        running: false
+        onTriggered: {
+            if (!root.exerciseDragActive || checklistView.contentHeight <= checklistView.height)
+                return
+            const edgeZone = 34
+            const maxY = Math.max(0, checklistView.contentHeight - checklistView.height)
+            if (root.dragPointerY < edgeZone && checklistView.contentY > 0) {
+                const step = Math.max(2, ((edgeZone - root.dragPointerY) / edgeZone) * 10)
+                checklistView.contentY = Math.max(0, checklistView.contentY - step)
+                root.dragTargetSlot = root.computeDropSlotForY(root.dragPointerY)
+            } else if (root.dragPointerY > checklistView.height - edgeZone && checklistView.contentY < maxY) {
+                const dist = root.dragPointerY - (checklistView.height - edgeZone)
+                const step = Math.max(2, (dist / edgeZone) * 10)
+                checklistView.contentY = Math.min(maxY, checklistView.contentY + step)
+                root.dragTargetSlot = root.computeDropSlotForY(root.dragPointerY)
+            }
+        }
     }
 
     Timer {
@@ -2328,8 +2504,109 @@ Item {
                         Layout.minimumHeight: 140
                         clip: true
                         spacing: 6
+                        interactive: !root.exerciseDragActive
+                        cacheBuffer: root.exerciseDragActive
+                            ? Math.min(6000, Math.max(800, Math.ceil(checklistView.contentHeight) + 200))
+                            : 320
                         boundsBehavior: Flickable.StopAtBounds
                         model: root.filteredDayExercises
+
+                        // Crisp drop-insertion indicator line while dragging
+                        Item {
+                            id: exerciseDropIndicator
+                            objectName: "exerciseDropIndicator"
+                            visible: root.exerciseDragActive && root.dragTargetSlot >= 0
+                            z: 19
+                            x: 6
+                            width: Math.max(24, checklistView.width - 12)
+                            height: 10
+                            y: root.dropIndicatorYForSlot(root.dragTargetSlot, checklistView.contentY) - 5
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 3
+                                radius: 1.5
+                                color: root.colAccentFill
+                            }
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root.colAccentFill
+                            }
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.right: parent.right
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root.colAccentFill
+                            }
+                        }
+
+                        // Floating drag preview card following pointer
+                        Rectangle {
+                            id: exerciseDragGhost
+                            objectName: "exerciseDragGhost"
+                            visible: root.exerciseDragActive && root.dragSourceLabel.length > 0
+                            z: 20
+                            x: 8
+                            width: Math.max(120, checklistView.width - 16)
+                            height: 44
+                            y: Math.max(2, Math.min(Math.max(2, checklistView.height - height - 2), root.dragPointerY - root.dragGrabOffsetY))
+                            radius: Appearance.rounding.small
+                            color: root.colBannerBg
+                            opacity: 0.96
+                            border.width: 1.5
+                            border.color: root.colAccent
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                MaterialSymbol {
+                                    text: "drag_indicator"
+                                    iconSize: 16
+                                    color: root.colAccent
+                                }
+
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: root.dragSourceLabel
+                                    font.pixelSize: Appearance.font.pixelSize.small
+                                    font.weight: Font.DemiBold
+                                    color: root.colText
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    visible: root.dragExerciseIds.length > 1
+                                    implicitHeight: 20
+                                    implicitWidth: dragCountLbl.implicitWidth + 12
+                                    radius: 10
+                                    color: root.colAccentFill
+
+                                    StyledText {
+                                        id: dragCountLbl
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: Translation.tr("+%1").arg(root.dragExerciseIds.length - 1)
+                                        font.pixelSize: Appearance.font.pixelSize.smallest
+                                        font.weight: Font.Bold
+                                        color: root.colOnAccent
+                                    }
+                                }
+                            }
+                        }
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -2379,6 +2656,8 @@ Item {
                             objectName: "exerciseItem_" + modelData.id
                             readonly property bool isInspected: root.inspectedExerciseId === modelData.id
                             readonly property bool isMultiSelected: root.selectedExerciseIds.includes(modelData.id)
+                            readonly property bool isBeingDragged: root.exerciseDragActive && root.dragExerciseIds.includes(modelData.id)
+                            ListView.delayRemove: exRow.isBeingDragged
                             readonly property bool showSelectedStyle: root.selectedExerciseIds.length > 0
                                 ? exRow.isMultiSelected
                                 : exRow.isInspected
@@ -2386,29 +2665,83 @@ Item {
                             width: checklistView.width
                             implicitHeight: Math.max(50, exCardCol.implicitHeight + 14)
                             radius: Appearance.rounding.small
+                            opacity: exRow.isBeingDragged ? 0.36 : 1.0
                             color: exRow.showSelectedStyle
                                 ? root.colBannerBg
                                 : modelData.completed
                                     ? root.colCompletedRowBg
                                     : root.colCardElevated
-                            border.width: exRow.showSelectedStyle ? 1.5 : 0
-                            border.color: exRow.showSelectedStyle ? root.colAccent : "transparent"
+                            border.width: exRow.showSelectedStyle ? 1.5 : (exRow.isBeingDragged ? 1 : 0)
+                            border.color: (exRow.showSelectedStyle || exRow.isBeingDragged) ? root.colAccent : "transparent"
 
                             MouseArea {
+                                id: exRowBgMouseArea
                                 anchors.fill: parent
                                 z: -1
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: mouse => root.handleChecklistItemClick(
-                                    exRow.modelData,
-                                    exRow.index,
-                                    mouse ? mouse.modifiers : Qt.NoModifier
-                                )
+                                cursorShape: root.exerciseDragActive ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                property real pressY: 0
+                                property int pressModifiers: Qt.NoModifier
+                                property bool didDrag: false
+                                property bool acceptsDrag: false
+                                property bool suppressNextClick: false
+                                onPressed: mouse => {
+                                    pressY = mouse.y
+                                    pressModifiers = mouse.modifiers
+                                    didDrag = false
+                                    suppressNextClick = false
+                                    acceptsDrag = root.dragReorderEnabled && !(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))
+                                    preventStealing = acceptsDrag
+                                }
+                                onPositionChanged: mouse => {
+                                    if (!pressed || !acceptsDrag)
+                                        return
+                                    const listY = mapToItem(checklistView, mouse.x, mouse.y).y
+                                    if (!didDrag && Math.abs(mouse.y - pressY) >= 8) {
+                                        didDrag = true
+                                        root.beginExerciseDrag(exRow.modelData, exRow.index, listY, mouse.y)
+                                    } else if (didDrag) {
+                                        root.updateExerciseDrag(listY)
+                                    }
+                                }
+                                onReleased: {
+                                    preventStealing = false
+                                    if (didDrag) {
+                                        didDrag = false
+                                        suppressNextClick = true
+                                        const moved = root.finishExerciseDrag()
+                                        if (!moved) {
+                                            Qt.callLater(() => {
+                                                if (exRowBgMouseArea)
+                                                    exRowBgMouseArea.suppressNextClick = false
+                                            })
+                                        }
+                                    }
+                                }
+                                onClicked: mouse => {
+                                    if (suppressNextClick) {
+                                        suppressNextClick = false
+                                        return
+                                    }
+                                    root.handleChecklistItemClick(
+                                        exRow.modelData,
+                                        exRow.index,
+                                        mouse ? mouse.modifiers : pressModifiers
+                                    )
+                                }
+                                onCanceled: {
+                                    preventStealing = false
+                                    suppressNextClick = false
+                                    if (didDrag) {
+                                        didDrag = false
+                                        root.cancelExerciseDrag()
+                                    }
+                                }
                             }
 
                             ColumnLayout {
                                 id: exCardCol
                                 anchors.fill: parent
-                                anchors.leftMargin: 10
+                                anchors.leftMargin: root.dragReorderEnabled ? 6 : 10
                                 anchors.rightMargin: 8
                                 anchors.topMargin: 6
                                 anchors.bottomMargin: 6
@@ -2417,7 +2750,67 @@ Item {
                             RowLayout {
                                 id: exInnerRow
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
+
+                                Item {
+                                    id: dragHandleWrap
+                                    visible: root.dragReorderEnabled
+                                    implicitWidth: 18
+                                    implicitHeight: 28
+
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: "drag_indicator"
+                                        iconSize: 16
+                                        color: dragHandleArea.containsMouse || exRow.isBeingDragged
+                                            ? root.colAccent
+                                            : Qt.alpha(root.colSubtext, 0.72)
+                                    }
+
+                                    MouseArea {
+                                        id: dragHandleArea
+                                        objectName: "exerciseDragHandle_" + exRow.modelData.id
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        preventStealing: true
+                                        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        property real pressY: 0
+                                        property bool didDrag: false
+                                        onPressed: mouse => {
+                                            pressY = mouse.y
+                                            didDrag = false
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (!pressed || !root.dragReorderEnabled)
+                                                return
+                                            const listY = mapToItem(checklistView, mouse.x, mouse.y).y
+                                            if (!didDrag && Math.abs(mouse.y - pressY) >= 3) {
+                                                didDrag = true
+                                                const rowPosY = mapToItem(exRow, mouse.x, mouse.y).y
+                                                root.beginExerciseDrag(exRow.modelData, exRow.index, listY, rowPosY)
+                                            } else if (didDrag) {
+                                                root.updateExerciseDrag(listY)
+                                            }
+                                        }
+                                        onReleased: {
+                                            if (didDrag) {
+                                                didDrag = false
+                                                root.finishExerciseDrag()
+                                            }
+                                        }
+                                        onCanceled: {
+                                            if (didDrag) {
+                                                didDrag = false
+                                                root.cancelExerciseDrag()
+                                            }
+                                        }
+
+                                        StyledToolTip {
+                                            extraVisibleCondition: !root.exerciseDragActive
+                                            text: Translation.tr("Drag to reorder")
+                                        }
+                                    }
+                                }
 
                                 RippleButton {
                                     objectName: "exerciseCheck_" + exRow.modelData.id
@@ -2522,14 +2915,68 @@ Item {
                                     }
 
                                     MouseArea {
+                                        id: exInspectMouseArea
                                         objectName: "exerciseInspectArea_" + exRow.modelData.id
                                         anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: mouse => root.handleChecklistItemClick(
-                                            exRow.modelData,
-                                            exRow.index,
-                                            mouse ? mouse.modifiers : Qt.NoModifier
-                                        )
+                                        cursorShape: root.exerciseDragActive ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                        property real pressY: 0
+                                        property int pressModifiers: Qt.NoModifier
+                                        property bool didDrag: false
+                                        property bool acceptsDrag: false
+                                        property bool suppressNextClick: false
+                                        onPressed: mouse => {
+                                            pressY = mouse.y
+                                            pressModifiers = mouse.modifiers
+                                            didDrag = false
+                                            suppressNextClick = false
+                                            acceptsDrag = root.dragReorderEnabled && !(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))
+                                            preventStealing = acceptsDrag
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (!pressed || !acceptsDrag)
+                                                return
+                                            const listY = mapToItem(checklistView, mouse.x, mouse.y).y
+                                            if (!didDrag && Math.abs(mouse.y - pressY) >= 8) {
+                                                didDrag = true
+                                                const rowPosY = mapToItem(exRow, mouse.x, mouse.y).y
+                                                root.beginExerciseDrag(exRow.modelData, exRow.index, listY, rowPosY)
+                                            } else if (didDrag) {
+                                                root.updateExerciseDrag(listY)
+                                            }
+                                        }
+                                        onReleased: {
+                                            preventStealing = false
+                                            if (didDrag) {
+                                                didDrag = false
+                                                suppressNextClick = true
+                                                const moved = root.finishExerciseDrag()
+                                                if (!moved) {
+                                                    Qt.callLater(() => {
+                                                        if (exInspectMouseArea)
+                                                            exInspectMouseArea.suppressNextClick = false
+                                                    })
+                                                }
+                                            }
+                                        }
+                                        onClicked: mouse => {
+                                            if (suppressNextClick) {
+                                                suppressNextClick = false
+                                                return
+                                            }
+                                            root.handleChecklistItemClick(
+                                                exRow.modelData,
+                                                exRow.index,
+                                                mouse ? mouse.modifiers : pressModifiers
+                                            )
+                                        }
+                                        onCanceled: {
+                                            preventStealing = false
+                                            suppressNextClick = false
+                                            if (didDrag) {
+                                                didDrag = false
+                                                root.cancelExerciseDrag()
+                                            }
+                                        }
                                     }
                                 }
 
@@ -2694,7 +3141,7 @@ Item {
                             Flow {
                                 visible: (exRow.modelData.sets ?? 0) >= 1 && (exRow.modelData.sets ?? 0) <= 8
                                 Layout.fillWidth: true
-                                Layout.leftMargin: 36
+                                Layout.leftMargin: root.dragReorderEnabled ? 52 : 36
                                 spacing: 4
 
                                 Repeater {

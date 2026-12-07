@@ -496,18 +496,91 @@ const backdatedTrend = bm.analyzeTrend(
 assert.strictEqual(backdatedTrend.daysBetween, 19);
 assert.strictEqual(backdatedTrend.recommendedIntervalMet, true);
 
-// 12. ExerciseDemoEngine archetype resolution (never fooled by equipment or incline prefix)
+// 12. ExerciseDemoEngine archetype resolution (48 archetypes, never fooled by equipment or incline prefix)
 const demoCode = fs.readFileSync(process.argv[3], "utf8").replace(/^\.pragma\s+library\s*$/m, "");
 const demoCtx = { console, Math, Date, Array, Object, String, Number, Boolean, RegExp };
 vm.createContext(demoCtx);
 vm.runInContext(demoCode, demoCtx, { filename: "ExerciseDemoEngine.js" });
+assert.strictEqual(Object.keys(demoCtx.ARCHETYPES).length, 48, "Expected 48 demo archetypes");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Curl", category: "strength", equipment: "dumbbell" }), "bicep_curl");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Y-Raise", category: "strength", equipment: "dumbbell" }), "lateral_raise");
-assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Dumbbell Incline Row", category: "strength", equipment: "dumbbell" }), "row_bent");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Dumbbell Incline Row", category: "strength", equipment: "dumbbell" }), "dumbbell_row_bent");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Barbell Incline Bench Pull", category: "strength", equipment: "barbell" }), "row_bent");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bodyweight Flyes", category: "strength", equipment: "e-z curl bar" }), "chest_fly");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Incline Dumbbell Press", category: "strength", equipment: "dumbbell" }), "incline_press");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Custom Machine Foo", category: "strength", primaryMuscles: ["quadriceps"] }), "squat");
 assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Custom Machine Bar", category: "strength", primaryMuscles: ["hamstrings"] }), "leg_curl_nordic");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "One-Arm Dumbbell Row", category: "strength", equipment: "dumbbell" }), "one_arm_dumbbell_row");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "One arm dumbell row", category: "strength", equipment: "dumbbell" }), "one_arm_dumbbell_row");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Single-Arm Dumbbell Row", category: "strength", equipment: "dumbbell" }), "one_arm_dumbbell_row");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Barbell Back Squat", category: "strength", equipment: "barbell" }), "barbell_squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Goblet Squat", category: "strength", equipment: "dumbbell" }), "goblet_squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bodyweight Squat", category: "strength", equipment: "body only" }), "squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Weighted Pull Ups", category: "strength", equipment: "other" }), "pullup_lat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Push-Ups - Close Triceps Position", category: "strength", equipment: "body only" }), "pushup");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Reverse Triceps Bench Press", category: "strength", equipment: "barbell" }), "bench_press");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Front Dumbbell Raise", category: "strength", equipment: "dumbbell" }), "front_raise");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Calf-Machine Shoulder Shrug", category: "strength", equipment: "machine" }), "shrug");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Jerk Dip Squat", category: "strength", equipment: "barbell" }), "barbell_squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Back Flyes - With Bands", category: "strength", equipment: "bands" }), "rear_delt_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Band Pull Apart", category: "strength", equipment: "bands" }), "rear_delt_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bent-Arm Dumbbell Pullover", category: "strength", equipment: "dumbbell" }), "dumbbell_pullover");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Cable Deadlifts", category: "strength", equipment: "cable" }), "deadlift");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Lying Close-Grip Barbell Triceps Extension Behind The Head", category: "strength", equipment: "barbell" }), "skull_crusher");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Standing Dumbbell Triceps Extension", category: "strength", equipment: "dumbbell" }), "overhead_tricep_extension");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Tricep Dumbbell Kickback", category: "strength", equipment: "dumbbell" }), "tricep_kickback");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "One-Legged Cable Kickback", category: "strength", equipment: "cable" }), "hip_thrust");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Dumbbell Bench Press", category: "strength", equipment: "dumbbell" }), "dumbbell_bench_press");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Arnold Dumbbell Press", category: "strength", equipment: "dumbbell" }), "dumbbell_shoulder_press");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Barbell Curl", category: "strength", equipment: "barbell" }), "barbell_curl");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "EZ-Bar Curl", category: "strength", equipment: "e-z curl bar" }), "barbell_curl");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bent Over Two-Dumbbell Row", category: "strength", equipment: "dumbbell" }), "dumbbell_row_bent");
+// Stretching / SMR / bodyweight / oblique / compound edge cases from full 898-exercise vault audit
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Tricep Side Stretch", category: "stretching", equipment: "None", primaryMuscles: ["triceps"] }), "mobility_stretch");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Lower Back Curl", category: "stretching", equipment: "body only", primaryMuscles: ["abdominals"] }), "mobility_stretch");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Runner's Stretch", category: "stretching", equipment: "None", primaryMuscles: ["hamstrings"] }), "mobility_stretch");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Side Bridge", category: "strength", equipment: "body only", primaryMuscles: ["abdominals"] }), "plank_hold");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Body-Up", category: "strength", equipment: "body only", primaryMuscles: ["triceps"] }), "pushup");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Body Tricep Press", category: "strength", equipment: "body only", primaryMuscles: ["triceps"] }), "pushup");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Isometric Wipers", category: "strength", equipment: "body only", primaryMuscles: ["chest"] }), "pushup");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Oblique Crunches - On The Floor", category: "strength", equipment: "body only", primaryMuscles: ["abdominals"] }), "crunch_situp");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Alternate Heel Touchers", category: "strength", equipment: "body only", primaryMuscles: ["abdominals"] }), "crunch_situp");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Reverse Flyes With External Rotation", category: "strength", equipment: "dumbbell", primaryMuscles: ["shoulders"] }), "rear_delt_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Cable Rope Rear-Delt Rows", category: "strength", equipment: "cable", primaryMuscles: ["shoulders"] }), "rear_delt_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Upright Cable Row", category: "strength", equipment: "cable", primaryMuscles: ["traps"] }), "lateral_raise");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "T-Bar Row with Handle", category: "strength", equipment: "barbell", primaryMuscles: ["middle back"] }), "row_bent");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Gironda Sternum Chins", category: "strength", equipment: "other", primaryMuscles: ["lats"] }), "pullup_lat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Bodyweight Mid Row", category: "strength", equipment: "other", primaryMuscles: ["middle back"] }), "inverted_row");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Lying Close-Grip Barbell Triceps Press To Chin", category: "strength", equipment: "e-z curl bar", primaryMuscles: ["triceps"] }), "skull_crusher");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Decline Barbell Bench Press", category: "strength", equipment: "barbell", primaryMuscles: ["chest"] }), "bench_press");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Squat with Bands", category: "powerlifting", equipment: "barbell", primaryMuscles: ["quadriceps"] }), "barbell_squat");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Cable Iron Cross", category: "strength", equipment: "cable", primaryMuscles: ["chest"] }), "chest_fly");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Scissors Jump", category: "plyometrics", equipment: "body only", primaryMuscles: ["quadriceps"] }), "cardio_run_cycle");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Knee/Hip Raise On Parallel Bars", category: "strength", equipment: "other", primaryMuscles: ["abdominals"] }), "leg_raise_dragon");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "One-Arm Side Laterals", category: "strength", equipment: "dumbbell", primaryMuscles: ["shoulders"] }), "lateral_raise");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Dumbbell Raise", category: "strength", equipment: "dumbbell", primaryMuscles: ["shoulders"] }), "front_raise");
+assert.strictEqual(demoCtx.resolveArchetypeKey({ name: "Standing Bent-Over One-Arm Dumbbell Triceps Extension", category: "strength", equipment: "dumbbell", primaryMuscles: ["triceps"] }), "tricep_kickback");
+
+// 12b. Drag-to-reorder engine semantics (single, multi-selected block, boundaries & no-op)
+let rState = ctx.applyRoutineTemplate(ctx.createEmptyState(), today, "push", true);
+const rIds = rState.days[today].exercises.map(e => e.id);
+assert.ok(rIds.length === 4, "Push template expected 4 exercises for reorder tests");
+// Move index 0 to index 2 (after original index 2 -> pre-removal slot 3)
+const rDown = ctx.reorderExercises(rState, today, [rIds[0]], 3);
+assert.strictEqual(rDown.moved, true);
+assert.strictEqual(JSON.stringify(rDown.state.days[today].exercises.map(e => e.id)), JSON.stringify([rIds[1], rIds[2], rIds[0], rIds[3]]));
+// Move index 3 up to index 0 via reorderExercise
+const rUp = ctx.reorderExercise(rState, today, rIds[3], 0);
+assert.strictEqual(JSON.stringify(rUp.days[today].exercises.map(e => e.id)), JSON.stringify([rIds[3], rIds[0], rIds[1], rIds[2]]));
+// Move multi-selected [0, 2] as a block to end (slot 4), preserving relative order
+const rMulti = ctx.reorderExercises(rState, today, [rIds[2], rIds[0]], 4);
+assert.strictEqual(rMulti.moved, true);
+assert.strictEqual(JSON.stringify(rMulti.state.days[today].exercises.map(e => e.id)), JSON.stringify([rIds[1], rIds[3], rIds[0], rIds[2]]));
+// No-op drops (slot 1 or slot 2 for item 1, empty ids, out-of-bounds clamp) must report moved=false
+assert.strictEqual(ctx.reorderExercises(rState, today, [rIds[1]], 1).moved, false);
+assert.strictEqual(ctx.reorderExercises(rState, today, [rIds[1]], 2).moved, false);
+assert.strictEqual(ctx.reorderExercises(rState, today, [], 2).moved, false);
+assert.strictEqual(ctx.reorderExercises(rState, today, rIds, 0).moved, false);
 
 // 13. BodyMannequin3DEngine male hip hiding + zero overlapping measurement pills
 const manCode = fs.readFileSync(process.argv[4], "utf8").replace(/^\.pragma\s+library\s*$/m, "");
@@ -980,6 +1053,11 @@ def run_qml_memory_and_timer_contract_checks() -> None:
     # Removed long composition info popup & persistent top profile bar must stay absent in Body3DMetricsPanel.qml
     for forbidden_b3d in ("compInfoMouse", "ACSM_STATIC_GUIDE", "NAVY_UNCERTAINTY_NOTE", "ADULT_EXEMPTION_NOTE", "body3dProfileBar"):
         assert forbidden_b3d not in body3d_qml, f"Removed Body3D element reappeared: {forbidden_b3d}"
+
+    # ExerciseDemoEngine.js mirror parity between exercises_tracker and nexus
+    ex_demo_js = ROOT / "plugins/exercises_tracker/modules/dashboard/components/ExerciseDemoEngine.js"
+    nx_demo_js = ROOT / "plugins/nexus/modules/nexus/components/ExerciseDemoEngine.js"
+    assert ex_demo_js.read_bytes() == nx_demo_js.read_bytes(), "ExerciseDemoEngine.js out of sync between exercises_tracker and nexus"
 
 
 def main() -> None:

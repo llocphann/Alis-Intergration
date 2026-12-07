@@ -6,18 +6,18 @@ with cohesive matte **Clay Equipment** materials (cool slate-blue & stone-slate 
 roughness `0.64–0.72`) so Body and Equipment remain unmistakably distinct while sharing
 the exact same sculptural clay aesthetic as `BodyMannequin3DCanvas`.
 
-Each of the 36 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
+Each of the 48 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
 rigs at native HD `768×600` (`4×3`, `12` frames) and packed 2-per-atlas (`3072×3600`,
-`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..17}.webp` /
-`female_atlas_{0..17}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
-(`*_mask_{0..17}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
+`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..23}.webp` /
+`female_atlas_{0..23}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
+(`*_mask_{0..23}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
 tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Human Mannequins & Internal Skeletons
 - **Assets:** Blender Studio Human Base Meshes v1.4.1 (`GEO-body_male_realistic`, `GEO-body_female_realistic`)
 - **License:** CC0 1.0 Public Domain
 - **URL:** <https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip>
-- **Internal Skeleton & Rigging:** Non-interactive 30-bone symmetrical anatomical skeletons (`scripts/blender/human_skeleton_3d.py`, hidden from render & UI) with Linear-Blend Skinning + base-cage Delta-Mush `CORRECTIVE_SMOOTH`, gender-tailored joint sampling & topology-smoothed weights, dual twist bones, zero-twist ankles, finger/thumb grip articulation, and swing-twist 2-bone IK (`scripts/blender/exercise_poses_3d.py`).
+- **Internal Skeleton & Rigging:** Non-interactive 30-bone symmetrical anatomical skeletons (`scripts/blender/human_skeleton_3d.py`, hidden from render & UI) with Linear-Blend Skinning + base-cage Delta-Mush `CORRECTIVE_SMOOTH`, gender-tailored joint sampling & topology-smoothed weights, dual twist bones, zero-twist ankles, multi-joint (`MCP+PIP+DIP+Thumb`) closed-fist grip articulation (`GripHalf`/`GripFist` Shape Keys + bar-axis alignment & `<2mm` contact pinning), and swing-twist 2-bone IK (`scripts/blender/exercise_poses_3d.py`).
 
 ## Online 3D Equipment Sources & Blender Optimizations
 1. **Dumbbell** by CreativeTrio — **CC0 1.0 Public Domain** (<https://poly.pizza/m/PW9q10xh5g>)
@@ -35,5 +35,5 @@ tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Regeneration Command
 ```bash
-/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --threads 3 --resume
+/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --workers 3 --threads 3 --min-free-ram-gb 5.0 --resume
 ```

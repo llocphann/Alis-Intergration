@@ -2,19 +2,21 @@
 """Build 3D exercise demo packed sprite atlases, anatomical muscle masks, pilot compat WebPs,
 calibrated anchors, SOURCE.md attribution, and Exercises Tracker / Nexus mirrors for Male & Female.
 
-Runs parallel/resumable short-lived Blender subprocesses (`nice -n 19`) to render
-768x600 HD EEVEE beauty frames and pixel-exact Cycles muscle masks.
+Runs parallel/resumable short-lived Blender subprocesses with RAM headroom guard (`--min-free-ram-gb`,
+default 5.0 GB free) to render 768x600 HD EEVEE beauty frames and pixel-exact Cycles muscle masks.
 Packs 2 archetypes vertically per 3072x3600 WebP atlas (atlasGrid=[4,6], rowOffset={0,3})
 to keep combined package file inventory compact (<= 512 files total across all plugins).
 """
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from PIL import Image, ImageDraw
@@ -66,6 +68,19 @@ ALL_ARCHETYPES: tuple[str, ...] = (
     "pistol_squat",
     "handstand_pushup",
     "l_sit",
+    # Expanded gym & dumbbell/barbell specialist archetypes (atlases 18..23)
+    "one_arm_dumbbell_row",
+    "barbell_squat",
+    "goblet_squat",
+    "dumbbell_bench_press",
+    "dumbbell_shoulder_press",
+    "barbell_curl",
+    "dumbbell_row_bent",
+    "rear_delt_fly",
+    "overhead_tricep_extension",
+    "tricep_kickback",
+    "front_raise",
+    "dumbbell_pullover",
 )
 
 PILOT_EXERCISES: dict[str, str] = {
@@ -85,18 +100,18 @@ with cohesive matte **Clay Equipment** materials (cool slate-blue & stone-slate 
 roughness `0.64–0.72`) so Body and Equipment remain unmistakably distinct while sharing
 the exact same sculptural clay aesthetic as `BodyMannequin3DCanvas`.
 
-Each of the 36 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
+Each of the 48 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
 rigs at native HD `768×600` (`4×3`, `12` frames) and packed 2-per-atlas (`3072×3600`,
-`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..17}.webp` /
-`female_atlas_{0..17}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
-(`*_mask_{0..17}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
+`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..23}.webp` /
+`female_atlas_{0..23}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
+(`*_mask_{0..23}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
 tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Human Mannequins & Internal Skeletons
 - **Assets:** Blender Studio Human Base Meshes v1.4.1 (`GEO-body_male_realistic`, `GEO-body_female_realistic`)
 - **License:** CC0 1.0 Public Domain
 - **URL:** <https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip>
-- **Internal Skeleton & Rigging:** Non-interactive 30-bone symmetrical anatomical skeletons (`scripts/blender/human_skeleton_3d.py`, hidden from render & UI) with Linear-Blend Skinning + base-cage Delta-Mush `CORRECTIVE_SMOOTH`, gender-tailored joint sampling & topology-smoothed weights, dual twist bones, zero-twist ankles, finger/thumb grip articulation, and swing-twist 2-bone IK (`scripts/blender/exercise_poses_3d.py`).
+- **Internal Skeleton & Rigging:** Non-interactive 30-bone symmetrical anatomical skeletons (`scripts/blender/human_skeleton_3d.py`, hidden from render & UI) with Linear-Blend Skinning + base-cage Delta-Mush `CORRECTIVE_SMOOTH`, gender-tailored joint sampling & topology-smoothed weights, dual twist bones, zero-twist ankles, multi-joint (`MCP+PIP+DIP+Thumb`) closed-fist grip articulation (`GripHalf`/`GripFist` Shape Keys + bar-axis alignment & `<2mm` contact pinning), and swing-twist 2-bone IK (`scripts/blender/exercise_poses_3d.py`).
 
 ## Online 3D Equipment Sources & Blender Optimizations
 1. **Dumbbell** by CreativeTrio — **CC0 1.0 Public Domain** (<https://poly.pizza/m/PW9q10xh5g>)
@@ -114,9 +129,45 @@ tints each exercise's Primary and Secondary muscles using the active Alis theme.
 
 ## Regeneration Command
 ```bash
-/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --threads 3 --resume
+/home/llocphann/.local/share/alis/wallfx-venv/venv/bin/python scripts/build-demo3d-pilot.py --gender both --engine eevee --width 768 --height 600 --samples 32 --workers 3 --threads 3 --min-free-ram-gb 5.0 --resume
 ```
 """
+
+
+def _available_ram_gb() -> float:
+    """Return available system memory in GiB from /proc/meminfo (or 99.0 if unavailable)."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                kb = int(line.split()[1])
+                return kb / (1024.0 * 1024.0)
+    except Exception:
+        pass
+    return 99.0
+
+
+def _prewarm_rig_cache(blender_bin: Path, bundle_path: Path, rig_cache_dir: Path, genders: list[str], log_file: Path) -> None:
+    """Build v6 male/female rig caches once serially so parallel workers never race writing cache files."""
+    rig_cache_dir.mkdir(parents=True, exist_ok=True)
+    missing = [g for g in genders if not (rig_cache_dir / f"rigged_{g}_v6.blend").is_file()]
+    if not missing:
+        return
+    expr = (
+        "import sys; from pathlib import Path; "
+        f"sys.path.insert(0, {str(ROOT / 'scripts/blender')!r}); "
+        "import render_exercise_demo3d as red; "
+        f"for g in {missing!r}: red._load_or_build_rigged_body({str(bundle_path)!r}, Path({str(rig_cache_dir)!r}), gender=g)"
+    )
+    print(f"PREWARM_RIG_CACHE genders={missing}", flush=True)
+    with log_file.open("a", encoding="utf-8") as log_fp:
+        proc = subprocess.run(
+            [str(blender_bin), "--background", "--factory-startup", "--threads", "4", "--python-expr", expr],
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed prewarming rig cache for {missing} (rc={proc.returncode}, see {log_file})")
 
 
 def _round_nested(val, dec: int = 3):
@@ -309,15 +360,18 @@ def main() -> int:
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     parser.add_argument("--gender", type=str, default="both", choices=("male", "female", "both"))
     parser.add_argument("--exercises", type=str, default=",".join(ALL_ARCHETYPES))
-    parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_demo3d_v5"))
+    parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_demo3d_v6"))
     parser.add_argument("--rig-cache-dir", type=Path, default=Path("/tmp/alis_demo3d_rig_cache"))
-    parser.add_argument("--sheet-dir", type=Path, default=Path("/tmp/alis_demo3d_sheets_v5"))
+    parser.add_argument("--sheet-dir", type=Path, default=Path("/tmp/alis_demo3d_sheets_v6"))
     parser.add_argument("--log-file", type=Path, default=Path("/tmp/alis_blender_demo3d.log"))
     parser.add_argument("--frames", type=int, default=12)
     parser.add_argument("--width", type=int, default=768)
     parser.add_argument("--height", type=int, default=600)
     parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--threads", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=3, help="Concurrent Blender worker processes")
+    parser.add_argument("--nice", type=int, default=5, help="Process nice value (0-19; lower uses more CPU)")
+    parser.add_argument("--min-free-ram-gb", type=float, default=5.0, help="Pause launching new workers if MemAvailable falls below this GiB")
     parser.add_argument("--engine", type=str, default="eevee", choices=("eevee", "cycles"))
     parser.add_argument("--frame-indices", type=str, default="")
     parser.add_argument("--extract-existing-male", action="store_true")
@@ -345,44 +399,94 @@ def main() -> int:
     t_start = time.time()
     if not args.skip_render and not args.pack_only:
         args.log_file.parent.mkdir(parents=True, exist_ok=True)
-        with args.log_file.open("a", encoding="utf-8") as log_fp:
-            for g in genders:
-                g_work = work_dir / g
-                g_work.mkdir(parents=True, exist_ok=True)
-                for idx, ex_id in enumerate(req_ids, 1):
-                    ex_dir = g_work / ex_id
-                    if args.resume and (ex_dir / "meta.json").is_file() and all(
-                        (ex_dir / f"frame_{i:02d}.png").is_file() and (ex_dir / f"mask_{i:02d}.png").is_file()
-                        for i in range(args.frames)
-                    ):
-                        print(f"[{g} {idx:02d}/{len(req_ids):02d}] CACHED {ex_id}", flush=True)
-                        continue
+        _prewarm_rig_cache(blender_bin, bundle_path, rig_cache_dir, genders, args.log_file)
+        jobs: list[tuple[str, int, str]] = []
+        for g in genders:
+            g_work = work_dir / g
+            g_work.mkdir(parents=True, exist_ok=True)
+            for idx, ex_id in enumerate(req_ids, 1):
+                ex_dir = g_work / ex_id
+                if args.resume and (ex_dir / "meta.json").is_file() and all(
+                    (ex_dir / f"frame_{i:02d}.png").is_file() and (ex_dir / f"mask_{i:02d}.png").is_file()
+                    for i in range(args.frames)
+                ):
+                    print(f"[{g} {idx:02d}/{len(req_ids):02d}] CACHED {ex_id}", flush=True)
+                    continue
+                jobs.append((g, idx, ex_id))
 
-                    cmd = [
-                        "nice", "-n", "19", str(blender_bin),
-                        "--background", "--factory-startup",
-                        "--threads", str(args.threads),
-                        "--python", str(RENDER_SCRIPT),
-                        "--",
-                        "--gender", g,
-                        "--bundle", str(bundle_path),
-                        "--rig-cache-dir", str(rig_cache_dir),
-                        "--exercises", ex_id,
-                        "--work-dir", str(g_work),
-                        "--frames", str(args.frames),
-                        "--width", str(args.width),
-                        "--height", str(args.height),
-                        "--samples", str(args.samples),
-                        "--threads", str(args.threads),
-                        "--engine", str(args.engine),
-                    ]
-                    if args.frame_indices.strip():
-                        cmd.extend(["--frame-indices", args.frame_indices.strip()])
-                    proc = subprocess.run(cmd, stdout=log_fp, stderr=subprocess.STDOUT, check=False)
+        if jobs:
+            workers = max(1, int(args.workers))
+            nice_val = max(0, min(19, int(args.nice)))
+            min_ram_gb = max(1.0, float(args.min_free_ram_gb))
+            log_lock = threading.Lock()
+            ram_lock = threading.Lock()
+            abort_ev = threading.Event()
+            done_count = 0
+            total_jobs = len(jobs)
+
+            def _run_job(job: tuple[str, int, str]) -> tuple[str, str, int]:
+                nonlocal done_count
+                g, idx, ex_id = job
+                if abort_ev.is_set():
+                    return (g, ex_id, 0)
+                with ram_lock:
+                    while not abort_ev.is_set() and _available_ram_gb() < min_ram_gb:
+                        time.sleep(0.75)
+                if abort_ev.is_set():
+                    return (g, ex_id, 0)
+                g_work = work_dir / g
+                cmd = [
+                    "nice", "-n", str(nice_val), str(blender_bin),
+                    "--background", "--factory-startup",
+                    "--threads", str(args.threads),
+                    "--python", str(RENDER_SCRIPT),
+                    "--",
+                    "--gender", g,
+                    "--bundle", str(bundle_path),
+                    "--rig-cache-dir", str(rig_cache_dir),
+                    "--exercises", ex_id,
+                    "--work-dir", str(g_work),
+                    "--frames", str(args.frames),
+                    "--width", str(args.width),
+                    "--height", str(args.height),
+                    "--samples", str(args.samples),
+                    "--threads", str(args.threads),
+                    "--engine", str(args.engine),
+                ]
+                if args.frame_indices.strip():
+                    cmd.extend(["--frame-indices", args.frame_indices.strip()])
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                with log_lock:
+                    with args.log_file.open("a", encoding="utf-8") as log_fp:
+                        log_fp.write(f"\n=== JOB gender={g} ex={ex_id} rc={proc.returncode} ===\n")
+                        if proc.stdout:
+                            log_fp.write(proc.stdout)
+                        if proc.stderr:
+                            log_fp.write(proc.stderr)
                     if proc.returncode != 0:
-                        print(f"BLENDER_DEMO3D_FAILED gender={g} ex={ex_id} rc={proc.returncode} see {args.log_file}", file=sys.stderr)
-                        return proc.returncode
-                    print(f"[{g} {idx:02d}/{len(req_ids):02d}] RENDERED {ex_id:18s} elapsed={time.time() - t_start:.1f}s", flush=True)
+                        abort_ev.set()
+                        print(f"BLENDER_DEMO3D_FAILED gender={g} ex={ex_id} rc={proc.returncode} see {args.log_file}", file=sys.stderr, flush=True)
+                    else:
+                        done_count += 1
+                        avail = _available_ram_gb()
+                        print(
+                            f"[{done_count:02d}/{total_jobs:02d} {g} {idx:02d}/{len(req_ids):02d}] RENDERED {ex_id:26s} "
+                            f"elapsed={time.time() - t_start:.1f}s freeRAM={avail:.1f}GiB",
+                            flush=True,
+                        )
+                return (g, ex_id, proc.returncode)
+
+            print(
+                f"RENDER_POOL_START jobs={total_jobs} workers={workers} threads={args.threads} "
+                f"nice={nice_val} minFreeRam={min_ram_gb:.1f}GiB availRam={_available_ram_gb():.1f}GiB",
+                flush=True,
+            )
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(_run_job, j) for j in jobs]
+                for fut in as_completed(futs):
+                    _g, _ex_id, rc = fut.result()
+                    if rc != 0:
+                        return rc
 
     if args.render_only or args.frame_indices.strip():
         return 0

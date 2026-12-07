@@ -938,6 +938,63 @@ function moveExercise(state, dateStr, exerciseId, delta) {
     return next;
 }
 
+function reorderExercises(state, dateStr, exerciseIds, insertIndex) {
+    var next = cloneState(state);
+    if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        return { state: next, moved: false };
+    var dk = formatDateStr(dateStr);
+    var day = next.days[dk];
+    if (!day || !Array.isArray(day.exercises) || day.exercises.length < 2)
+        return { state: next, moved: false };
+    var idSet = {};
+    for (var i = 0; i < exerciseIds.length; i++)
+        idSet[String(exerciseIds[i])] = true;
+    var rawSlot = Math.max(0, Math.min(day.exercises.length, Math.trunc(Number(insertIndex) || 0)));
+    var moving = [];
+    var remaining = [];
+    var removedBeforeSlot = 0;
+    for (var j = 0; j < day.exercises.length; j++) {
+        var ex = day.exercises[j];
+        if (idSet[String(ex.id)]) {
+            moving.push(ex);
+            if (j < rawSlot)
+                removedBeforeSlot++;
+        } else {
+            remaining.push(ex);
+        }
+    }
+    if (moving.length === 0 || remaining.length === 0)
+        return { state: next, moved: false };
+    var targetPos = Math.max(0, Math.min(remaining.length, rawSlot - removedBeforeSlot));
+    var reordered = remaining.slice(0, targetPos).concat(moving, remaining.slice(targetPos));
+    var changed = false;
+    for (var k = 0; k < day.exercises.length; k++) {
+        if (day.exercises[k].id !== reordered[k].id) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed)
+        return { state: next, moved: false };
+    day.exercises = reordered;
+    return { state: next, moved: true };
+}
+
+function reorderExercise(state, dateStr, exerciseId, toIndex) {
+    var dk = formatDateStr(dateStr);
+    var day = state && state.days && state.days[dk];
+    if (!day || !Array.isArray(day.exercises) || day.exercises.length < 2)
+        return cloneState(state);
+    var curIdx = day.exercises.findIndex(function(ex) { return ex.id === exerciseId; });
+    if (curIdx < 0)
+        return cloneState(state);
+    var clampedTo = Math.max(0, Math.min(day.exercises.length - 1, Math.trunc(Number(toIndex) || 0)));
+    if (clampedTo === curIdx)
+        return cloneState(state);
+    var slot = clampedTo > curIdx ? (clampedTo + 1) : clampedTo;
+    return reorderExercises(state, dateStr, [exerciseId], slot).state;
+}
+
 function updateDayMetadata(state, dateStr, patch) {
     var next = cloneState(state);
     var dk = formatDateStr(dateStr);

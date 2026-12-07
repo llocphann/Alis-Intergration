@@ -600,6 +600,11 @@ def build_internal_skeleton(
     cs.smooth_type = "LENGTH_WEIGHTED"
     cs.use_only_smooth = False
     cs.rest_source = "BIND"
+    # Exclude distal fingers & thumb from CorrectiveSmooth so multi-joint GripFist Shape Keys
+    # preserve razor-crisp closed knuckles & wrapped fingertips around bars/dumbbells!
+    cs_excl = _build_grip_shape_keys_and_cs_mask(body, arm_obj, gender=gender)
+    cs.vertex_group = cs_excl
+    cs.invert_vertex_group = True
     # Place CorrectiveSmooth at index 1 (immediately after ARMATURE, BEFORE MULTIRES) so Delta Mush
     # operates on the 10.5k base cage with strong anatomical crease smoothing and zero bind mismatch!
     bpy.context.view_layer.objects.active = body
@@ -613,10 +618,152 @@ def build_internal_skeleton(
     return arm_obj
 
 
-def add_mask_deform_modifiers(mask_obj: bpy.types.Object, arm_obj: bpy.types.Object) -> None:
-    """Attach matching LBS ARMATURE + Delta-Mush CORRECTIVE_SMOOTH to mask companion mesh."""
+def _build_grip_shape_keys_and_cs_mask(
+    mesh_obj: bpy.types.Object,
+    arm_obj: bpy.types.Object,
+    gender: str = "male",
+) -> str:
+    """Build anatomical multi-joint (MCP+PIP+DIP+Thumb) GripHalf & GripFist Shape Keys for L/R hands.
+
+    Evaluates in rest pose before Armature so closed fists wrap 360 deg around cylindrical bars,
+    dumbbells, kettlebells & handles cleanly while keeping exact 30-bone rig count & zero tearing.
+    """
+    is_female = str(gender or "").strip().lower() == "female"
+    mesh = mesh_obj.data
+    if mesh.shape_keys is None:
+        mesh_obj.shape_key_add(name="Basis", from_mix=False)
+
+    # Create or reset non-bone CorrectiveSmooth exclusion mask for distal fingers/thumb
+    cs_mask_name = "_CS_ExcludeFist"
+    if cs_mask_name in mesh_obj.vertex_groups:
+        mesh_obj.vertex_groups.remove(mesh_obj.vertex_groups[cs_mask_name])
+    cs_vg = mesh_obj.vertex_groups.new(name=cs_mask_name)
+
+    vgroups = {vg.index: vg.name for vg in mesh_obj.vertex_groups}
+    # Precompute hand/finger/thumb vertex bone weights
+    hand_weights: dict[str, dict[int, float]] = {}
+    for side in ("L", "R"):
+        for bn in (f"hand.{side}", f"fingers.{side}", f"thumb.{side}"):
+            hand_weights[bn] = {}
+    for v in mesh.vertices:
+        for g in v.groups:
+            bn = vgroups.get(g.group, "")
+            if bn in hand_weights and g.weight > 1e-4:
+                hand_weights[bn][v.index] = float(g.weight)
+
+    def _rot_around(pt: Vector, origin: Vector, axis: Vector, rad: float) -> Vector:
+        return origin + (Quaternion(axis, rad) @ (pt - origin))
+
+    for side, s in (("L", 1.0), ("R", -1.0)):
+        hb = arm_obj.data.bones[f"hand.{side}"]
+        fb = arm_obj.data.bones[f"fingers.{side}"]
+        tb = arm_obj.data.bones[f"thumb.{side}"]
+        hm = hb.matrix_local.to_3x3().normalized()
+        hx = hm.col[0].normalized()   # L: dorsum, R: palm
+        hy = hm.col[1].normalized()   # wrist -> knuckles -> fingertips
+        hz = hm.col[2].normalized()   # thumb(-Z) -> pinky(+Z)
+        palm_in = (-hx if side == "L" else hx).normalized()
+        kn = hb.tail_local.copy()
+        f_len = max(0.055, (fb.tail_local - fb.head_local).length)
+        pip_y = f_len * 0.44
+        dip_y = f_len * 0.74
+        # Joint axis for curling fingers INWARD toward palm:
+        # On L (s=+1): Quaternion(hz, +rad) rotates hy toward -hx = palm_in.
+        # On R (s=-1): Quaternion(hz, -rad) rotates hy toward +hx = palm_in.
+        curl_axis = (hz * s).normalized()
+
+        # Thumb CMC pivot just inside base of thenar eminence
+        th_base = tb.head_local.copy() - palm_in * 0.004 + hz * 0.008
+
+        sk_half = mesh_obj.shape_key_add(name=f"GripHalf.{side}", from_mix=False)
+        sk_fist = mesh_obj.shape_key_add(name=f"GripFist.{side}", from_mix=False)
+        sk_half.value = 0.0
+        sk_fist.value = 0.0
+
+        f_map = hand_weights[f"fingers.{side}"]
+        t_map = hand_weights[f"thumb.{side}"]
+        h_map = hand_weights[f"hand.{side}"]
+
+        # Finger curl angles (MCP, PIP, DIP) in degrees for Half (relaxed) and Fist (tight bar wrap)
+        # Note: female fingers are slightly longer (0.078m vs 0.071m), so slightly tighter PIP wraps snugly
+        pip_fist = 92.0 if is_female else 88.0
+        configs = (
+            (sk_half, 36.0, 44.0, 22.0, 32.0, 14.0),
+            (sk_fist, 76.0, pip_fist, 46.0, 66.0, 28.0),
+        )
+
+        for v in mesh.vertices:
+            vi = v.index
+            wf = f_map.get(vi, 0.0)
+            wt = t_map.get(vi, 0.0)
+            wh = h_map.get(vi, 0.0)
+            if wf < 1e-4 and wt < 1e-4 and wh < 1e-4:
+                continue
+
+            co = v.co.copy()
+            rel = co - kn
+            p_dist = rel.dot(hy)
+            p_pinky = rel.dot(hz)
+
+            # Determine finger vs thumb blend strictly from weights + anatomical coordinate split
+            is_thumb_region = wt > 0.05 and p_dist < 0.008 and p_pinky < -0.028
+            is_finger_region = (wf > 0.02 or p_dist > -0.004) and not is_thumb_region and (wf + wh > 0.25)
+
+            if is_finger_region:
+                # Smooth ramp across MCP knuckle crease so knuckle skin bends cleanly without pinching
+                w_mcp = _smoothstep(-0.006, 0.008, p_dist) * _smoothstep(0.0, 0.20, wf + max(0.0, p_dist * 15.0))
+                w_pip = _smoothstep(pip_y - 0.008, pip_y + 0.008, p_dist) * w_mcp
+                w_dip = _smoothstep(dip_y - 0.007, dip_y + 0.007, p_dist) * w_mcp
+                if w_mcp > 1e-3:
+                    cs_vg.add([vi], min(1.0, w_mcp), "REPLACE")
+                    for sk_block, mcp_d, pip_d, dip_d, _th_opp, _th_add in configs:
+                        p = co.copy()
+                        # 1. MCP rotation around knuckle crease
+                        mcp_orig = kn + hz * p_pinky
+                        p = _rot_around(p, mcp_orig, curl_axis, math.radians(mcp_d * w_mcp))
+                        # 2. PIP rotation around transformed PIP crease
+                        if w_pip > 1e-3:
+                            pip_orig = _rot_around(kn + hy * pip_y + hz * p_pinky, mcp_orig, curl_axis, math.radians(mcp_d))
+                            p = _rot_around(p, pip_orig, curl_axis, math.radians(pip_d * w_pip))
+                        # 3. DIP rotation around transformed DIP crease
+                        if w_dip > 1e-3:
+                            pip_orig = _rot_around(kn + hy * pip_y + hz * p_pinky, mcp_orig, curl_axis, math.radians(mcp_d))
+                            dip_orig0 = _rot_around(kn + hy * dip_y + hz * p_pinky, mcp_orig, curl_axis, math.radians(mcp_d))
+                            dip_orig = _rot_around(dip_orig0, pip_orig, curl_axis, math.radians(pip_d))
+                            p = _rot_around(p, dip_orig, curl_axis, math.radians(dip_d * w_dip))
+                        sk_block.data[vi].co = p
+            elif is_thumb_region:
+                # Feather thumb rotation smoothly away from palm/web crease to avoid web-edge stretching
+                th_len = max(0.030, (tb.tail_local - tb.head_local).length)
+                th_dir = (tb.tail_local - tb.head_local).normalized()
+                t_along = _clamp((co - tb.head_local).dot(th_dir) / th_len, 0.0, 1.4)
+                w_th = _clamp(wt, 0.0, 1.0) * _smoothstep(-0.08, 0.35, t_along)
+                if w_th > 1e-3:
+                    cs_vg.add([vi], w_th, "REPLACE")
+                    w_ip = _smoothstep(0.48, 0.95, t_along) * w_th
+                    for sk_block, _m, _p, _d, th_opp_d, th_add_d in configs:
+                        p = co.copy()
+                        # 1. Oppose thumb forward into palm space toward bar top
+                        p = _rot_around(p, th_base, hy, s * math.radians(th_opp_d * w_th))
+                        # 2. Adduct thumb distally/inward across bar toward curled index finger
+                        p = _rot_around(p, th_base, palm_in, -s * math.radians(th_add_d * w_th))
+                        # 3. Gentle distal thumb IP flexion pressing thumb pad onto bar
+                        if w_ip > 1e-3:
+                            ip_orig = _rot_around(
+                                _rot_around(tb.head_local.lerp(tb.tail_local, 0.55), th_base, hy, s * math.radians(th_opp_d)),
+                                th_base, palm_in, -s * math.radians(th_add_d)
+                            )
+                            p = _rot_around(p, ip_orig, curl_axis, math.radians(22.0 * w_ip))
+                        sk_block.data[vi].co = p
+
+    return cs_mask_name
+
+
+def add_mask_deform_modifiers(mask_obj: bpy.types.Object, arm_obj: bpy.types.Object, gender: str = "male") -> None:
+    """Attach matching LBS ARMATURE + GripFist Shape Keys + Delta-Mush CORRECTIVE_SMOOTH to mask mesh."""
     mask_obj.parent = arm_obj
     mask_obj.matrix_parent_inverse = Matrix.Identity(4)
+    cs_excl = _build_grip_shape_keys_and_cs_mask(mask_obj, arm_obj, gender=gender)
     arm_mod = mask_obj.modifiers.new("MaskArmature", type="ARMATURE")
     arm_mod.object = arm_obj
     arm_mod.use_deform_preserve_volume = False
@@ -627,6 +774,8 @@ def add_mask_deform_modifiers(mask_obj: bpy.types.Object, arm_obj: bpy.types.Obj
     cs.smooth_type = "LENGTH_WEIGHTED"
     cs.use_only_smooth = False
     cs.rest_source = "ORCO"
+    cs.vertex_group = cs_excl
+    cs.invert_vertex_group = True
 
 
 # ---------------------------------------------------------------------------
@@ -689,6 +838,33 @@ class SkeletonPoser:
             name: m.to_quaternion() for name, m in self._rest_mat.items()
         }
 
+    def _set_grip_shape_keys(self, side: str, grip_curl: float) -> bool:
+        """Drive GripHalf & GripFist Shape Keys on rigged body & mask meshes; returns True if present."""
+        c = _clamp(grip_curl, 0.0, 1.0)
+        # Piecewise smooth blend: 0..0.45 -> Basis->GripHalf, 0.45..1.0 -> GripHalf->GripFist (zero chord shrinkage!)
+        if c <= 0.45:
+            w_half = c / 0.45
+            w_fist = 0.0
+        else:
+            t = (c - 0.45) / 0.55
+            w_half = 1.0 - t
+            w_fist = t
+        found = False
+        for obj in bpy.data.objects:
+            if obj.type != "MESH" or obj.parent is not self.arm_obj:
+                continue
+            sk_data = getattr(obj.data, "shape_keys", None)
+            if sk_data is None:
+                continue
+            kb = sk_data.key_blocks
+            kh = kb.get(f"GripHalf.{side}")
+            kf = kb.get(f"GripFist.{side}")
+            if kh is not None and kf is not None:
+                kh.value = w_half
+                kf.value = w_fist
+                found = True
+        return found
+
     def reset(self) -> None:
         self.arm_obj.location = (0.0, 0.0, 0.0)
         self.arm_obj.rotation_euler = (0.0, 0.0, 0.0)
@@ -697,6 +873,8 @@ class SkeletonPoser:
             pb.rotation_mode = "QUATERNION"
             pb.rotation_quaternion = Quaternion()
             pb.location = Vector((0.0, 0.0, 0.0))
+        for side in ("L", "R"):
+            self._set_grip_shape_keys(side, 0.0)
 
     def sync_deps(self) -> None:
         bpy.context.evaluated_depsgraph_get().update()
@@ -851,17 +1029,21 @@ class SkeletonPoser:
         h_z = (q_wr @ hz).normalized()
         self.set_bone_aim(f"hand.{side}", h_aim, h_z)
 
-        # Curl fingers cleanly INWARD toward palm (Left palm = -X -> +Z rot; Right palm = +X -> -Z rot)
-        curl_rad = math.radians(_clamp(grip_curl, 0.0, 1.0) * 86.0)
-        q_fcurl = Quaternion(h_z, s * curl_rad)
-        f_aim = (q_fcurl @ h_aim).normalized()
-        self.set_bone_aim(f"fingers.{side}", f_aim, h_z)
-
-        # Oppose thumb cleanly relative to hand orientation (exact 0 deg rest when grip_curl=0 -> zero web tearing!)
+        # Drive multi-joint anatomical GripHalf/GripFist Shape Keys (MCP+PIP+DIP+Thumb 360 deg bar wrap!)
+        # Fall back to rigid finger bone bend only if shape keys are absent on legacy rigs.
+        c = _clamp(grip_curl, 0.0, 1.0)
         hand_q = self.applied.get(f"hand.{side}", Quaternion())
-        th_curl = _clamp(grip_curl, 0.0, 1.0)
-        q_thumb_opp = Quaternion(h_aim, s * math.radians(th_curl * 40.0))
-        self.set_bone_delta(f"thumb.{side}", q_thumb_opp @ hand_q)
+        if self._set_grip_shape_keys(side, c):
+            # Keep finger/thumb bones rigidly aligned with hand so Shape Keys provide clean 3-joint curl
+            self.set_bone_aim(f"fingers.{side}", h_aim, h_z)
+            self.set_bone_delta(f"thumb.{side}", hand_q)
+        else:
+            curl_rad = math.radians(c * 86.0)
+            q_fcurl = Quaternion(h_z, s * curl_rad)
+            f_aim = (q_fcurl @ h_aim).normalized()
+            self.set_bone_aim(f"fingers.{side}", f_aim, h_z)
+            q_thumb_opp = Quaternion(h_aim, s * math.radians(c * 40.0))
+            self.set_bone_delta(f"thumb.{side}", q_thumb_opp @ hand_q)
 
     def solve_arm_ik(
         self,
@@ -874,12 +1056,16 @@ class SkeletonPoser:
         shrug_boost_deg: float = 0.0,
         protract_deg: float = 0.0,
         palm_surface_offset: float = 0.0,
+        bar_axis_world: Vector | None = None,
+        pin_grip: bool = False,
+        grip_palm_offset: float = 0.026,
+        wrist_ulnar_deg: float = 0.0,
     ) -> None:
-        """Analytical 2-bone arm IK with smooth humeral & forearm twist distribution.
+        """Analytical 2-bone arm IK with smooth humeral & forearm twist distribution and exact grip pinning.
 
-        Places the palm grip center at target_world (optionally offset by palm_surface_offset
-        along -palm_dir_world so the palm face sits flush against a bar/handle/mat), aligns
-        the elbow along elbow_pole_world, and distributes twist cleanly across twist bones.
+        Places the curled palm grip center at target_world (optionally pinned to <2mm accuracy via
+        bar_axis_world + exact palm-pocket refinement), aligns the elbow along elbow_pole_world,
+        and distributes pronation/supination cleanly across upper_arm_twist, forearm_twist & hand.
         """
         s = 1.0 if side == "L" else -1.0
         # 1. Auto-orient clavicle toward target first so shoulder pivot is physiological
@@ -905,101 +1091,126 @@ class SkeletonPoser:
         )
 
         eff_target = target_world.copy()
-        if palm_surface_offset > 0.0 and palm_dir_world is not None and palm_dir_world.length > 1e-4:
+        if not pin_grip and palm_surface_offset > 0.0 and palm_dir_world is not None and palm_dir_world.length > 1e-4:
             eff_target -= palm_dir_world.normalized() * palm_surface_offset
 
         S = self.bone_world_pt(f"upper_arm.{side}", 0.0)
-        D = eff_target - S
-        dist = D.length
-        if dist < 1e-4:
-            return
-        max_reach = max(0.08, L1 + L2 - 0.006)
-        min_reach = abs(L1 - L2) + 0.03
-        d = _clamp(dist, min_reach, max_reach)
-
-        u_dir = D / dist
-        p_proj = elbow_pole_world - u_dir * elbow_pole_world.dot(u_dir)
-        if p_proj.length < 1e-4:
-            p_proj = u_dir.cross(Vector((0.0, 0.0, 1.0)))
-            if p_proj.length < 1e-4:
-                p_proj = Vector((1.0, 0.0, 0.0))
-        v_dir = p_proj.normalized()
-
-        cos_a = _clamp((L1 * L1 + d * d - L2 * L2) / (2.0 * L1 * d), -1.0, 1.0)
-        sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
-
-        E = S + u_dir * (L1 * cos_a) + v_dir * (L1 * sin_a)
-        T_eff = S + u_dir * d
-        d_upper = (E - S).normalized()
-        d_fore = (T_eff - E).normalized()
-
-        # 3. Compute exact anatomical elbow-back (+Z_local) vector & bend-plane hinge axis (+X_local)
-        # u_dir = shoulder->wrist, v_dir = elbow pole perp u_dir.
-        # u_dir x v_dir is invariant across ALL elbow bend angles (0..180 deg) with zero sign flips!
-        elbow_x = u_dir.cross(v_dir)
-        if elbow_x.length < 1e-5:
-            elbow_x = Vector((1.0, 0.0, 0.0))
-        else:
-            elbow_x.normalize()
-        upper_hinge_z = elbow_x.cross(d_upper)
-        if upper_hinge_z.length < 1e-5:
-            upper_hinge_z = v_dir.copy()
-        else:
-            upper_hinge_z.normalize()
-
-        # Smoothly reference chest posterior direction for upper_arm proximal twist (prevents deltoid candy-wrapper!)
         chest_b = self.bone_world_basis("chest")
-        chest_back = (-chest_b.col[2]).normalized()  # posterior torso direction
+        chest_back = (-chest_b.col[2]).normalized()
+        chest_up = chest_b.col[1].normalized()
         chest_side = (s * chest_b.col[0]).normalized()
+        # Anatomical A-pose rest axis: antipole lies inside opposite ribcage so parallel transport is
+        # singularity-free across ALL physiological motions (overhead, forward press, rear dip/row)!
+        rest_arm_dir = (chest_side * 0.36 - chest_up * 0.933).normalized()
 
-        # Ideal neutral proximal Z for upper arm (posterior relative to torso, falling back to upper_hinge_z)
-        prox_z = chest_back - d_upper * chest_back.dot(d_upper)
-        if prox_z.length < 0.25:
-            prox_z = (chest_back + chest_side * 0.45) - d_upper * (chest_back + chest_side * 0.45).dot(d_upper)
-        if prox_z.length < 1e-4:
-            prox_z = upper_hinge_z
-        else:
-            prox_z.normalize()
+        def _solve_once(cur_target: Vector) -> float:
+            D = cur_target - S
+            dist = D.length
+            if dist < 1e-4:
+                return 0.0
+            max_reach = max(0.08, L1 + L2 - 0.005)
+            min_reach = abs(L1 - L2) + 0.03
+            d = _clamp(dist, min_reach, max_reach)
 
-        # Split glenohumeral rotation cleanly across upper_arm (42%) & upper_arm_twist (58%)
-        tw_humeral = _signed_angle_around(prox_z, upper_hinge_z, d_upper)
-        tw_humeral = _clamp(tw_humeral, math.radians(-135.0), math.radians(135.0))
-        upper_z = (Quaternion(d_upper, tw_humeral * 0.42) @ prox_z).normalized()
-        upper_tw_z = (Quaternion(d_upper, tw_humeral) @ prox_z).normalized()
+            u_dir = D / dist
+            p_proj = elbow_pole_world - u_dir * elbow_pole_world.dot(u_dir)
+            if p_proj.length < 1e-4:
+                p_proj = u_dir.cross(Vector((0.0, 0.0, 1.0)))
+                if p_proj.length < 1e-4:
+                    p_proj = Vector((1.0, 0.0, 0.0))
+            v_dir = p_proj.normalized()
 
-        self.set_bone_aim(f"upper_arm.{side}", d_upper, upper_z)
-        self.set_bone_aim(f"upper_arm_twist.{side}", d_upper, upper_tw_z)
+            cos_a = _clamp((L1 * L1 + d * d - L2 * L2) / (2.0 * L1 * d), -1.0, 1.0)
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
 
-        # 4. Forearm derives its hinge plane strictly from upper_arm_twist's X_local (guaranteed 0 deg elbow twist!)
-        upper_tw_x = basis_from_aim_and_z(d_upper, upper_tw_z).col[0].normalized()
-        fore_hinge_z = upper_tw_x.cross(d_fore)
-        if fore_hinge_z.length < 1e-4:
-            fore_hinge_z = upper_tw_z
-        else:
-            fore_hinge_z.normalize()
-        self.set_bone_aim(f"forearm.{side}", d_fore, fore_hinge_z)
+            E = S + u_dir * (L1 * cos_a) + v_dir * (L1 * sin_a)
+            T_eff = S + u_dir * d
+            d_upper = (E - S).normalized()
+            d_fore = (T_eff - E).normalized()
 
-        # 5. Pronation / supination twist distributed cleanly across forearm_twist (60%) & hand (40%)
-        fore_tw_z = fore_hinge_z
-        hand_z = fore_hinge_z
-        if palm_dir_world is not None and palm_dir_world.length > 1e-4:
-            # Desired palm normal is (-X_local on L, +X_local on R).
-            # Since X = Y x Z -> Z = X x Y.
-            # On L: X_des = -palm_dir -> Z_des = (-palm_dir) x d_fore = d_fore x palm_dir.
-            # On R: X_des = +palm_dir -> Z_des = (+palm_dir) x d_fore = palm_dir x d_fore.
-            p_orth = palm_dir_world - d_fore * palm_dir_world.dot(d_fore)
-            if p_orth.length > 1e-4:
-                p_orth.normalize()
-                z_des = (d_fore.cross(p_orth) if side == "L" else p_orth.cross(d_fore)).normalized()
+            # 3. Exact anatomical elbow-back (+Z_local) vector & bend-plane hinge axis (+X_local)
+            elbow_x = u_dir.cross(v_dir)
+            if elbow_x.length < 1e-5:
+                elbow_x = Vector((1.0, 0.0, 0.0))
+            else:
+                elbow_x.normalize()
+            upper_hinge_z = elbow_x.cross(d_upper)
+            if upper_hinge_z.length < 1e-5:
+                upper_hinge_z = v_dir.copy()
+            else:
+                upper_hinge_z.normalize()
+
+            # Ideal neutral proximal Z via singularity-free shortest-arc parallel transport from A-pose
+            # (eliminates 180-deg bowtie shoulder collapse during deep dips, bent rows & tricep kickbacks!)
+            q_pt = rest_arm_dir.rotation_difference(d_upper)
+            prox_z = q_pt @ chest_back
+            prox_z = prox_z - d_upper * prox_z.dot(d_upper)
+            if prox_z.length < 1e-4:
+                prox_z = upper_hinge_z
+            else:
+                prox_z.normalize()
+
+            tw_humeral = _signed_angle_around(prox_z, upper_hinge_z, d_upper)
+            tw_humeral = _clamp(tw_humeral, math.radians(-135.0), math.radians(135.0))
+            upper_z = (Quaternion(d_upper, tw_humeral * 0.42) @ prox_z).normalized()
+            upper_tw_z = (Quaternion(d_upper, tw_humeral) @ prox_z).normalized()
+
+            self.set_bone_aim(f"upper_arm.{side}", d_upper, upper_z)
+            self.set_bone_aim(f"upper_arm_twist.{side}", d_upper, upper_tw_z)
+
+            # 4. Forearm derives its hinge plane strictly from upper_arm_twist's X_local
+            upper_tw_x = basis_from_aim_and_z(d_upper, upper_tw_z).col[0].normalized()
+            fore_hinge_z = upper_tw_x.cross(d_fore)
+            if fore_hinge_z.length < 1e-4:
+                fore_hinge_z = upper_tw_z
+            else:
+                fore_hinge_z.normalize()
+            self.set_bone_aim(f"forearm.{side}", d_fore, fore_hinge_z)
+
+            # 5. Exact pronation / supination target (prefer bar_axis_world -> zero singularity on vertical presses!)
+            fore_tw_z = fore_hinge_z
+            hand_z = fore_hinge_z
+            z_des: Vector | None = None
+            if bar_axis_world is not None and bar_axis_world.length > 1e-4:
+                b_orth = bar_axis_world - d_fore * bar_axis_world.dot(d_fore)
+                if b_orth.length > 1e-4:
+                    z_des = b_orth.normalized()
+            if z_des is None and palm_dir_world is not None and palm_dir_world.length > 1e-4:
+                p_orth = palm_dir_world - d_fore * palm_dir_world.dot(d_fore)
+                if p_orth.length > 1e-4:
+                    p_orth.normalize()
+                    z_des = (d_fore.cross(p_orth) if side == "L" else p_orth.cross(d_fore)).normalized()
+
+            if z_des is not None:
                 tw_fore = _signed_angle_around(fore_hinge_z, z_des, d_fore)
-                tw_fore = _clamp(tw_fore, math.radians(-100.0), math.radians(100.0))
-                fore_tw_z = (Quaternion(d_fore, tw_fore * 0.60) @ fore_hinge_z).normalized()
+                tw_fore = _clamp(tw_fore, math.radians(-135.0), math.radians(135.0))
+                fore_tw_z = (Quaternion(d_fore, tw_fore * 0.58) @ fore_hinge_z).normalized()
                 hand_z = (Quaternion(d_fore, tw_fore) @ fore_hinge_z).normalized()
 
-        self.set_bone_aim(f"forearm_twist.{side}", d_fore, fore_tw_z)
-        self._apply_hand_and_grip(
-            side, d_fore, hand_z, grip_curl=grip_curl, wrist_ext_deg=wrist_ext_deg
-        )
+            self.set_bone_aim(f"forearm_twist.{side}", d_fore, fore_tw_z)
+            self._apply_hand_and_grip(
+                side,
+                d_fore,
+                hand_z,
+                grip_curl=grip_curl,
+                wrist_ext_deg=wrist_ext_deg,
+                wrist_ulnar_deg=wrist_ulnar_deg,
+            )
+            return dist - d
+
+        reach_shortfall = _solve_once(eff_target)
+
+        # 6. Analytical grip-pocket pinning: compensate exact palm thickness + wrist extension so the
+        # curled palm center lands within <2mm of target_world on fixed bars, barbells, & handles!
+        if (pin_grip or palm_surface_offset > 0.0) and reach_shortfall < 0.015:
+            pin_off = grip_palm_offset if pin_grip else max(0.024, palm_surface_offset + 0.010)
+            for _iter in range(2):
+                actual_grip, _ = self.hand_grip_transform(side, palm_offset=pin_off)
+                err = target_world - actual_grip
+                if err.length < 0.002:
+                    break
+                eff_target = eff_target + err * 0.90
+                _solve_once(eff_target)
 
     def solve_arm_fk(
         self,
@@ -1018,13 +1229,15 @@ class SkeletonPoser:
         self.set_clavicle_for_target(side, d_up, shrug_boost_deg=shrug_boost_deg)
         self.sync_deps()
 
-        # Construct elbow_back from bend plane or hint
+        # Construct elbow_back from bend plane or hint using singularity-free A-pose parallel transport
         s = 1.0 if side == "L" else -1.0
         chest_b = self.bone_world_basis("chest")
         chest_back = (-chest_b.col[2]).normalized()
-        prox_z = chest_back - d_up * chest_back.dot(d_up)
-        if prox_z.length < 0.25:
-            prox_z = elbow_back_hint - d_up * elbow_back_hint.dot(d_up)
+        chest_up = chest_b.col[1].normalized()
+        chest_side = (s * chest_b.col[0]).normalized()
+        rest_arm_dir = (chest_side * 0.36 - chest_up * 0.933).normalized()
+        prox_z = rest_arm_dir.rotation_difference(d_up) @ chest_back
+        prox_z = prox_z - d_up * prox_z.dot(d_up)
         prox_z = prox_z.normalized() if prox_z.length > 1e-4 else Vector((0.0, 1.0, 0.0))
 
         eb_u = elbow_back_hint - d_up * elbow_back_hint.dot(d_up)
@@ -1173,15 +1386,20 @@ class SkeletonPoser:
         t_up = t_up.normalized() if t_up.length > 1e-4 else f_up
         self.set_bone_aim(f"toes.{side}", t_dir, t_up)
 
-    def hand_grip_transform(self, side: str, palm_offset: float = 0.022) -> tuple[Vector, Matrix]:
-        """Return world grip center inside curled palm & rotation matrix (Y=shaft thumb->pinky, Z=palm out)."""
+    def hand_grip_transform(
+        self,
+        side: str,
+        palm_offset: float = 0.026,
+        palm_frac: float = 0.64,
+    ) -> tuple[Vector, Matrix]:
+        """Return world grip center inside curled palm pocket & rotation matrix (Y=shaft thumb->pinky, Z=palm out)."""
         self.sync_deps()
         b_mat = self.bone_world_basis(f"hand.{side}")
         hx = b_mat.col[0].normalized()  # L: dorsum, R: palm
         hy = b_mat.col[1].normalized()  # wrist -> knuckles
         hz = b_mat.col[2].normalized()  # thumb(-Z) -> pinky(+Z)
         palm_in = (-hx if side == "L" else hx)
-        center = self.bone_world_pt(f"hand.{side}", 0.58) + palm_in * palm_offset
+        center = self.bone_world_pt(f"hand.{side}", palm_frac) + palm_in * palm_offset
         # Dumbbell shaft lies along Y_obj = hz (thumb-to-pinky)
         y_axis = hz
         z_axis = palm_in
@@ -1231,11 +1449,12 @@ def validate_skeleton_integrity(
     if max_sym_err > 1e-3:
         raise AssertionError(f"Skeleton L/R asymmetry too large: {max_sym_err:.5f}m")
 
-    # 3. Verify 100% vertex weight coverage & normalization
+    # 3. Verify 100% deforming bone vertex weight coverage & normalization (ignore modifier masks like _CS_ExcludeFist)
+    bone_vg_indices = {vg.index for vg in body.vertex_groups if vg.name in ALL_BONE_NAMES}
     zero_verts = 0
     max_norm_err = 0.0
     for v in body.data.vertices:
-        tot = sum(g.weight for g in v.groups if g.weight > 1e-6)
+        tot = sum(g.weight for g in v.groups if g.group in bone_vg_indices and g.weight > 1e-6)
         if tot < 1e-4:
             zero_verts += 1
         else:

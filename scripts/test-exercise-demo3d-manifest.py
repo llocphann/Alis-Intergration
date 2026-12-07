@@ -219,13 +219,37 @@ ShellRoot {
                 check(stage._resolvedArchetypeKey === "l_sit" && stage._atlasRowOffset === 3
                     && String(stage._sheetUrl).endsWith("demo3d/female_atlas_17.webp"),
                     "Expected l_sit -> female_atlas_17.webp rowOffset=3, got arch=" + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl + " off=" + stage._atlasRowOffset)
+                // (g2b) Newly added 3D gym/dumbbell/barbell archetypes resolve accurately across Male & Female atlases
+                stage.exerciseMeta = { name: "One arm dumbell row", equipment: "dumbbell", primaryMuscles: ["lats", "middle back"] }
+                check(stage._resolvedArchetypeKey === "one_arm_dumbbell_row" && stage._useFemaleSheet === true
+                    && String(stage._sheetUrl).endsWith("demo3d/female_atlas_18.webp") && stage._atlasRowOffset === 0,
+                    "Expected One arm dumbell row -> one_arm_dumbbell_row female_atlas_18.webp rowOffset=0, got arch="
+                    + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl + " off=" + stage._atlasRowOffset)
                 stage.gender = "male"
+                check(stage._resolvedArchetypeKey === "one_arm_dumbbell_row"
+                    && String(stage._sheetUrl).endsWith("demo3d/male_atlas_18.webp") && stage._atlasRowOffset === 0,
+                    "Expected male one_arm_dumbbell_row -> male_atlas_18.webp rowOffset=0, got " + stage._sheetUrl)
+                stage.exerciseMeta = { name: "Barbell Back Squat", equipment: "barbell", primaryMuscles: ["quadriceps"] }
+                check(stage._resolvedArchetypeKey === "barbell_squat"
+                    && String(stage._sheetUrl).endsWith("demo3d/male_atlas_18.webp") && stage._atlasRowOffset === 3,
+                    "Expected Barbell Back Squat -> barbell_squat male_atlas_18.webp rowOffset=3, got arch="
+                    + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl)
+                stage.exerciseMeta = { name: "Goblet Squat", equipment: "dumbbell", primaryMuscles: ["quadriceps"] }
+                check(stage._resolvedArchetypeKey === "goblet_squat"
+                    && String(stage._sheetUrl).endsWith("demo3d/male_atlas_19.webp") && stage._atlasRowOffset === 0,
+                    "Expected Goblet Squat -> goblet_squat male_atlas_19.webp rowOffset=0, got arch="
+                    + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl)
+                stage.exerciseMeta = { name: "Bent-Arm Dumbbell Pullover", equipment: "dumbbell", primaryMuscles: ["lats"] }
+                check(stage._resolvedArchetypeKey === "dumbbell_pullover"
+                    && String(stage._sheetUrl).endsWith("demo3d/male_atlas_23.webp") && stage._atlasRowOffset === 3,
+                    "Expected Dumbbell Pullover -> dumbbell_pullover male_atlas_23.webp rowOffset=3, got arch="
+                    + stage._resolvedArchetypeKey + " url=" + stage._sheetUrl)
 
-                // (g3) Manifest v3 contains all 36 archetypes with full Male + Female 768x600 HD atlas metadata
+                // (g3) Manifest v3 contains all 48 archetypes with full Male + Female 768x600 HD atlas metadata
                 const archMap = stage.demo3dManifest.archetypes
                 const archKeys = Object.keys(archMap)
-                check(Number(stage.demo3dManifest.version) >= 3 && archKeys.length === 36,
-                    "Expected manifest v3 with 36 archetypes, got v=" + stage.demo3dManifest.version + " count=" + archKeys.length)
+                check(Number(stage.demo3dManifest.version) >= 3 && archKeys.length === 48,
+                    "Expected manifest v3 with 48 archetypes, got v=" + stage.demo3dManifest.version + " count=" + archKeys.length)
                 for (const ak of archKeys) {
                     const ae = archMap[ak]
                     check(typeof ae.sheet === "string" && typeof ae.femaleSheet === "string"

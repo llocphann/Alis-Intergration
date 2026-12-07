@@ -661,95 +661,370 @@ var ARCHETYPES = {
             "Hold steady breath with locked elbows and pointed toes."
         ],
         zoneMap: { setup: "hand", mid: "shoulder", peak: "hip", brace: "knee", foot: "foot" }
+    },
+    one_arm_dumbbell_row: {
+        prop: "bench_line",
+        poses: [
+            { head: [-0.34, -0.02], neck: [-0.24, 0.02], shoulder: [-0.16, 0.04], elbow: [-0.16, 0.24], hand: [-0.16, 0.42], elbowR: [-0.22, 0.14], handR: [-0.22, 0.26], hip: [0.18, 0.06], knee: [0.18, 0.26], foot: [0.36, 0.26], kneeBack: [0.10, 0.34], footBack: [0.06, 0.56], propA: [-0.16, 0.42], propB: [-0.16, 0.36] },
+            { head: [-0.34, -0.02], neck: [-0.24, 0.02], shoulder: [-0.16, 0.04], elbow: [0.04, -0.08], hand: [-0.02, 0.12], elbowR: [-0.22, 0.14], handR: [-0.22, 0.26], hip: [0.18, 0.06], knee: [0.18, 0.26], foot: [0.36, 0.26], kneeBack: [0.10, 0.34], footBack: [0.06, 0.56], propA: [-0.02, 0.12], propB: [-0.02, 0.06] }
+        ],
+        arrows: [
+            { from: [-0.16, 0.42], to: [-0.02, 0.10], label: "Row dumbbell to hip", bi: true }
+        ],
+        defaultCues: [
+            "Brace opposite knee and hand firmly on the flat bench with a neutral spine.",
+            "Drive the working elbow smoothly back toward your hip, keeping shoulders square.",
+            "Lower the dumbbell under full control to a deep lat stretch without twisting."
+        ],
+        zoneMap: { setup: "shoulder", mid: "elbow", peak: "hand", brace: "hip", foot: "foot" }
+    },
+    barbell_squat: {
+        prop: "floor_bar",
+        poses: [
+            { head: [0.02, -0.48], neck: [0.01, -0.36], shoulder: [0.0, -0.28], elbow: [-0.08, -0.14], hand: [-0.04, -0.29], hip: [-0.02, 0.08], knee: [0.04, 0.34], foot: [0.05, 0.56], propA: [-0.04, -0.30], propB: [-0.04, -0.38] },
+            { head: [-0.06, -0.14], neck: [-0.10, -0.02], shoulder: [-0.12, 0.05], elbow: [-0.20, 0.18], hand: [-0.14, 0.04], hip: [-0.24, 0.30], knee: [0.16, 0.31], foot: [0.05, 0.56], propA: [-0.14, 0.03], propB: [-0.14, -0.05] }
+        ],
+        arrows: [
+            { from: [-0.36, 0.04], to: [-0.36, 0.32], label: "Balanced vertical bar path", bi: true }
+        ],
+        defaultCues: [
+            "Seat the barbell securely across upper traps, pull elbows under bar, and brace 360 degrees.",
+            "Sit hips down and back keeping bar balanced over midfoot to parallel or deeper.",
+            "Drive forcefully through full feet back to upright hip and knee lockout."
+        ],
+        zoneMap: { setup: "shoulder", mid: "hip", peak: "knee", brace: "hand", foot: "foot" }
+    },
+    goblet_squat: {
+        prop: "floor",
+        poses: [
+            { head: [0.02, -0.48], neck: [0.01, -0.36], shoulder: [0.0, -0.26], elbow: [-0.10, -0.08], hand: [-0.16, -0.20], hip: [-0.02, 0.08], knee: [0.04, 0.34], foot: [0.05, 0.56], propA: [-0.16, -0.20], propB: [-0.16, -0.28] },
+            { head: [-0.02, -0.14], neck: [-0.04, -0.02], shoulder: [-0.06, 0.06], elbow: [-0.14, 0.24], hand: [-0.20, 0.10], hip: [-0.20, 0.30], knee: [0.16, 0.31], foot: [0.05, 0.56], propA: [-0.20, 0.10], propB: [-0.20, 0.02] }
+        ],
+        arrows: [
+            { from: [-0.34, 0.04], to: [-0.34, 0.32], label: "Tall torso, deep squat", bi: true }
+        ],
+        defaultCues: [
+            "Cup the dumbbell vertically tight against your upper chest with elbows tucked down.",
+            "Descend smoothly between knees while keeping chest tall and heels flat.",
+            "Drive up symmetrically through midfoot to full standing lockout."
+        ],
+        zoneMap: { setup: "hand", mid: "hip", peak: "knee", brace: "shoulder", foot: "foot" }
+    },
+    dumbbell_bench_press: {
+        prop: "bench_bar",
+        benchY: 0.25,
+        poses: [
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.24, -0.02], hand: [-0.24, -0.26], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.24, -0.26], propB: [-0.24, -0.34] },
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.19, 0.31], hand: [-0.23, 0.11], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.23, 0.11], propB: [-0.23, 0.03] }
+        ],
+        arrows: [
+            { from: [-0.34, -0.24], to: [-0.34, 0.10], label: "Controlled arc press", bi: true }
+        ],
+        defaultCues: [
+            "Pin shoulder blades onto the bench and angle dumbbells slightly inward ~20 degrees.",
+            "Lower both dumbbells cleanly toward outer chest with forearms vertical.",
+            "Press smoothly up and slightly inward without clanking weights at lockout."
+        ],
+        zoneMap: { setup: "shoulder", mid: "elbow", peak: "hand", brace: "hip", foot: "foot" }
+    },
+    dumbbell_shoulder_press: {
+        prop: "floor",
+        poses: [
+            { head: [-0.02, -0.46], neck: [-0.02, -0.34], shoulder: [-0.02, -0.24], elbow: [0.10, -0.08], hand: [0.06, -0.24], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.06, -0.24], propB: [0.06, -0.30] },
+            { head: [0.02, -0.46], neck: [0.01, -0.34], shoulder: [0.0, -0.24], elbow: [0.0, -0.42], hand: [0.0, -0.58], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.0, -0.58], propB: [0.0, -0.64] }
+        ],
+        arrows: [
+            { from: [0.16, -0.22], to: [0.16, -0.58], label: "Overhead press arc", bi: true }
+        ],
+        defaultCues: [
+            "Brace abs and glutes with dumbbells held at shoulder level, elbows slightly forward.",
+            "Press both dumbbells smoothly overhead in a clean vertical arc.",
+            "Lower under control back to ear/shoulder level without flaring ribs."
+        ],
+        zoneMap: { setup: "shoulder", mid: "elbow", peak: "hand", brace: "hip", foot: "foot" }
+    },
+    barbell_curl: {
+        prop: "floor_bar",
+        poses: [
+            { head: [0.0, -0.48], neck: [0.0, -0.36], shoulder: [0.0, -0.26], elbow: [0.0, -0.02], hand: [0.04, 0.20], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.04, 0.20], propB: [0.04, 0.14] },
+            { head: [0.0, -0.48], neck: [0.0, -0.36], shoulder: [0.0, -0.26], elbow: [0.02, -0.02], hand: [0.14, -0.22], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.14, -0.22], propB: [0.14, -0.28] }
+        ],
+        arrows: [
+            { from: [0.10, 0.18], to: [0.20, -0.20], label: "Strict underhand curl", bi: true }
+        ],
+        defaultCues: [
+            "Grip barbell shoulder-width with palms fully supinated and elbows pinned beside ribs.",
+            "Curl the bar smoothly toward upper chest without leaning back or swinging.",
+            "Lower slowly to straight-arm extension while maintaining bicep tension."
+        ],
+        zoneMap: { setup: "elbow", mid: "hand", peak: "shoulder", brace: "hip", foot: "foot" }
+    },
+    dumbbell_row_bent: {
+        prop: "floor",
+        poses: [
+            { head: [0.24, -0.18], neck: [0.14, -0.12], shoulder: [0.08, -0.08], elbow: [0.08, 0.14], hand: [0.08, 0.32], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [0.08, 0.32], propB: [0.08, 0.26] },
+            { head: [0.24, -0.18], neck: [0.14, -0.12], shoulder: [0.08, -0.08], elbow: [-0.10, -0.04], hand: [-0.02, 0.08], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [-0.02, 0.08], propB: [-0.02, 0.02] }
+        ],
+        arrows: [
+            { from: [0.14, 0.32], to: [-0.02, 0.08], label: "Neutral-grip row", bi: true }
+        ],
+        defaultCues: [
+            "Hinge hips back with flat neutral spine and hold dumbbells with neutral palms.",
+            "Pull both elbows smoothly back toward hips and squeeze shoulder blades together.",
+            "Lower dumbbells steadily without rounding the back."
+        ],
+        zoneMap: { setup: "hip", mid: "elbow", peak: "hand", brace: "shoulder", foot: "foot" }
+    },
+    rear_delt_fly: {
+        prop: "floor",
+        poses: [
+            { head: [0.26, -0.14], neck: [0.16, -0.10], shoulder: [0.10, -0.06], elbow: [0.10, 0.14], hand: [0.10, 0.32], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [0.10, 0.32], propB: [0.10, 0.26] },
+            { head: [0.26, -0.14], neck: [0.16, -0.10], shoulder: [0.10, -0.06], elbow: [-0.12, -0.10], hand: [-0.28, -0.08], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [-0.28, -0.08], propB: [-0.28, -0.14] }
+        ],
+        arrows: [
+            { from: [0.10, 0.32], to: [-0.28, -0.08], label: "Wide rear-delt arc", bi: true }
+        ],
+        defaultCues: [
+            "Hinge torso forward to near-parallel with soft elbows and braced core.",
+            "Sweep dumbbells wide out to the sides leading with rear delts, not traps.",
+            "Pause briefly at shoulder height and lower under strict control."
+        ],
+        zoneMap: { setup: "hip", mid: "shoulder", peak: "hand", brace: "elbow", foot: "foot" }
+    },
+    overhead_tricep_extension: {
+        prop: "floor",
+        poses: [
+            { head: [0.0, -0.46], neck: [0.0, -0.34], shoulder: [0.0, -0.24], elbow: [-0.02, -0.48], hand: [0.14, -0.34], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.14, -0.34], propB: [0.14, -0.28] },
+            { head: [0.0, -0.46], neck: [0.0, -0.34], shoulder: [0.0, -0.24], elbow: [-0.02, -0.48], hand: [-0.02, -0.64], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [-0.02, -0.64], propB: [-0.02, -0.70] }
+        ],
+        arrows: [
+            { from: [0.14, -0.34], to: [-0.02, -0.64], label: "Overhead elbow lockout", bi: true }
+        ],
+        defaultCues: [
+            "Brace ribs down and keep upper arms locked tall beside your ears.",
+            "Lower the weight cleanly behind your head for a full long-head triceps stretch.",
+            "Extend forearms straight overhead without letting elbows flare wide."
+        ],
+        zoneMap: { setup: "elbow", mid: "hand", peak: "shoulder", brace: "hip", foot: "foot" }
+    },
+    tricep_kickback: {
+        prop: "floor",
+        poses: [
+            { head: [0.26, -0.14], neck: [0.16, -0.10], shoulder: [0.10, -0.06], elbow: [-0.10, -0.06], hand: [-0.10, 0.18], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [-0.10, 0.18], propB: [-0.10, 0.12] },
+            { head: [0.26, -0.14], neck: [0.16, -0.10], shoulder: [0.10, -0.06], elbow: [-0.10, -0.06], hand: [-0.34, -0.06], hip: [-0.22, 0.06], knee: [-0.04, 0.32], foot: [0.02, 0.56], propA: [-0.34, -0.06], propB: [-0.34, -0.12] }
+        ],
+        arrows: [
+            { from: [-0.10, 0.18], to: [-0.34, -0.06], label: "Pin upper arm, extend back", bi: true }
+        ],
+        defaultCues: [
+            "Hinge torso forward and pin upper arms tightly parallel to your ribs.",
+            "Extend forearms straight back until arms lock out fully behind hips.",
+            "Squeeze triceps briefly at peak and lower without dropping elbows."
+        ],
+        zoneMap: { setup: "elbow", mid: "hand", peak: "shoulder", brace: "hip", foot: "foot" }
+    },
+    front_raise: {
+        prop: "floor",
+        poses: [
+            { head: [0.0, -0.46], neck: [0.0, -0.34], shoulder: [0.0, -0.24], elbow: [0.04, -0.02], hand: [0.08, 0.16], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.08, 0.16], propB: [0.08, 0.10] },
+            { head: [0.0, -0.46], neck: [0.0, -0.34], shoulder: [0.0, -0.24], elbow: [0.22, -0.24], hand: [0.42, -0.24], hip: [-0.02, 0.10], knee: [0.0, 0.34], foot: [0.02, 0.56], propA: [0.42, -0.24], propB: [0.42, -0.30] }
+        ],
+        arrows: [
+            { from: [0.10, 0.14], to: [0.42, -0.24], label: "Raise straight to eye level", bi: true }
+        ],
+        defaultCues: [
+            "Stand tall with braced core and hold dumbbells in front of thighs.",
+            "Raise arms straight forward to shoulder height with soft elbows.",
+            "Lower smoothly under tension without leaning back."
+        ],
+        zoneMap: { setup: "shoulder", mid: "elbow", peak: "hand", brace: "hip", foot: "foot" }
+    },
+    dumbbell_pullover: {
+        prop: "bench_bar",
+        benchY: 0.25,
+        poses: [
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.24, -0.02], hand: [-0.24, -0.24], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.24, -0.24], propB: [-0.24, -0.32] },
+            { head: [-0.46, 0.14], neck: [-0.36, 0.21], shoulder: [-0.26, 0.21], elbow: [-0.48, 0.14], hand: [-0.66, 0.18], hip: [0.14, 0.22], knee: [0.42, 0.24], foot: [0.46, 0.56], propA: [-0.66, 0.18], propB: [-0.72, 0.18] }
+        ],
+        arrows: [
+            { from: [-0.24, -0.24], to: [-0.64, 0.16], label: "Long lat/chest arc", bi: true }
+        ],
+        defaultCues: [
+            "Lie stable on the flat bench and cup one dumbbell securely above your chest.",
+            "Keep a soft fixed elbow bend as you arc the weight back past your head.",
+            "Pull back cleanly over chest by engaging lats and pectorals without flaring ribs."
+        ],
+        zoneMap: { setup: "shoulder", mid: "hand", peak: "elbow", brace: "hip", foot: "foot" }
     }
 };
 
 function resolveArchetypeKey(exerciseMeta) {
     var m = exerciseMeta || {};
     var text = (String(m.name || "") + " " + String(m.title || "")).toLowerCase();
+    var cat = String(m.category || "").toLowerCase();
     if (!text.trim())
-        text = String(m.category || "").toLowerCase();
+        text = cat;
+    var equip = String(m.equipment || "").toLowerCase();
+    var pri = Array.isArray(m.primaryMuscles)
+        ? m.primaryMuscles.join(" ").toLowerCase()
+        : String(m.primaryMuscles || m.muscleGroup || "").toLowerCase();
 
+    // 0. Stretching / SMR / mobility always resolves to mobility_stretch before strength keyword checks
+    if (/stretch|mobility/.test(cat) || /\b(stretch|stretches|smr|foam roll|myofascial|mobility)\b/.test(text))
+        return "mobility_stretch";
+
+    var textExplicitBar = /\b(barbell|ez[- ]?bar|e-z|smith|trap bar|hex bar|cambered|olympic)\b/.test(text);
+    var textExplicitDb = /\b(dumbb?ell|db)\b/.test(text);
+    var textExplicitKb = /\b(kettlebell|kb)\b/.test(text);
+    var textExplicitNonFree = /\b(cable|machine|body ?only|bodyweight|medicine ball|trx|ring|rings)\b/.test(text);
+    var equipIsBarbell = /\b(barbell|e-z curl bar|ez[- ]?bar)\b/.test(equip);
+    var hasBodyOnly = /\b(body ?only|bodyweight)\b/.test(equip) || /\b(body ?only|bodyweight)\b/.test(text);
+    var hasDumbbell = textExplicitDb || (!textExplicitBar && !textExplicitKb && !textExplicitNonFree && /\bdumbb?ell\b/.test(equip));
+    var hasBarbell = textExplicitBar || (!textExplicitDb && !textExplicitKb && !textExplicitNonFree && equipIsBarbell);
+    var hasKettlebell = textExplicitKb || (!textExplicitBar && !textExplicitDb && !textExplicitNonFree && /\bkettlebell\b/.test(equip));
+    var isSingleArm = /\b(one[- ]?arm|single[- ]?arm|1[- ]?arm|unilateral|meadows|kroc|lawnmower|tripod)\b/.test(text);
+
+    // 1. Calisthenics skills, specialty holds & traps/shrugs (shrug before calf for Calf-Machine Shoulder Shrug)
     if (/\bl-?sit\b|\bv-?sit\b|tuck planche|support hold/.test(text))
         return "l_sit";
     if (/handstand|pike push-?up|wall walk|\bhspu\b/.test(text))
         return "handstand_pushup";
     if (/pistol|shrimp squat|single[- ]leg squat|skater squat/.test(text))
         return "pistol_squat";
-    if (/inverted row|australian pull|bodyweight row|ring row|front lever/.test(text))
+    if (/inverted row|australian pull|bodyweight.*row|suspended row|ring row|front lever/.test(text))
         return "inverted_row";
     if (/\bdead hang\b/.test(text))
         return "dead_hang";
+    if (/\bshrugs?\b|trap raise|farmer'?s? walk|farmer carry/.test(text))
+        return "shrug";
+    if (/\bside bridge\b|\bside plank\b/.test(text))
+        return "plank_hold";
+
+    // 2. Hamstrings, glutes & calves
     if (/nordic|leg curl|glute ham|hamstring curl/.test(text))
         return "leg_curl_nordic";
-    if (/hip thrust|glute bridge|glute kickback|pull through|frog pump|\bbridge\b/.test(text))
+    if (/hip thrust|glute bridge|glute kickback|one[- ]legged.*kickback|donkey kick|pull through|frog pump|\bbridge\b/.test(text))
         return "hip_thrust";
     if (/\bcalf\b|\bcalves\b/.test(text))
         return "calf_raise";
-    if (/pulldown|pull[- ]down/.test(text))
+
+    // 3. Pullovers & vertical pulling (allow space in "Pull Ups" / "Chin Ups" and Gironda/Mixed-Grip Chins)
+    if (/\bpull[- ]?overs?\b/.test(text))
+        return "dumbbell_pullover";
+    if (/pulldown|pull[- ]?down/.test(text) && !/pull[- ]?ups?\//.test(text))
         return "lat_pulldown";
-    if (/pull-?up|pullup|chin-?up|muscle-?up/.test(text))
+    if (/pull[- ]?ups?|pullups?|chin[- ]?ups?|chinups?|muscle[- ]?ups?/.test(text)
+        || (/\bchins?\b/.test(text) && !/\bto chin\b/.test(text)))
         return "pullup_lat";
-    if (/face pull|reverse pec|rear delt|pull-?apart|external rotation|internal rotation/.test(text))
+
+    // 4. Rear delts, face pulls, front & lateral raises (rear-delt before external rotation & upright.*row before cable row)
+    if (/rear[- ]delt|reverse flye?s?|reverse machine flye?s?|reverse pec|back flye?s?|bent[- ]?over.*(lateral|flye?s?|rear)|pull[- ]?apart|band pull/.test(text))
+        return "rear_delt_fly";
+    if (/face pull|external rotation|internal rotation/.test(text))
         return "face_pull";
-    if (/lateral raise|y-?raise|front raise|upright row|deltoid raise|scaption|cuban press/.test(text))
+    if ((/\b(front|incline shoulder)\b.*\braises?\b|straight raises? on incline|\b(single )?dumbb?ell raises?\b/.test(text))
+        && !/\b(leg|knee|calf|hip|rear|lateral)\b/.test(text))
+        return "front_raise";
+    if (/lateral raise|side laterals?|y-?raise|side raise|upright.*row|deltoid raise|scaption|cuban press|power partials/.test(text)
+        || (/\biron cross\b/.test(text) && !/cable/.test(text) && !/chest/.test(pri)))
         return "lateral_raise";
-    if (/seated.*row|cable row|low row|machine row|v-?bar row|t-?bar|chest[- ]supported.*row/.test(text))
+
+    // 5. Horizontal pulling: One-Arm Dumbbell Row, Seated/Cable Row, Two-Arm Dumbbell Row, Barbell/Bent Row
+    if (isSingleArm && (/\brows?\b|\brow\b|kroc|meadows|lawnmower/.test(text)) && !/\bseated\b.*\bcable\b/.test(text))
+        return "one_arm_dumbbell_row";
+    if (/seated.*row|cable row|low row|machine row|v-?bar row/.test(text))
         return "seated_cable_row";
+    if ((/\brows?\b|\brow\b|seal row/.test(text)) && (hasDumbbell || hasKettlebell || /renegade/.test(text)) && !textExplicitBar)
+        return "dumbbell_row_bent";
+    if (/\brows?\b|\brow\b|t-?bar|pendlay|meadows|kroc|seal row|bench pull/.test(text))
+        return "row_bent";
+
+    // 6. Push-ups & squats before generic tricep/dip (fixes "Push-Ups - Close Triceps Position", "Body-Up", "Body Tricep Press", "Jerk Dip Squat")
+    if (/push[- ]?ups?|pushups?|\bbody[- ]?up\b|\bbody tricep press\b|\bisometric wipers\b/.test(text))
+        return "pushup";
+    if (/bulgarian|split squat|lunge|step[- ]?up/.test(text))
+        return "split_squat";
+    if (/goblet squat/.test(text))
+        return "goblet_squat";
+    if (/squat|wall sit|thruster|leg press|leg extension|sissy/.test(text)) {
+        if (/squat/.test(text) && !/wall sit|sissy|bodyweight|air squat|jump squat/.test(text)) {
+            if ((hasDumbbell || hasKettlebell) && !textExplicitBar)
+                return "goblet_squat";
+            if (hasBarbell || /back squat|front squat|box squat|zercher|hack squat|overhead squat|pause squat|smith|safety bar/.test(text))
+                return "barbell_squat";
+        }
+        return "squat";
+    }
     if (/\bdips?\b/.test(text))
         return "dip";
-    if (/skull\s?crusher|lying tricep|french press|overhead.*tricep|tate press|jm press/.test(text))
+
+    // 7. Lying skull-crusher / tricep extensions before generic bench/close-grip press
+    if (/skull\s?crusher|lying.*tricep|decline.*tricep|tate press|jm press/.test(text))
         return "skull_crusher";
-    if (/\bcurls?\b|\bcurl\b|preacher/.test(text))
-        return "bicep_curl";
-    if (/tricep|pushdown|kickback/.test(text))
-        return "tricep_pushdown";
-    if (/pec deck|chest fly|cable crossover|dumbbell fly|butterfly|\bflye?s?\b/.test(text))
-        return "chest_fly";
-    if (/\brows?\b|\brow\b|pendlay|meadows|kroc|seal row/.test(text))
-        return "row_bent";
-    if (/push-?up|pushup/.test(text))
-        return "pushup";
-    if (/overhead press|military press|shoulder press|landmine press|arnold|push press|\bjerk\b/.test(text))
-        return "overhead_press";
-    if (/\b(incline|decline)\b.*\b(bench|press|chest)\b/.test(text))
+
+    // 7b. Bench / incline / floor pressing before generic tricep (keep barbell decline bench on barbell bench_press)
+    if (/\bincline\b.*\b(bench|press|chest)\b/.test(text) && !/curl|row|raise|flye?s?|pull|tricep|skull/.test(text))
         return "incline_press";
-    if (/bench press|floor press|chest press|guillotine|svend press|hex press/.test(text))
+    if (/\bdecline\b.*\b(bench|press|chest)\b/.test(text) && !/curl|row|raise|flye?s?|pull|tricep|skull/.test(text))
+        return hasBarbell ? "bench_press" : "incline_press";
+    if (/bench press|floor press|chest press|guillotine|svend press|hex press|board press|pin press|close[- ]grip.*(dumbb?ell|barbell|ez[- ]?bar).*press/.test(text)) {
+        if (hasDumbbell && !textExplicitBar)
+            return "dumbbell_bench_press";
         return "bench_press";
-    if (/bulgarian|split squat|lunge|step-?up/.test(text))
-        return "split_squat";
-    if (/squat|wall sit|thruster|leg press|leg extension|sissy/.test(text))
-        return "squat";
+    }
+
+    // 8. Tricep & bicep isolation (kickback, bent-over tricep ext, overhead extension, curls, pushdown)
+    if (/kickback|bent[- ]?over.*triceps?.*extension/.test(text))
+        return "tricep_kickback";
+    if ((/(overhead|standing|seated|one[- ]?arm|two[- ]?arm|kneeling|dumbb?ell).*(triceps?|extension)|triceps?.*(overhead|press)|french press/.test(text))
+        && !/pushdown|pressdown|push[- ]?up|dip|back extension|leg extension|hyperextension|hip extension/.test(text))
+        return "overhead_tricep_extension";
+    if (/\bcurls?\b|\bcurl\b|preacher/.test(text)) {
+        if (hasBarbell && !hasDumbbell)
+            return "barbell_curl";
+        return "bicep_curl";
+    }
+    if (/tricep|pushdown|pressdown/.test(text))
+        return "tricep_pushdown";
+
+    // 9. Chest flyes & overhead/shoulder presses
+    if (/pec deck|chest fly|cable crossover|cross ?over|cable iron cross|dumbb?ell fly|butterfly|around the world|\bflye?s?\b/.test(text))
+        return "chest_fly";
+    if (/overhead press|military press|shoulder press|landmine press|arnold|push press|\bjerk\b|bradford|z[- ]press|viking press|kettlebell press/.test(text)) {
+        if ((hasDumbbell || hasKettlebell || /arnold/.test(text)) && !textExplicitBar)
+            return "dumbbell_shoulder_press";
+        return "overhead_press";
+    }
+
+    // 10. Kettlebell swing, hip hinge, deadlifts (including plural "Deadlifts")
     if (/kettlebell swing|\bkb swing\b|russian swing|american swing/.test(text))
         return "kettlebell_swing";
-    if (/\bshrugs?\b|trap raise|farmer'?s? walk|farmer carry/.test(text))
-        return "shrug";
     if (/romanian|rdl|stiff[- ]leg|straight[- ]leg.*deadlift|good morning|hyperextension|back extension/.test(text))
         return "hinge_rdl";
-    if (/\bdeadlift\b|rack pull|sumo pull|trap bar|\bclean\b|\bsnatch\b/.test(text))
+    if (/\bdeadlifts?\b|rack pull|sumo pull|trap bar|\bclean\b|\bsnatch\b/.test(text))
         return "deadlift";
+
+    // 11. Core, cardio & mobility
     if (/ab roller|rollout|ab wheel/.test(text))
         return "ab_wheel";
-    if (/woodchop|wood chop|pallof|russian twist|oblique|windmill|side bend|heel toucher/.test(text))
-        return "woodchopper";
-    if (/crunch|sit-?up|situp|v-?up|jackknife|bicycle|toe touch|cocoon|ab tuck|decline ab/.test(text))
+    if (/crunch|sit[- ]?ups?|situps?|v[- ]?up|jackknife|bicycle|toe touch|heel toucher|cocoon|ab tuck|decline ab|stomach vacuum/.test(text)
+        && !/\bcable\b/.test(text))
         return "crunch_situp";
-    if (/leg raise|dragon flag|toes? to bar|knee raise|flutter|scissor/.test(text))
+    if (/woodchop|wood chop|pallof|russian twist|oblique|windmill|side bend|torso twist/.test(text))
+        return "woodchopper";
+    if (/scissors? jump/.test(text) || /plyometric/.test(cat))
+        return "cardio_run_cycle";
+    if (/leg raise|dragon flag|toes? to bar|knee(\/hip)? raise|hip raise on parallel|flutter|scissor/.test(text))
         return "leg_raise_dragon";
     if (/plank|dead bug|hollow body|bird dog/.test(text))
         return "plank_hold";
     if (/run|jog|cycl|bike|rowing|jump rope|rope jump|burpee|cardio|sprint|sled|mountain climber|box jump|jumping jack|\bjump\b|elliptical|stairmaster/.test(text))
         return "cardio_run_cycle";
-    if (/stretch|mobility|thoracic|wall slide|90-90|pigeon|hip flexor|foam roll|smr|cat cow|cobra/.test(text))
+    if (/thoracic|wall slide|90-90|pigeon|hip flexor|cat cow|cobra/.test(text))
         return "mobility_stretch";
 
-    var pri = Array.isArray(m.primaryMuscles)
-        ? m.primaryMuscles.join(" ").toLowerCase()
-        : String(m.primaryMuscles || m.muscleGroup || "").toLowerCase();
-    var cat = String(m.category || "").toLowerCase();
-    if (/stretch|mobility/.test(cat))
-        return "mobility_stretch";
-    if (/cardio|plyometric/.test(cat))
+    // 12. Muscle & category fallbacks
+    if (/cardio/.test(cat))
         return "cardio_run_cycle";
     if (/quadriceps|adductors|abductors/.test(pri))
         return "squat";
@@ -760,36 +1035,36 @@ function resolveArchetypeKey(exerciseMeta) {
     if (/calves/.test(pri))
         return "calf_raise";
     if (/lats|middle back/.test(pri))
-        return "row_bent";
+        return hasDumbbell ? "dumbbell_row_bent" : "row_bent";
     if (/lower back/.test(pri))
         return "hinge_rdl";
-    if (/traps|neck|shoulders/.test(pri))
-        return "overhead_press";
+    if (/traps|neck/.test(pri))
+        return "shrug";
+    if (/shoulders/.test(pri))
+        return hasDumbbell ? "dumbbell_shoulder_press" : "overhead_press";
     if (/biceps|forearms/.test(pri))
-        return "bicep_curl";
+        return (hasBarbell && !hasDumbbell) ? "barbell_curl" : "bicep_curl";
     if (/triceps/.test(pri))
-        return "tricep_pushdown";
+        return hasBodyOnly ? "dip" : "tricep_pushdown";
     if (/abdominals|obliques/.test(pri))
-        return "leg_raise_dragon";
+        return "crunch_situp";
     if (/chest/.test(pri))
-        return "bench_press";
+        return hasBodyOnly ? "pushup" : (hasDumbbell ? "dumbbell_bench_press" : "bench_press");
 
     if (cat === "chest")
-        return "bench_press";
+        return hasBodyOnly ? "pushup" : (hasDumbbell ? "dumbbell_bench_press" : "bench_press");
     if (cat === "back")
-        return "row_bent";
+        return hasDumbbell ? "dumbbell_row_bent" : "row_bent";
     if (cat === "legs")
         return "squat";
     if (cat === "shoulders")
-        return "overhead_press";
+        return hasDumbbell ? "dumbbell_shoulder_press" : "overhead_press";
     if (cat === "arms")
         return "bicep_curl";
     if (cat === "core")
         return "plank_hold";
     if (cat === "cardio")
         return "cardio_run_cycle";
-    if (cat === "mobility")
-        return "mobility_stretch";
     return "bench_press";
 }
 

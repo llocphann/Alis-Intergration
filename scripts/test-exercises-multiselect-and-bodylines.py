@@ -477,6 +477,173 @@ ShellRoot {
                 check(svc.undoLastAction() === true && svc.dayPlan.exercises.length === list.length,
                     "Single-step undo did not restore all bulk-deleted exercises")
 
+                // 3. REAL pointer Drag-to-Reorder on drag handle + row body + multi-select block + Escape cancel + boundary widths
+                wait(40)
+                const dragList = view.filteredDayExercises
+                check(dragList.length >= 4, "Expected >= 4 exercises for drag-to-reorder test")
+                const dIds0 = dragList.slice(0, 4).map(e => e.id)
+                const checklist = findChild(view, "exercisesChecklistView")
+                check(checklist !== null && view.dragReorderEnabled === true, "Checklist dragReorderEnabled should be true")
+                tryVerify(() => findChild(view, "exerciseDragHandle_" + dIds0[3]) !== null, 2000)
+
+                // 3a. Drag exercise 0 down past exercise 2 via dedicated drag handle
+                const h0 = findChild(view, "exerciseDragHandle_" + dIds0[0])
+                const row2Item = findChild(view, "exerciseItem_" + dIds0[2])
+                const row3Item = findChild(view, "exerciseItem_" + dIds0[3])
+                check(h0 && row2Item && row3Item, "Drag handle or row items missing")
+                const h0InList = h0.mapToItem(checklist, h0.width * 0.5, h0.height * 0.5)
+                const belowRow2Y = row2Item.y + row2Item.height - checklist.contentY + 2
+                const dyDown = belowRow2Y - h0InList.y
+                mousePress(h0, h0.width * 0.5, h0.height * 0.5, Qt.LeftButton)
+                mouseMove(h0, h0.width * 0.5, h0.height * 0.5 + 12)
+                check(view.exerciseDragActive === true, "Dragging handle did not activate exerciseDragActive")
+                const dragGhost = findChild(view, "exerciseDragGhost")
+                const dropInd = findChild(view, "exerciseDropIndicator")
+                check(dragGhost?.visible === true && dropInd?.visible === true, "Drag ghost/indicator not visible during drag")
+                mouseMove(h0, h0.width * 0.5, h0.height * 0.5 + dyDown)
+                mouseRelease(h0, h0.width * 0.5, h0.height * 0.5 + dyDown, Qt.LeftButton)
+                wait(40)
+                check(view.exerciseDragActive === false, "exerciseDragActive stayed true after drop")
+                const afterHandleDrag = svc.dayPlan.exercises.slice(0, 4).map(e => e.id)
+                check(afterHandleDrag[0] === dIds0[1] && afterHandleDrag[1] === dIds0[2] && afterHandleDrag[2] === dIds0[0] && afterHandleDrag[3] === dIds0[3],
+                    "Handle drag reorder mismatch: expected [" + [dIds0[1], dIds0[2], dIds0[0], dIds0[3]] + "] got [" + afterHandleDrag + "]")
+
+                // Single-step undo reverts drag reorder cleanly
+                check(svc.undoLastAction() === true, "Undo failed after drag reorder")
+                wait(30)
+                const afterUndoDrag = svc.dayPlan.exercises.slice(0, 4).map(e => e.id)
+                check(afterUndoDrag[0] === dIds0[0] && afterUndoDrag[1] === dIds0[1] && afterUndoDrag[2] === dIds0[2] && afterUndoDrag[3] === dIds0[3],
+                    "Undo did not restore original order after drag: " + JSON.stringify(afterUndoDrag))
+
+                // 3b. Direct row-body drag from exerciseInspectArea_3 upward to slot 0 (without falsely inspecting!)
+                view.inspectedExerciseId = ""
+                tryVerify(() => findChild(view, "exerciseInspectArea_" + dIds0[3]) !== null, 2000)
+                const body3 = findChild(view, "exerciseInspectArea_" + dIds0[3])
+                const row0Item = findChild(view, "exerciseItem_" + dIds0[0])
+                const body3InList = body3.mapToItem(checklist, body3.width * 0.5, body3.height * 0.5)
+                const aboveRow0Y = Math.max(2, row0Item.y - checklist.contentY + 6)
+                const dyUp = aboveRow0Y - body3InList.y
+                mousePress(body3, body3.width * 0.5, body3.height * 0.5, Qt.LeftButton)
+                mouseMove(body3, body3.width * 0.5, body3.height * 0.5 - 14)
+                check(view.exerciseDragActive === true, "Dragging inspect area did not start drag")
+                mouseMove(body3, body3.width * 0.5, body3.height * 0.5 + dyUp)
+                mouseRelease(body3, body3.width * 0.5, body3.height * 0.5 + dyUp, Qt.LeftButton)
+                wait(40)
+                const afterBodyDrag = svc.dayPlan.exercises.slice(0, 4).map(e => e.id)
+                check(afterBodyDrag[0] === dIds0[3] && afterBodyDrag[1] === dIds0[0] && afterBodyDrag[2] === dIds0[1] && afterBodyDrag[3] === dIds0[2],
+                    "Body drag reorder mismatch: got " + JSON.stringify(afterBodyDrag))
+                check(view.inspectedExerciseId === "", "Dragging row body falsely triggered inspectExercise!")
+                svc.undoLastAction()
+                wait(30)
+
+                // 3c. Multi-selected block drag: select [0, 1], drag handle 0 below item 3 -> moves both together!
+                tryVerify(() => findChild(view, "exerciseInspectArea_" + dIds0[0]) !== null, 2000)
+                const mArea0 = findChild(view, "exerciseInspectArea_" + dIds0[0])
+                const mArea1 = findChild(view, "exerciseInspectArea_" + dIds0[1])
+                mouseClick(mArea0, mArea0.width * 0.5, mArea0.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                mouseClick(mArea1, mArea1.width * 0.5, mArea1.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                check(view.selectedExerciseIds.length === 2, "Expected 2 multi-selected items for block drag")
+                const mh0 = findChild(view, "exerciseDragHandle_" + dIds0[0])
+                const mRow3 = findChild(view, "exerciseItem_" + dIds0[3])
+                const mh0InList = mh0.mapToItem(checklist, mh0.width * 0.5, mh0.height * 0.5)
+                const belowRow3Y = mRow3.y + mRow3.height - checklist.contentY + 6
+                const dyBlock = belowRow3Y - mh0InList.y
+                mousePress(mh0, mh0.width * 0.5, mh0.height * 0.5, Qt.LeftButton)
+                mouseMove(mh0, mh0.width * 0.5, mh0.height * 0.5 + 14)
+                check(view.exerciseDragActive === true && view.dragExerciseIds.length === 2,
+                    "Multi-selection block drag did not carry both selected ids")
+                mouseMove(mh0, mh0.width * 0.5, mh0.height * 0.5 + dyBlock)
+                mouseRelease(mh0, mh0.width * 0.5, mh0.height * 0.5 + dyBlock, Qt.LeftButton)
+                wait(40)
+                const afterMultiDrag = svc.dayPlan.exercises.slice(0, 4).map(e => e.id)
+                check(afterMultiDrag[0] === dIds0[2] && afterMultiDrag[1] === dIds0[3] && afterMultiDrag[2] === dIds0[0] && afterMultiDrag[3] === dIds0[1],
+                    "Multi-select drag reorder mismatch: got " + JSON.stringify(afterMultiDrag))
+                svc.undoLastAction()
+                view.clearExerciseSelection()
+                wait(30)
+
+                // 3d. Escape mid-drag cancels cleanly without mutating order
+                const eh0 = findChild(view, "exerciseDragHandle_" + dIds0[0])
+                mousePress(eh0, eh0.width * 0.5, eh0.height * 0.5, Qt.LeftButton)
+                mouseMove(eh0, eh0.width * 0.5, eh0.height * 0.5 + 24)
+                check(view.exerciseDragActive === true, "Expected active drag before Escape")
+                check(view.handleEscape() === true && view.exerciseDragActive === false, "Escape did not cancel active drag")
+                mouseRelease(eh0, eh0.width * 0.5, eh0.height * 0.5 + 24, Qt.LeftButton)
+                wait(20)
+                check(svc.dayPlan.exercises[0].id === dIds0[0], "Canceled drag mutated exercise order!")
+
+                // 3e. Boundary-size zero-clipping check for exercise rows with drag handles across min/default/max widths
+                for (const testW of [720, 1080, 1480]) {
+                    win.width = testW
+                    wait(30)
+                    const checkRow = findChild(view, "exerciseItem_" + dIds0[0])
+                    const checkDel = findChild(view, "exerciseDelete_" + dIds0[0])
+                    const checkDrag = findChild(view, "exerciseDragHandle_" + dIds0[0])
+                    check(checkRow && checkDel && checkDrag && checkDrag.visible,
+                        "Exercise row controls missing at width " + testW)
+                    const delPos = checkDel.mapToItem(checkRow, checkDel.width, 0)
+                    check(delPos.x <= checkRow.width + 2,
+                        "Exercise row overflowed/clipped at width " + testW + ": right=" + delPos.x + " rowW=" + checkRow.width)
+                }
+                win.width = 1080
+                wait(20)
+
+                // 3f. Long-list (14 exercises) scrolled drag + auto-scroll delegate survival + accurate drop slot!
+                const extraSpecs = []
+                for (let k = 0; k < 10; k++) {
+                    extraSpecs.push({ name: "Scroll Exercise " + (k + 1), category: "chest", sets: 3, reps: "10" })
+                }
+                svc.addExercisesBatch(extraSpecs)
+                wait(60)
+                const longIds = svc.dayPlan.exercises.map(e => e.id)
+                check(longIds.length >= 14 && checklist.contentHeight > checklist.height + 120,
+                    "Expected scrollable 14+ exercise list: count=" + longIds.length + " ch=" + checklist.contentHeight + " h=" + checklist.height)
+                checklist.contentY = 0
+                wait(30)
+                const lh0 = findChild(view, "exerciseDragHandle_" + longIds[0])
+                check(lh0 !== null, "First row drag handle missing on long list")
+                const lh0InList = lh0.mapToItem(checklist, lh0.width * 0.5, lh0.height * 0.5)
+                const nearBottomDy = (checklist.height - 8) - lh0InList.y
+                mousePress(lh0, lh0.width * 0.5, lh0.height * 0.5, Qt.LeftButton)
+                mouseMove(lh0, lh0.width * 0.5, lh0.height * 0.5 + 12)
+                check(view.exerciseDragActive === true, "Long-list handle drag did not start")
+                // Hold near bottom edge so dragAutoScrollTimer scrolls source row far past default cacheBuffer!
+                mouseMove(lh0, lh0.width * 0.5, lh0.height * 0.5 + nearBottomDy)
+                wait(650)
+                check(view.exerciseDragActive === true, "Long-list drag aborted when source row scrolled offscreen!")
+                check(checklist.contentY > 120, "dragAutoScrollTimer did not scroll long list: contentY=" + checklist.contentY)
+                check(view.dragTargetSlot >= 8, "Scrolled computeDropSlotForY returned stale/offscreen slot: " + view.dragTargetSlot)
+                const expectedSlot = view.dragTargetSlot
+                mouseRelease(lh0, lh0.width * 0.5, lh0.height * 0.5 + nearBottomDy, Qt.LeftButton)
+                wait(50)
+                check(view.exerciseDragActive === false, "Long-list drag stayed active after release")
+                const afterLongDrag = svc.dayPlan.exercises.map(e => e.id)
+                const movedIdx = afterLongDrag.indexOf(longIds[0])
+                check(movedIdx === expectedSlot - 1 && movedIdx >= 7,
+                    "Long-list scrolled drag landed at wrong index: movedIdx=" + movedIdx + " expectedSlot=" + expectedSlot)
+
+                // Verify selection anchor syncs to new index after multi-select drag
+                view.clearExerciseSelection()
+                checklist.contentY = 0
+                wait(30)
+                const ancIds = svc.dayPlan.exercises.slice(0, 4).map(e => e.id)
+                const sArea0 = findChild(view, "exerciseInspectArea_" + ancIds[0])
+                const sArea1 = findChild(view, "exerciseInspectArea_" + ancIds[1])
+                mouseClick(sArea0, sArea0.width * 0.5, sArea0.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                mouseClick(sArea1, sArea1.width * 0.5, sArea1.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                const sh1 = findChild(view, "exerciseDragHandle_" + ancIds[1])
+                const sr3 = findChild(view, "exerciseItem_" + ancIds[3])
+                const sh1InList = sh1.mapToItem(checklist, sh1.width * 0.5, sh1.height * 0.5)
+                const dyAnc = (sr3.y + sr3.height - checklist.contentY + 4) - sh1InList.y
+                mousePress(sh1, sh1.width * 0.5, sh1.height * 0.5, Qt.LeftButton)
+                mouseMove(sh1, sh1.width * 0.5, sh1.height * 0.5 + 12)
+                mouseMove(sh1, sh1.width * 0.5, sh1.height * 0.5 + dyAnc)
+                mouseRelease(sh1, sh1.width * 0.5, sh1.height * 0.5 + dyAnc, Qt.LeftButton)
+                wait(40)
+                const newIdx1 = svc.dayPlan.exercises.findIndex(e => e.id === ancIds[1])
+                check(view.exerciseSelectionAnchor === newIdx1 && newIdx1 >= 2,
+                    "exerciseSelectionAnchor stale after drag: anchor=" + view.exerciseSelectionAnchor + " actualIdx=" + newIdx1)
+
                 console.info("EXERCISES_MULTISELECT_RUNTIME_PASS")
             } catch (err) {
                 console.error("EXERCISES_MULTISELECT_RUNTIME_FAIL", err.message, err.stack)

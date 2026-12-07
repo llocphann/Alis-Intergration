@@ -29,9 +29,11 @@ DEFAULT_BUNDLE = (
 
 BLENDER_AUDIT_CODE = r"""
 import json, math, sys
+from collections import Counter
 from pathlib import Path
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 root = Path(sys.argv[sys.argv.index("--") + 1])
 bundle_path = sys.argv[sys.argv.index("--") + 2]
@@ -42,7 +44,7 @@ import exercise_poses_3d as poses
 import human_skeleton_3d as sk
 import render_exercise_demo3d as red
 
-assert len(red.EXERCISE_SPECS) >= 36, f"Expected >= 36 archetypes, got {len(red.EXERCISE_SPECS)}"
+assert len(red.EXERCISE_SPECS) >= 48, f"Expected >= 48 archetypes, got {len(red.EXERCISE_SPECS)}"
 
 overall_report = {}
 for gender, target_h in (("male", 1.78), ("female", 1.68)):
@@ -61,6 +63,11 @@ for gender, target_h in (("male", 1.78), ("female", 1.68)):
     assert metrics["stretchOverhead"] < 6.5, f"{gender}: Overhead armpit/ribcage stretch too extreme: {metrics}"
     assert metrics["stretchFacePull"] < 6.0, f"{gender}: Face-pull shoulder deformation too extreme: {metrics}"
     assert metrics["stretchDeepSquat"] < 5.0, f"{gender}: Deep squat deformation too extreme: {metrics}"
+    for m_obj in (body, body_mask):
+        sk_data = getattr(m_obj.data, "shape_keys", None)
+        assert sk_data is not None, f"{gender}: Missing grip shape keys on {m_obj.name}"
+        for sk_name in ("GripHalf.L", "GripFist.L", "GripHalf.R", "GripFist.R"):
+            assert sk_name in sk_data.key_blocks, f"{gender}: Missing shape key {sk_name} on {m_obj.name}"
 
     # 1b. Verify eyeballs sit cleanly INSIDE the anatomical eye sockets (zero floating bug-eyes!)
     socket_verts = [
@@ -265,6 +272,8 @@ for gender, target_h in (("male", 1.78), ("female", 1.68)):
         elif arch == "shrug":
             assert (s1["sh_l"].z - s0["sh_l"].z) > 0.035 and s1["elbow_deg"] < 26.0, \
                 f"{gender}/shrug elevation off: dz={s1['sh_l'].z - s0['sh_l'].z:.3f}"
+            assert s0["hand_l"].y < -0.115 and s1["hand_l"].y < -0.115, \
+                f"{gender}/shrug bar clipping thighs/pelvis: y0={s0['hand_l'].y:.3f} y1={s1['hand_l'].y:.3f}"
         elif arch == "skull_crusher":
             assert s0["elbow_deg"] > 78.0 and s1["elbow_deg"] < 28.0, \
                 f"{gender}/skull_crusher ROM off: e0={s0['elbow_deg']:.1f} e1={s1['elbow_deg']:.1f}"
@@ -285,8 +294,102 @@ for gender, target_h in (("male", 1.78), ("female", 1.68)):
         elif arch == "handstand_pushup":
             assert s0["elbow_deg"] < 28.0 and s1["elbow_deg"] > 62.0 and s1["head"].z > 0.03, \
                 f"{gender}/handstand_pushup ROM/head off"
+        elif arch == "one_arm_dumbbell_row":
+            assert abs(s0["hand_r"].z - 0.44) < 0.095 and abs(s1["hand_r"].z - s0["hand_r"].z) < 0.025, \
+                f"{gender}/one_arm_dumbbell_row bracing hand off bench: {s0['hand_r']} -> {s1['hand_r']}"
+            assert (s1["hand_l"].z - s0["hand_l"].z) > 0.25 * hs and s1["elbow_deg"] > 110.0, \
+                f"{gender}/one_arm_dumbbell_row rowing arm ROM off"
+        elif arch in ("barbell_squat", "goblet_squat"):
+            assert (s0["pelvis"].z - s1["pelvis"].z) > 0.28 * hs, f"{gender}/{arch} squat depth off"
+            assert s1["toes_l"].z < 0.06 and s1["toes_r"].z < 0.06, f"{gender}/{arch} feet lifted"
+        elif arch == "dumbbell_bench_press":
+            assert s0["elbow_deg"] < 28.0 and (s0["hand_l"].z - s1["hand_l"].z) > 0.34 * hs, \
+                f"{gender}/dumbbell_bench_press ROM/lockout off: e0={s0['elbow_deg']:.1f}"
+        elif arch == "dumbbell_shoulder_press":
+            assert s1["elbow_deg"] < 28.0 and (s1["hand_l"].z - s0["hand_l"].z) > 0.38 * hs, \
+                f"{gender}/dumbbell_shoulder_press ROM/lockout off: e1={s1['elbow_deg']:.1f}"
+        elif arch == "barbell_curl":
+            assert s0["elbow_deg"] < 28.0 and s1["elbow_deg"] > 115.0, \
+                f"{gender}/barbell_curl ROM off: e0={s0['elbow_deg']:.1f} e1={s1['elbow_deg']:.1f}"
+            assert s0["hand_l"].y < -0.130, \
+                f"{gender}/barbell_curl bottom bar clipping thighs: y0={s0['hand_l'].y:.3f}"
+        elif arch == "dumbbell_row_bent":
+            assert (s1["hand_l"].z - s0["hand_l"].z) > 0.25 * hs and s1["elbow_deg"] > 115.0, \
+                f"{gender}/dumbbell_row_bent ROM off"
+        elif arch == "rear_delt_fly":
+            assert (abs(s1["hand_l"].x) - abs(s0["hand_l"].x)) > 0.28 * hs, f"{gender}/rear_delt_fly sweep off"
+        elif arch == "overhead_tricep_extension":
+            assert s0["elbow_deg"] > 80.0 and s1["elbow_deg"] < 28.0, \
+                f"{gender}/overhead_tricep_extension ROM off: e0={s0['elbow_deg']:.1f} e1={s1['elbow_deg']:.1f}"
+            assert s0["hand_l"].y > 0.22 and 115.0 <= float(spec.get("camAzDeg", 0.0)) <= 135.0, \
+                f"{gender}/overhead_tricep_extension stretch/camera off: y0={s0['hand_l'].y:.3f} az={spec.get('camAzDeg')}"
+            assert float(spec.get("verticalFill", 0.86)) <= 0.82, \
+                f"{gender}/overhead_tricep_extension lockout framing too tight: verticalFill={spec.get('verticalFill')}"
+        elif arch == "tricep_kickback":
+            assert s0["elbow_deg"] > 75.0 and s1["elbow_deg"] < 42.0 and (s1["hand_l"].y - s0["hand_l"].y) > 0.20 * hs, \
+                f"{gender}/tricep_kickback ROM off: e0={s0['elbow_deg']:.1f} e1={s1['elbow_deg']:.1f}"
+        elif arch == "front_raise":
+            assert (s1["hand_l"].z - s0["hand_l"].z) > 0.42 * hs, f"{gender}/front_raise lift off"
+        elif arch == "dumbbell_pullover":
+            assert (s1["hand_l"].y - s0["hand_l"].y) > 0.40 * hs, f"{gender}/dumbbell_pullover arc off"
 
         arch_report[arch] = {"worstEdgeExt": round(worst_ext, 2), "romM": round(max_joint_rom, 3)}
+
+    # 3. Exact BVH equipment clearance & grip orientation audit on barbell_curl, shrug & overhead_tricep_extension
+    vgroups = {vg.index: vg.name for vg in body.vertex_groups}
+    poly_group = []
+    for p in body.data.polygons:
+        counts = Counter()
+        for vi in p.vertices:
+            v = body.data.vertices[vi]
+            if v.groups:
+                best_g = max(v.groups, key=lambda g: g.weight).group
+                counts[vgroups.get(best_g, "?")] += 1
+        poly_group.append(counts.most_common(1)[0][0] if counts else "?")
+
+    for eq_arch in ("barbell_curl", "shrug", "overhead_tricep_extension"):
+        spec = red.EXERCISE_SPECS[eq_arch]
+        equip_objs, eq_ctx = red._setup_props_for_spec(arm_obj, spec)
+        eq_obj = equip_objs[0]
+        try:
+            for t_chk in (0.0, 0.25, 0.5, 0.75, 1.0):
+                poses.pose_exercise_and_props(poser, body, eq_arch, spec, eq_ctx, t_chk)
+                deps.update()
+                ev = body.evaluated_get(deps)
+                m = ev.to_mesh()
+                mw_b = body.matrix_world
+                mw_e = eq_obj.matrix_world
+                b_verts = [mw_b @ v.co for v in m.vertices]
+                b_polys = [tuple(p.vertices) for p in m.polygons]
+                e_verts = [mw_e @ v.co for v in eq_obj.data.vertices]
+                e_polys = [tuple(p.vertices) for p in eq_obj.data.polygons]
+                bvh_b = BVHTree.FromPolygons(b_verts, b_polys)
+                bvh_e = BVHTree.FromPolygons(e_verts, e_polys)
+                overlaps = bvh_b.overlap(bvh_e)
+                ev.to_mesh_clear()
+
+                bad_body = []
+                bad_plate = []
+                for bi, ei in overlaps:
+                    g = poly_group[bi]
+                    if not g.startswith(("hand.", "fingers.", "thumb.", "_CS_ExcludeFist")):
+                        bad_body.append(g)
+                    if eq_arch == "overhead_tricep_extension":
+                        ep_y = eq_obj.data.polygons[ei].center.y
+                        if abs(ep_y) >= 0.052:
+                            bad_plate.append(f"{g}@{ep_y:+.3f}")
+                assert not bad_body, f"{gender}/{eq_arch} t={t_chk}: body-equipment clipping: {Counter(bad_body)}"
+                if eq_arch == "overhead_tricep_extension":
+                    assert not bad_plate, f"{gender}/{eq_arch} t={t_chk}: hand clipping dumbbell plate: {Counter(bad_plate)}"
+                    db_ax = (mw_e.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+                    assert db_ax.z >= 0.99, f"{gender}/{eq_arch} t={t_chk}: dumbbell not vertical: {db_ax}"
+                    hb_l = poser.bone_world_basis("hand.L")
+                    palm_l = -hb_l.col[0].normalized()
+                    assert palm_l.z >= 0.85, f"{gender}/{eq_arch} t={t_chk}: palm not cupping upward under top plate: {palm_l}"
+        finally:
+            for o in equip_objs:
+                bpy.data.objects.remove(o, do_unlink=True)
+
     overall_report[gender] = {"metrics": metrics, "archetypes": len(arch_report)}
 
 print("SKELETON_AUDIT_JSON " + json.dumps(overall_report))
