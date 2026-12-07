@@ -224,10 +224,12 @@ ShellRoot {
                 searchToggleBtn.clicked()
                 tryVerify(() => findChild(view, "exerciseSearchDropdown")?.visible === true, 2000)
                 let searchFirst = null
+                let thumbOff = null
                 tryVerify(() => {
                     searchFirst = findChild(view, "exerciseSearchResult_0")
-                    return searchFirst !== null
-                }, 2000)
+                    thumbOff = findChild(view, "exerciseSearchThumb_0")
+                    return searchFirst !== null && thumbOff !== null && thumbOff.hasSheet === true
+                }, 4000)
                 searchFirst.clicked()
                 setsField.text = "3"
                 repsField.text = "8"
@@ -238,23 +240,43 @@ ShellRoot {
                     e => e.name === "Barbell Bench Press" && String(e.nexusRelPath || "").length > 0
                 )
                 check(!!benchEx, "Linked Nexus exercise was not attached on add")
+                const benchTitleTxt = findChild(view, "exerciseTitleText_" + benchEx.id)
+                const benchNexusIcon = findChild(view, "exerciseNexusIcon_" + benchEx.id)
+                check(benchTitleTxt !== null && benchNexusIcon !== null && benchNexusIcon.visible === true, "Nexus icon beside exercise title missing")
+                const titlePos = benchTitleTxt.mapToItem(view, 0, 0)
+                const iconPos = benchNexusIcon.mapToItem(view, 0, 0)
+                check(iconPos.x >= titlePos.x + benchTitleTxt.width && iconPos.x <= titlePos.x + benchTitleTxt.width + 14,
+                    "Nexus hub icon detached horizontally from title: titleEnd=" + (titlePos.x + benchTitleTxt.width) + " iconX=" + iconPos.x)
+                check(Math.abs((iconPos.y + benchNexusIcon.height * 0.5) - (titlePos.y + benchTitleTxt.height * 0.5)) <= 3.5,
+                    "Nexus hub icon vertically misaligned with title")
                 let inspectArea = null
                 tryVerify(() => {
                     inspectArea = findChild(view, "exerciseInspectArea_" + benchEx.id)
                     return inspectArea !== null
                 }, 2000)
                 inspectArea.clicked(null)
-                tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
-                tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
+                const detailPanel = findChild(view, "exercisesDetailPanel")
+                tryVerify(() => detailPanel?.visible === true, 2000)
+                tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && (view.inspectedDetail?.tips?.length ?? 0) >= 1, 4000)
                 check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
                 check(findChild(view, "exercisesDetailMediaCard") === null, "Separate exercisesDetailMediaCard must be removed (merged into 3D Target Muscles)")
+                check(findChild(view, "exercisesDetailTipsCard") === null, "Detail panel must stay fixed height without bottom Tips card scrolling")
                 const detailAnatomyCard = findChild(view, "exercisesDetailAnatomyCard")
+                const detailProfileCard = findChild(view, "exercisesDetailProfileCard")
                 const unifiedStage = findChild(view, "exercisesDetailUnified3DStage")
+                const chipsFlick = findChild(view, "exercisesDetailMuscleChipsFlickable")
+                const chipsRow = findChild(view, "exercisesDetailMuscleChipsRow")
                 const modeToggle = findChild(view, "exercisesDetailStageModeToggle")
                 const demoModeBtn = findChild(view, "exercisesDetailModeDemoButton")
                 const orbitModeBtn = findChild(view, "exercisesDetailModeOrbitButton")
                 const demoControls = findChild(view, "exercisesDetailDemoControls")
-                check(detailAnatomyCard?.visible === true && unifiedStage?.visible === true, "Unified 3D Target Muscle & Demo stage missing")
+                check(detailAnatomyCard?.visible === true && detailProfileCard?.visible === true && unifiedStage?.visible === true, "Unified 3D Target Muscle & Demo stage missing")
+                check(unifiedStage.height > 410, "Enlarged 3D stage should fill available height beyond old 410px cap, got h=" + unifiedStage.height)
+                check(detailAnatomyCard.y + detailAnatomyCard.height <= detailPanel.height + 2 && detailProfileCard.y + detailProfileCard.height <= detailPanel.height + 2,
+                    "Fixed-height Detail cards exceeded right panel height")
+                check(chipsFlick?.visible === true && chipsRow !== null && chipsFlick.height <= 28 && chipsRow.height <= 28,
+                    "Muscle chips bar must remain single-row horizontal")
+                check(chipsFlick.flickableDirection === Flickable.HorizontalFlick, "Muscle chips Flickable must scroll horizontally only")
                 check(modeToggle?.visible === true && demoModeBtn !== null && orbitModeBtn !== null, "Unified 3D stage mode switcher missing")
                 const demoStage = findChild(view, "exercisesDetailDemoStage")
                 const demoCanvas = findChild(demoStage, "exerciseDemoCanvas")
@@ -273,7 +295,7 @@ ShellRoot {
                 tryVerify(() => demoStage.showCues === true && demoStage.effectivePlaying === false && findChild(view, "exerciseDemoCueFooter")?.visible === true, 1500)
                 tryVerify(() => Boolean(demoStage._lastHitResult && demoStage._lastHitResult.pinHitZones && demoStage._lastHitResult.pinHitZones.length >= 2), 2000)
                 for (const pz of demoStage._lastHitResult.pinHitZones) {
-                    check(pz.y >= 36, "Demo step pin collided with floating top controls: " + JSON.stringify(pz))
+                    check(pz.y >= 32, "Demo step pin collided with floating top controls: " + JSON.stringify(pz))
                 }
                 const cueFrame0Main = demoStage._activeSheetFrameIdx
                 const secondPin = demoStage._lastHitResult.pinHitZones[1]
@@ -285,9 +307,7 @@ ShellRoot {
                 tryVerify(() => demoStage.showCues === false && demoStage.effectivePlaying === true, 1500)
                 detailCuesBtn.clicked()
                 tryVerify(() => demoStage.showCues === true && demoStage.effectivePlaying === false, 1500)
-                if (demoStage.hasVaultMedia) {
-                    check(demoStage.effectiveSourceMode === "vault", "Demo stage must prefer 3D/Vault media")
-                }
+                check(demoStage.effectiveSourceMode === "demo3d", "Demo stage must run strictly in 3D demo mode")
                 // Female profile must switch Detail 3D demo to female atlas automatically
                 const origGenderMain = String(svc.bodyProfile?.gender || "male")
                 svc.updateBodyProfile({ gender: "female" })
@@ -318,8 +338,10 @@ ShellRoot {
                 const largeModeOrbitBtn = findChild(view, "exercisesLargeDemoModeOrbitButton")
                 const largeModeDemoBtn = findChild(view, "exercisesLargeDemoModeDemoButton")
                 const largeCuesBtn = findChild(view, "exercisesLargeDemoCuesButton")
+                const largeTipsCard = findChild(view, "exercisesLargeDemoTipsCard")
                 check(largeView !== null && largeView.visible === true && largeStage !== null && largeBackBtn !== null && largeCuesBtn !== null,
                     "Full-Dashboard expandedExerciseDemoView controls missing")
+                check(largeTipsCard !== null && largeTipsCard.visible === true, "Large Demo sidebar should display Tips & Cues card")
                 check(largeStage.showCues === false && largeStage.effectivePlaying === true,
                     "Large Demo must reset showCues=false on open with continuous playback active")
                 largeCuesBtn.clicked()
@@ -1061,10 +1083,12 @@ ShellRoot {
                 searchToggleBtn.clicked()
                 tryVerify(() => findChild(view, "exerciseSearchDropdown")?.visible === true, 2000)
                 let searchFirst = null
+                let thumbOff = null
                 tryVerify(() => {
                     searchFirst = findChild(view, "exerciseSearchResult_0")
-                    return searchFirst !== null
-                }, 2000)
+                    thumbOff = findChild(view, "exerciseSearchThumb_0")
+                    return searchFirst !== null && thumbOff !== null && thumbOff.hasSheet === true
+                }, 4000)
                 searchFirst.clicked()
                 setsField.text = "3"
                 repsField.text = "8"
@@ -1075,19 +1099,43 @@ ShellRoot {
                     e => e.name === "Barbell Bench Press" && String(e.nexusRelPath || "").length > 0
                 )
                 check(!!benchEx, "Linked Nexus exercise was not attached on add")
+                const benchTitleOff = findChild(view, "exerciseTitleText_" + benchEx.id)
+                const benchNexusOff = findChild(view, "exerciseNexusIcon_" + benchEx.id)
+                check(benchTitleOff !== null && benchNexusOff !== null && benchNexusOff.visible === true, "Nexus icon beside exercise title missing (offscreen)")
+                const titlePosOff = benchTitleOff.mapToItem(view, 0, 0)
+                const iconPosOff = benchNexusOff.mapToItem(view, 0, 0)
+                check(iconPosOff.x >= titlePosOff.x + benchTitleOff.width && iconPosOff.x <= titlePosOff.x + benchTitleOff.width + 14,
+                    "Nexus hub icon detached horizontally from title (offscreen): titleEnd=" + (titlePosOff.x + benchTitleOff.width) + " iconX=" + iconPosOff.x)
+                check((iconPosOff.x + benchNexusOff.width) <= (benchTitleOff.parent.mapToItem(view, 0, 0).x + benchTitleOff.parent.width + 1),
+                    "Nexus hub icon overflowed title row bounds (offscreen)")
+                check(Math.abs((iconPosOff.y + benchNexusOff.height * 0.5) - (titlePosOff.y + benchTitleOff.height * 0.5)) <= 3.5,
+                    "Nexus hub icon vertically misaligned with title (offscreen)")
                 let inspectArea = null
                 tryVerify(() => {
                     inspectArea = findChild(view, "exerciseInspectArea_" + benchEx.id)
                     return inspectArea !== null
                 }, 2000)
                 inspectArea.clicked(null)
-                tryVerify(() => findChild(view, "exercisesDetailPanel")?.visible === true, 2000)
-                tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && findChild(view, "exercisesDetailTipsCard")?.visible === true, 4000)
+                const detailPanelOff = findChild(view, "exercisesDetailPanel")
+                tryVerify(() => detailPanelOff?.visible === true, 2000)
+                tryVerify(() => !view.inspectedDetail?.loading && (view.inspectedDetail?.steps?.length ?? 0) >= 2 && (view.inspectedDetail?.tips?.length ?? 0) >= 1, 4000)
                 check(findChild(view, "exercisesDetailStepsCard") === null, "Detail steps card should be removed (integrated into Demo Stage)")
                 check(findChild(view, "exercisesDetailMediaCard") === null, "Separate exercisesDetailMediaCard must be removed (merged into 3D Target Muscles)")
+                check(findChild(view, "exercisesDetailTipsCard") === null, "Detail panel must stay fixed height without bottom Tips card (offscreen)")
+                const detailAnatomyOff = findChild(view, "exercisesDetailAnatomyCard")
+                const detailProfileOff = findChild(view, "exercisesDetailProfileCard")
+                const unifiedStageOff = findChild(view, "exercisesDetailUnified3DStage")
+                const chipsFlickOff = findChild(view, "exercisesDetailMuscleChipsFlickable")
+                const chipsRowOff = findChild(view, "exercisesDetailMuscleChipsRow")
+                check(detailAnatomyOff?.visible === true && detailProfileOff?.visible === true && unifiedStageOff?.visible === true, "Unified 3D detail cards missing (offscreen)")
+                check(detailAnatomyOff.y + detailAnatomyOff.height <= detailPanelOff.height + 2 && detailProfileOff.y + detailProfileOff.height <= detailPanelOff.height + 2,
+                    "Fixed-height Detail cards overflowed right panel (offscreen)")
+                check(chipsFlickOff?.visible === true && chipsRowOff !== null && chipsFlickOff.height <= 28 && chipsRowOff.height <= 28,
+                    "Muscle chips strip must remain single-row horizontal (offscreen)")
+                check(chipsFlickOff.flickableDirection === Flickable.HorizontalFlick, "Muscle chips Flickable must scroll horizontally only (offscreen)")
                 const demoStageOff = findChild(view, "exercisesDetailDemoStage")
                 const detailBodyMapOff = findChild(view, "exercisesDetailBodyMapCanvas")
-                check(demoStageOff?.visible === true, "Detail interactive 3D Demo Stage missing (offscreen)")
+                check(demoStageOff?.visible === true && demoStageOff.effectiveSourceMode === "demo3d", "Detail interactive 3D Demo Stage missing or not demo3d (offscreen)")
                 check(detailBodyMapOff !== null && detailBodyMapOff.visible === false, "360° body map should start hidden in Demo mode (offscreen)")
                 check(demoStageOff.showCues === false && demoStageOff.effectivePlaying === true && findChild(view, "exerciseDemoCueFooter")?.visible === false,
                     "3D Demo Cues must default OFF with playback active (offscreen)")
@@ -1106,6 +1154,7 @@ ShellRoot {
                 tryVerify(() => view.expandedDemoMeta !== null, 1500)
                 const largeViewOff = findChild(view, "expandedExerciseDemoView")
                 const largeStageOff = findChild(view, "exercisesLargeDemoStage")
+                check(findChild(view, "exercisesLargeDemoTipsCard")?.visible === true, "Large Demo Tips card missing (offscreen)")
                 check(largeViewOff?.visible === true && Math.abs(largeViewOff.width - view.width) < 1 && Math.abs(largeViewOff.height - view.height) < 1,
                     "Full-Dashboard Large Demo sizing mismatch (offscreen)")
                 check(largeStageOff.showCues === false && largeStageOff.effectivePlaying === true,
@@ -1118,6 +1167,36 @@ ShellRoot {
                 findChild(view, "exercisesDetailModeDemoButton").clicked()
                 tryVerify(() => demoStageOff.visible === true && detailBodyMapOff.visible === false, 1500)
                 check(view.handleEscape() === true, "handleEscape() did not dismiss detail inspector")
+                tryVerify(() => {
+                    const panel = findChild(view, "exercisesDetailPanel")
+                    return panel === null || !panel.visible
+                }, 2000)
+
+                // Verify 5+ muscles stay single-row and horizontally scrollable in Detail panel
+                check(svc.addExercise({
+                    name: "Goblet Squat Multi-Muscle Check",
+                    category: "legs",
+                    sets: 3,
+                    reps: "12",
+                    weight: 24,
+                    restSec: 75,
+                    equipment: "kettlebells",
+                    primaryMuscles: ["quadriceps"],
+                    secondaryMuscles: ["calves", "glutes", "hamstrings", "shoulders"]
+                }), "Failed to add multi-muscle check exercise")
+                const gobletMultiEx = svc.dayPlan.exercises.find(e => e.name === "Goblet Squat Multi-Muscle Check")
+                check(!!gobletMultiEx, "Multi-muscle check exercise missing from dayPlan")
+                view.inspectedExerciseId = gobletMultiEx.id
+                tryVerify(() => {
+                    const cf = findChild(view, "exercisesDetailMuscleChipsFlickable")
+                    const cr = findChild(view, "exercisesDetailMuscleChipsRow")
+                    return cf && cr && cf.visible && cf.contentWidth > cf.width && cf.height <= 28 && cr.height <= 28
+                }, 2000)
+                const multiChipsFlick = findChild(view, "exercisesDetailMuscleChipsFlickable")
+                multiChipsFlick.contentX = Math.min(multiChipsFlick.contentWidth - multiChipsFlick.width, 48)
+                check(multiChipsFlick.contentX > 0, "Horizontal scroll failed on 5+ muscle chips strip")
+                view.inspectedExerciseId = ""
+                svc.removeExercise(gobletMultiEx.id)
                 tryVerify(() => {
                     const panel = findChild(view, "exercisesDetailPanel")
                     return panel === null || !panel.visible

@@ -84,42 +84,34 @@ ShellRoot {
                 const stage = stageLoader.item
                 tryVerify(() => stage.demo3dManifest !== null, 3000)
 
-                // (a) Pilot override via exerciseMeta.id
+                // (a) Pilot override via exerciseMeta.id (strictly 3D demo, legacy photo/GIF ignored)
                 stage.exerciseMeta = { id: "Bodyweight_Squat", name: "Bodyweight Squat" }
                 stage.previewUrl = "file:///tmp/x/Bodyweight_Squat-preview.webp"
                 stage.animationUrl = "file:///tmp/x/Bodyweight_Squat.gif"
-                tryVerify(() => stage.anchorsData !== null, 3000)
-                check(String(stage.effectiveAnimationUrl).endsWith("demo3d/Bodyweight_Squat.webp"),
-                    "Expected demo3d anim override, got " + stage.effectiveAnimationUrl)
-                check(String(stage.anchorsPath).endsWith("demo3d/Bodyweight_Squat.anchors.json"),
-                    "Expected demo3d anchors override, got " + stage.anchorsPath)
-                check(stage.effectiveSourceMode === "vault", "Expected vault mode for pilot")
-                check(stage.anchorsData.status === "render3d", "Expected status=render3d, got " + stage.anchorsData.status)
+                check(stage.usingDemo3dSheet === true && String(stage._sheetUrl).endsWith("demo3d/male_atlas_0.webp"),
+                    "Expected 3D demo sheet for Bodyweight_Squat, got " + stage._sheetUrl)
+                check(stage.effectiveSourceMode === "demo3d", "Expected demo3d mode, got " + stage.effectiveSourceMode)
 
-                // (b) Non-pilot real-photo fallback preserved
+                // (b) Non-pilot exercise ignores legacy GIF and uses 3D archetype sprite sheet
                 stage.exerciseMeta = { id: "Not_A_Pilot", name: "Seated Cable Rows" }
                 stage.previewUrl = ""
                 stage.animationUrl = "file:///tmp/x/Foo.gif"
-                check(String(stage.effectiveAnimationUrl) === "file:///tmp/x/Foo.gif",
-                    "Expected vault URL preserved, got " + stage.effectiveAnimationUrl)
-                check(String(stage.anchorsPath) === "file:///tmp/x/Foo.anchors.json",
-                    "Expected .anchors.json fallback, got " + stage.anchorsPath)
-                check(stage.effectiveSourceMode === "vault", "Expected vault mode for non-pilot gif")
+                check(stage.effectiveSourceMode === "demo3d" && stage.usingDemo3dSheet === true,
+                    "Expected 3D-only mode for non-pilot exercise, got " + stage.effectiveSourceMode)
+                check(stage._resolvedArchetypeKey === "seated_cable_row",
+                    "Expected seated_cable_row archetype key, got " + stage._resolvedArchetypeKey)
 
-                // (c) No meta and no URLs -> clean mode
+                // (c) Null meta still falls back safely to 3D squat sprite sheet (no 2D stickman)
                 stage.exerciseMeta = null
                 stage.previewUrl = ""
                 stage.animationUrl = ""
-                check(stage.effectiveSourceMode === "clean", "Expected clean mode, got " + stage.effectiveSourceMode)
+                check(stage.effectiveSourceMode === "demo3d" && stage.usingDemo3dSheet === true,
+                    "Expected 3D fallback mode with null meta, got " + stage.effectiveSourceMode)
 
-                // (d) Pilot resolved only via animationUrl basename
-                stage.exerciseMeta = ({})
-                stage.previewUrl = ""
-                stage.animationUrl = "file:///tmp/x/Dumbbell_Bicep_Curl.gif"
-                check(String(stage.effectiveAnimationUrl).endsWith("demo3d/Dumbbell_Bicep_Curl.webp"),
-                    "Expected basename override, got " + stage.effectiveAnimationUrl)
-                check(String(stage.anchorsPath).endsWith("demo3d/Dumbbell_Bicep_Curl.anchors.json"),
-                    "Expected basename anchors override, got " + stage.anchorsPath)
+                // (d) Pilot resolved via id
+                stage.exerciseMeta = { id: "Dumbbell_Bicep_Curl", name: "Dumbbell Bicep Curl" }
+                check(stage.usingDemo3dSheet === true && String(stage._sheetUrl).endsWith("demo3d/male_atlas_0.webp"),
+                    "Expected Dumbbell_Bicep_Curl 3D sheet, got " + stage._sheetUrl)
 
                 // (e) Merged 3D archetype sprite sheet + live muscle mask resolution for Cable Woodchopper
                 stage.prefer3DArchetype = true
@@ -321,6 +313,16 @@ ShellRoot {
 
 
 def main() -> None:
+    et_thumb = (ROOT / "plugins/exercises_tracker/modules/dashboard/components/ExerciseDemo3dThumb.qml").read_bytes()
+    nx_thumb = (ROOT / "plugins/nexus/modules/nexus/components/ExerciseDemo3dThumb.qml").read_bytes()
+    assert et_thumb == nx_thumb, "ExerciseDemo3dThumb.qml out of sync between exercises_tracker and nexus"
+    nx_coll_src = (ROOT / "plugins/nexus/modules/nexus/NexusCollectionsView.qml").read_text(encoding="utf-8")
+    assert "loadedCard.animUrl" not in nx_coll_src and "exCardAnimImg" not in nx_coll_src, (
+        "NexusCollectionsView.qml must not reference legacy loadedCard.animUrl or exCardAnimImg"
+    )
+    assert "collectionViewRoot.demo3dManifest !== null" in nx_coll_src, (
+        "NexusCollectionsView.qml exercise card Play click handler must gate on collectionViewRoot.demo3dManifest !== null"
+    )
     demo_dir = ROOT / "plugins/exercises_tracker/modules/dashboard/components/demo3d"
     oversize = [p.name for p in demo_dir.glob("*.webp") if p.stat().st_size > 2 * 1024 * 1024]
     assert not oversize, f"Oversize WebP assets (>2 MiB): {oversize}"

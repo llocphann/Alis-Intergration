@@ -29,6 +29,7 @@ def main() -> int:
         "BodyMuscleTint.frag",
         "BodyMuscleTint.frag.qsb",
         "BodyOrbitControls.qml",
+        "ExerciseDemo3dThumb.qml",
         "ExerciseDemoEngine.js",
         "ExerciseDemoStage.qml",
     ):

@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
 import qs
 import qs.services
 import qs.services as HostServices
@@ -21,6 +23,29 @@ Item {
     focus: true
 
     property bool presentationActive: false
+    property var demo3dManifest: null
+    FileView {
+        id: demo3dManifestFile
+        path: Qt.resolvedUrl("components/demo3d/manifest.json")
+        preload: true
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(demo3dManifestFile.text())
+                if (parsed && typeof parsed === "object"
+                        && ((parsed.exercises && typeof parsed.exercises === "object")
+                            || (parsed.archetypes && typeof parsed.archetypes === "object"))) {
+                    root.demo3dManifest = parsed
+                } else {
+                    root.demo3dManifest = null
+                }
+            } catch (err) {
+                root.demo3dManifest = null
+            }
+        }
+        onLoadFailed: root.demo3dManifest = null
+    }
     property var backend: HostServices.AlisIntergration.exercisesTracker
         ?? HostServices.AlisIntergration.session?.exercisesTracker
         ?? null
@@ -2125,26 +2150,15 @@ Item {
                                                     color: root.colCardElevated
                                                     clip: true
 
-                                                    Image {
+                                                    ExComp.ExerciseDemo3dThumb {
+                                                        objectName: "exerciseSearchThumb_" + index
                                                         anchors.fill: parent
-                                                        visible: String(searchItemBtn.modelData.previewUrl || "").length > 0
-                                                        asynchronous: true
-                                                        cache: false
-                                                        sourceSize: Qt.size(64, 64)
-                                                        fillMode: Image.PreserveAspectCrop
-                                                        source: searchItemBtn.modelData.previewUrl || ""
-                                                    }
-
-                                                    Canvas {
-                                                        anchors.fill: parent
-                                                        anchors.margins: 2
-                                                        visible: String(searchItemBtn.modelData.previewUrl || "").length === 0
-                                                        onVisibleChanged: if (visible) requestPaint()
-                                                        onPaint: {
-                                                            const ctx = getContext("2d")
-                                                            const prim = searchItemBtn.modelData.primaryMuscles?.[0] ?? searchItemBtn.modelData.category ?? "chest"
-                                                            ExerciseAnatomyData.paintMiniMuscleIcon(ctx, width, height, prim, String(root.colSubtext), String(root.colAccent))
-                                                        }
+                                                        manifest: root.demo3dManifest
+                                                        exerciseMeta: searchItemBtn.modelData
+                                                        gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                                                        cropFill: true
+                                                        fallbackIconColor: root.colAccent
+                                                        fallbackIconSize: 14
                                                     }
                                                 }
 
@@ -2843,12 +2857,14 @@ Item {
                                         spacing: 1
 
                                         RowLayout {
+                                            id: exTitleRow
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                             spacing: 5
 
                                             Rectangle {
                                                 visible: exRow.isMultiSelected
+                                                Layout.alignment: Qt.AlignVCenter
                                                 Layout.preferredWidth: 16
                                                 Layout.preferredHeight: 16
                                                 radius: 8
@@ -2863,8 +2879,17 @@ Item {
                                             }
 
                                             StyledText {
-                                                Layout.fillWidth: true
+                                                id: exTitleText
+                                                objectName: "exerciseTitleText_" + exRow.modelData.id
+                                                Layout.alignment: Qt.AlignVCenter
+                                                Layout.fillWidth: false
                                                 Layout.minimumWidth: 0
+                                                Layout.maximumWidth: Math.max(
+                                                    0,
+                                                    exTitleRow.width
+                                                        - (exRow.isMultiSelected ? 21 : 0)
+                                                        - (exNexusHubIcon.visible ? 24 : 5)
+                                                )
                                                 text: exRow.modelData.name
                                                 font.pixelSize: Appearance.font.pixelSize.small
                                                 font.weight: Font.DemiBold
@@ -2874,10 +2899,18 @@ Item {
                                             }
 
                                             MaterialSymbol {
+                                                id: exNexusHubIcon
+                                                objectName: "exerciseNexusIcon_" + exRow.modelData.id
                                                 visible: String(exRow.modelData.nexusRelPath || "").length > 0
+                                                Layout.alignment: Qt.AlignVCenter
                                                 text: "hub"
                                                 iconSize: 13
                                                 color: root.colAccent
+                                            }
+
+                                            Item {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                             }
                                         }
 
@@ -4158,8 +4191,6 @@ Item {
                         steps: root.expandedDemoMeta?.steps ?? []
                         primaryMuscles: largeDemoView.primaryMusclesList
                         secondaryMuscles: largeDemoView.secondaryMusclesList
-                        previewUrl: String(root.expandedDemoMeta?.previewUrl ?? "")
-                        animationUrl: String(root.expandedDemoMeta?.animationUrl ?? "")
                         playing: largeDemoView.visible && root.largeDemoStageMode === "demo" && root.detailDemoPlaying
                         externalPlayingControl: true
                         allowExpand: false
@@ -4427,6 +4458,45 @@ Item {
                                             }
                                         }
                                         StyledToolTip { text: Translation.tr("Pause and inspect this movement cue") }
+                                    }
+                                }
+                            }
+
+                            // Personal Tips & Notes from Nexus
+                            Rectangle {
+                                objectName: "exercisesLargeDemoTipsCard"
+                                visible: (root.expandedDemoMeta?.tips?.length ?? 0) > 0
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                implicitHeight: largeTipsCol.implicitHeight + 14
+                                radius: 8
+                                color: root.colCard
+
+                                ColumnLayout {
+                                    id: largeTipsCol
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    spacing: 4
+
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        text: Translation.tr("Tips & Cues")
+                                        font.pixelSize: Appearance.font.pixelSize.smaller
+                                        font.weight: Font.DemiBold
+                                        color: root.colText
+                                    }
+
+                                    Repeater {
+                                        model: root.expandedDemoMeta?.tips ?? []
+                                        delegate: StyledText {
+                                            required property string modelData
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            wrapMode: Text.WordWrap
+                                            text: "• " + modelData
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            color: root.colSubtext
+                                        }
                                     }
                                 }
                             }

@@ -9,11 +9,11 @@ Optional workspace, study, fitness, and hardware plugins for [**Alis**](https://
 
 ## Included Plugins
 
-- **Nexus Workspace (`nexus`)** — Obsidian-style Markdown workspace (`alis-nexus --serve`), stable tab ordering, 2D/3D Graph, Globe, Calendar, Tag Wrangler+, and Bases decks.
+- **Nexus Workspace (`nexus`)** — Obsidian-style Markdown workspace (`alis-nexus --serve`), stable tab ordering, 2D/3D Graph, Globe, Calendar, Tag Wrangler+, 3D-only Exercise cards/detail stage (`ExerciseDemo3dThumb` & `ExerciseDemoStage`), and Bases decks.
 - **Alis Files (`alis_files`)** — Native Rust + GTK4 dual-pane file manager with Abyss Overlay integration, async thumbnails, QuickLook, and live Alis theming.
 - **Local Music (`local_music`)** — Sonora-inspired MPD library browser (`alis-mpdd`) with synchronized LRC lyrics and 10-band Equalizer inside Dashboard.
 - **Spaced Repetition (`spaced_repetition`)** — Dashboard vocabulary trainer with CEFR mastery bars, morphology hints, audio, Multiple Choice, and 7-day forecast.
-- **Exercises Tracker (`exercises_tracker`)** — Borderless workout planner with drag-to-reorder (single & multi-selected rows with auto-scroll), Shift/Ctrl multi-select, Gym & Calisthenics templates, flicker-free 360° 3D Body Map with contour-stopped measurement callouts, top-sliding Profile panel & Body Metrics (Asian/WHO BMI, WHtR, Navy BFP, FFMI, 9-State Trend), unified 3D Target Muscle & animated Male/Female HD EEVEE exercise demos across 48 rigged archetypes (`36+` Gym & Calisthenics movements with accurate equipment & upturned/closed grips), default-OFF Cues with static pose steps on toggle, full-Dashboard Large Demo stage, and two-way Nexus Journal weight sync.
+- **Exercises Tracker (`exercises_tracker`)** — Borderless workout planner with drag-to-reorder (single & multi-selected rows with auto-scroll), Shift/Ctrl multi-select, title-adjacent Nexus `hub` badge, Gym & Calisthenics templates, flicker-free 360° 3D Body Map with contour-stopped measurement callouts, top-sliding Profile panel & Body Metrics (Asian/WHO BMI, WHtR, Navy BFP, FFMI, 9-State Trend), 3D-only exercise thumbnails & fixed-height enlarged Detail 3D Target Muscle stage matching workout height with single-row horizontal scrollable muscle chips across 48 rigged archetypes (`36+` Gym & Calisthenics movements with accurate equipment & upturned/closed grips), default-OFF Cues with static pose steps on toggle, full-Dashboard Large Demo stage, and two-way Nexus Journal weight sync.
 - **TLP & Thinkfan (`tlp` · `thinkfan`)** — Optional battery charge thresholds, power profiles, and managed fan-curve recovery inside System Monitor.
 
 ## Visual Showcase
@@ -22,7 +22,7 @@ Optional workspace, study, fitness, and hardware plugins for [**Alis**](https://
 | :---: | :---: |
 | ![Nexus Workspace](docs/screenshots/nexus-workspace.png) | ![Alis Files](docs/screenshots/alis-files.png) |
 
-| Spaced Repetition | Exercises Tracker · 3D Body Map |
+| Spaced Repetition | Exercises Tracker · Fixed-Height 3D Demo |
 | :---: | :---: |
 | ![Spaced Repetition](docs/screenshots/spaced-repetition.png) | ![Exercises Tracker](docs/screenshots/exercises-tracker.png) |
 

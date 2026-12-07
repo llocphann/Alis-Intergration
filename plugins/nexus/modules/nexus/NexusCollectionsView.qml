@@ -9,6 +9,7 @@ import qs
 import qs.services as HostServices
 import qs.modules.common
 import qs.modules.common.widgets
+import "components" as ExComp
 import "NexusExerciseAnatomyData.js" as ExerciseAnatomyData
 
 ColumnLayout {
@@ -25,6 +26,30 @@ ColumnLayout {
     property string newEntryTitleDraft: ""
     property string viewMode: "cards"
     property string financeSubTab: "transactions"
+    property var demo3dManifest: null
+
+    FileView {
+        id: nexusDemo3dManifestFile
+        path: Qt.resolvedUrl("components/demo3d/manifest.json")
+        preload: true
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(nexusDemo3dManifestFile.text())
+                if (parsed && typeof parsed === "object"
+                        && ((parsed.exercises && typeof parsed.exercises === "object")
+                            || (parsed.archetypes && typeof parsed.archetypes === "object"))) {
+                    collectionViewRoot.demo3dManifest = parsed
+                } else {
+                    collectionViewRoot.demo3dManifest = null
+                }
+            } catch (err) {
+                collectionViewRoot.demo3dManifest = null
+            }
+        }
+        onLoadFailed: collectionViewRoot.demo3dManifest = null
+    }
 
     readonly property var activeCollectionMeta: {
         const cid = String(root.nexus?.activeCollection ?? "movies").toLowerCase();
@@ -3110,9 +3135,8 @@ ColumnLayout {
                                 return "Body Only";
                             return eq.replace(/[_-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase());
                         }
-                        readonly property string animUrl: String(baseCardDelegate.modelData.featuredImageUrl || "")
 
-                        // Front Face: Full-bleed image + dark top/bottom gradient + .ex-card-top + .ex-card-copy
+                        // Front Face: Full-bleed 3D Exercise Demo + dark top/bottom gradient + .ex-card-top + .ex-card-copy
                         Item {
                             anchors.fill: parent
                             visible: !baseCardDelegate.flipped
@@ -3122,34 +3146,27 @@ ColumnLayout {
                                 color: "#0b0f14"
                             }
 
-                            Image {
-                                id: exPosterImg
+                            ExComp.ExerciseDemo3dThumb {
+                                id: exCard3dThumb
+                                objectName: "nexusExerciseBaseCard3dThumb_" + String(baseCardDelegate.index)
                                 anchors.fill: parent
-                                source: baseCardDelegate.isExerciseCard ? String(baseCardDelegate.modelData.posterUrl ?? "") : ""
-                                sourceSize: Qt.size(320, 268)
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                cache: false
-                                visible: Boolean(baseCardDelegate.modelData.posterUrl) && status === Image.Ready && (!exBaseCard.exDemoPlaying || !exCardAnimImg.visible)
-                            }
-
-                            AnimatedImage {
-                                id: exCardAnimImg
-                                anchors.fill: parent
-                                source: (baseCardDelegate.isExerciseCard && exBaseCard.exDemoPlaying && exBaseCard.animUrl.length > 0) ? exBaseCard.animUrl : ""
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                cache: false
+                                anchors.topMargin: 24
+                                anchors.bottomMargin: 42
+                                manifest: collectionViewRoot.demo3dManifest
+                                gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
                                 playing: exBaseCard.visible && exBaseCard.exDemoPlaying && !root.screenshotOverlayActive
-                                visible: exBaseCard.exDemoPlaying && exBaseCard.animUrl.length > 0 && status === AnimatedImage.Ready
-                            }
-
-                            MaterialSymbol {
-                                anchors.centerIn: parent
-                                visible: !exPosterImg.visible && !exCardAnimImg.visible
-                                text: "fitness_center"
-                                iconSize: 40
-                                color: Qt.rgba(settledColors.colPrimary.r, settledColors.colPrimary.g, settledColors.colPrimary.b, 0.55)
+                                cropFill: false
+                                fallbackIconColor: Qt.rgba(settledColors.colPrimary.r, settledColors.colPrimary.g, settledColors.colPrimary.b, 0.55)
+                                fallbackIconSize: 40
+                                exerciseMeta: ({
+                                    id: String(baseCardDelegate.modelData.id || ""),
+                                    name: String(baseCardDelegate.modelData.title || ""),
+                                    category: String(baseCardDelegate.modelData.category || ""),
+                                    equipment: String(baseCardDelegate.modelData.equipment || baseCardDelegate.modelData.director || ""),
+                                    primaryMuscles: baseCardDelegate.modelData.muscleGroup
+                                        ? String(baseCardDelegate.modelData.muscleGroup).split(",")
+                                        : []
+                                })
                             }
 
                             // Top & bottom cinema/fitness dark shade gradient overlay (.ex-card::after)
@@ -3205,7 +3222,7 @@ ColumnLayout {
                                 Rectangle {
                                     id: exCardPlayBtn
                                     objectName: "nexusExerciseBaseCardPlay_" + String(baseCardDelegate.index)
-                                    visible: exBaseCard.animUrl.length > 0
+                                    visible: collectionViewRoot.demo3dManifest !== null
                                     width: 28
                                     height: 28
                                     radius: 14
@@ -4309,7 +4326,7 @@ ColumnLayout {
                                 return;
                             }
                             const loadedCard = cardVariantLoader.item;
-                            if (baseCardDelegate.isExerciseCard && loadedCard && String(loadedCard.animUrl ?? "").length > 0 && !baseCardDelegate.flipped) {
+                            if (baseCardDelegate.isExerciseCard && loadedCard && collectionViewRoot.demo3dManifest !== null && !baseCardDelegate.flipped) {
                                 // Check if top-right circular Play button was clicked
                                 if (mouse.x >= baseCardDelegate.width - 44 && mouse.y <= 44) {
                                     loadedCard.exDemoPlaying = !loadedCard.exDemoPlaying;

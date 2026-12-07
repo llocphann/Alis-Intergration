@@ -1021,7 +1021,10 @@ def run_qml_memory_and_timer_contract_checks() -> None:
                 idx += 1
             image_blocks.append((src_name, qml_txt[match.start() : idx]))
 
-    assert len(image_blocks) >= 4, f"Expected >= 4 Image blocks across Dashboard+Progress, found {len(image_blocks)}"
+    assert len(image_blocks) >= 3, f"Expected >= 3 user-photo Image blocks across Dashboard+Progress, found {len(image_blocks)}"
+    assert "ExerciseDemo3dThumb" in dash_qml and "paintMiniMuscleIcon" not in dash_qml, (
+        "Search dropdown must use ExerciseDemo3dThumb rather than legacy 2D mini muscle icon"
+    )
     for i, (src_name, blk) in enumerate(image_blocks):
         assert "asynchronous: true" in blk, f"{src_name} Image #{i + 1} missing asynchronous: true"
         assert "cache: false" in blk, f"{src_name} Image #{i + 1} missing cache: false"

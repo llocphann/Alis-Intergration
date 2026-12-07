@@ -317,7 +317,7 @@ function normalizePreferences(raw) {
         ? src.defaultGalleryMode
         : "body3d";
     out.showBodyMetrics = src.showBodyMetrics !== false;
-    out.demoMode = src.demoMode === "vault" ? "vault" : "clean";
+    out.demoMode = "3d";
     out.syncWeightWithJournal = src.syncWeightWithJournal !== false;
     return out;
 }

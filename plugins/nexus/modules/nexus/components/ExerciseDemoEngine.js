@@ -1147,36 +1147,17 @@ function paintDemoStage(ctx, width, height, opts) {
     ctx.clearRect(0, 0, width, height);
 
     var options = opts || {};
-    var phase = _clamp(Number(options.phase) || 0, 0, 1);
-    var smoothT = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
-
+    var showCues = options.showCues !== false;
     var built = buildStepPins(options.exerciseMeta, options.steps);
-    var arch = built.archetype;
     var pins = built.pins;
     var activeStep = Math.max(0, Math.min(pins.length - 1, Number(options.activeStepIndex) || 0));
-    var showCues = options.showCues !== false;
-
-    // If paused on user-selected step, smoothly pose near that step's phase when requested
-    var poseT = options.playing === false && pins[activeStep]
-        ? pins[activeStep].phase
-        : smoothT;
-    var pose = _lerpPose(arch.poses[0], arch.poses[1], poseT);
+    if (!showCues)
+        return { pinHitZones: [], pins: pins, activeCue: "" };
 
     var colFg = _parseColor(options.figureColor, { r: 215, g: 220, b: 228, a: 1 });
-    var colMuted = _parseColor(options.mutedColor, { r: 120, g: 132, b: 152, a: 1 });
     var colAccent = _parseColor(options.accentColor, { r: 88, g: 168, b: 228, a: 1 });
     var colActive = _parseColor(options.activeColor, { r: 224, g: 98, b: 82, a: 1 });
     var colPinBg = _parseColor(options.pinBgColor, { r: 26, g: 31, b: 42, a: 0.95 });
-
-    var stageW = width;
-    var stageH = height;
-    var scale = Math.min(stageW * 0.62, stageH * 0.72);
-    var cx = stageW * 0.5;
-    var cy = stageH * 0.50;
-
-    function pt(xy) {
-        return { x: cx + xy[0] * scale, y: cy + xy[1] * scale };
-    }
 
     var mRect = (options.mediaRect && Number(options.mediaRect.w) > 12 && Number(options.mediaRect.h) > 12)
         ? {
@@ -1194,139 +1175,9 @@ function paintDemoStage(ctx, width, height, opts) {
         return { x: mRect.x + nx * mRect.w, y: mRect.y + ny * mRect.h };
     }
 
-    if (!options.overlayOnly) {
-    // Minimalist flat reference horizon + simple prop silhouette (zero busy scenery!)
-    ctx.save();
-    ctx.strokeStyle = _rgba(colMuted, 0.28);
-    ctx.lineWidth = 1.5;
-    var floorY = cy + 0.57 * scale;
-    ctx.beginPath();
-    ctx.moveTo(cx - scale * 0.85, floorY);
-    ctx.lineTo(cx + scale * 0.85, floorY);
-    ctx.stroke();
-
-    // Equipment prop (minimalist line-art)
-    ctx.strokeStyle = _rgba(colMuted, 0.55);
-    ctx.lineWidth = 2.4;
-    if (arch.prop === "bench_bar" || arch.prop === "bench_floor" || arch.prop === "bench_line") {
-        var by = cy + 0.26 * scale;
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.36 * scale, by);
-        ctx.lineTo(cx + 0.22 * scale, by);
-        ctx.moveTo(cx - 0.30 * scale, by);
-        ctx.lineTo(cx - 0.30 * scale, floorY);
-        ctx.moveTo(cx + 0.16 * scale, by);
-        ctx.lineTo(cx + 0.16 * scale, floorY);
-        ctx.stroke();
-    } else if (arch.prop === "incline_bench_bar") {
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.34 * scale, cy - 0.10 * scale);
-        ctx.lineTo(cx + 0.14 * scale, cy + 0.32 * scale);
-        ctx.moveTo(cx - 0.22 * scale, cy + 0.02 * scale);
-        ctx.lineTo(cx - 0.22 * scale, floorY);
-        ctx.stroke();
-    } else if (arch.prop === "overhead_bar") {
-        var barY = cy - 0.52 * scale;
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.45 * scale, barY);
-        ctx.lineTo(cx + 0.45 * scale, barY);
-        ctx.stroke();
-    } else if (arch.prop === "dip_bars") {
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.26 * scale, cy + 0.14 * scale);
-        ctx.lineTo(cx + 0.20 * scale, cy + 0.14 * scale);
-        ctx.moveTo(cx - 0.22 * scale, cy + 0.14 * scale);
-        ctx.lineTo(cx - 0.22 * scale, floorY);
-        ctx.moveTo(cx + 0.16 * scale, cy + 0.14 * scale);
-        ctx.lineTo(cx + 0.16 * scale, floorY);
-        ctx.stroke();
-    } else if (arch.prop === "cable_high") {
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.62 * scale, cy - 0.56 * scale);
-        ctx.lineTo(cx - 0.62 * scale, floorY);
-        ctx.stroke();
-        var hPt = pt(pose.hand);
-        ctx.beginPath();
-        ctx.setLineDash([4, 3]);
-        ctx.moveTo(cx - 0.62 * scale, cy - 0.32 * scale);
-        ctx.lineTo(hPt.x, hPt.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-    } else if (arch.prop === "floor_bench_rear") {
-        ctx.beginPath();
-        ctx.moveTo(cx - 0.48 * scale, cy + 0.32 * scale);
-        ctx.lineTo(cx - 0.28 * scale, cy + 0.32 * scale);
-        ctx.lineTo(cx - 0.38 * scale, floorY);
-        ctx.stroke();
-    } else if (arch.prop === "block") {
-        ctx.fillStyle = _rgba(colMuted, 0.28);
-        ctx.fillRect(cx - 0.10 * scale, cy + 0.50 * scale, 0.28 * scale, 0.07 * scale);
-    }
-    ctx.restore();
-
-    // Human skeleton limb painter
-    function drawLimb(k0, k1, widthPx, col, alpha) {
-        if (!pose[k0] || !pose[k1])
-            return;
-        var a = pt(pose[k0]);
-        var b = pt(pose[k1]);
-        ctx.save();
-        ctx.strokeStyle = _rgba(col, alpha);
-        ctx.lineWidth = widthPx;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.restore();
-    }
-
-    var limbBaseW = Math.max(4.0, scale * 0.055);
-    // Back limbs if distinct
-    if (pose.kneeBack && pose.footBack) {
-        drawLimb("hip", "kneeBack", limbBaseW * 0.9, colMuted, 0.70);
-        drawLimb("kneeBack", "footBack", limbBaseW * 0.8, colMuted, 0.70);
-    }
-    if (pose.elbowR && pose.handR) {
-        drawLimb("shoulder", "elbowR", limbBaseW * 0.82, colMuted, 0.72);
-        drawLimb("elbowR", "handR", limbBaseW * 0.72, colMuted, 0.72);
-    }
-
-    // Core spine, legs, arms
-    drawLimb("hip", "knee", limbBaseW * 1.05, colFg, 0.92);
-    drawLimb("knee", "foot", limbBaseW * 0.88, colFg, 0.92);
-    drawLimb("hip", "shoulder", limbBaseW * 1.25, colFg, 0.96);
-    drawLimb("shoulder", "neck", limbBaseW * 0.85, colFg, 0.96);
-    drawLimb("shoulder", "elbow", limbBaseW * 0.88, colAccent, 0.95);
-    drawLimb("elbow", "hand", limbBaseW * 0.78, colAccent, 0.95);
-
-    // Barbell / Dumbbell plate on propA-propB
-    if (pose.propA) {
-        var pa = pt(pose.propA);
-        ctx.save();
-        ctx.fillStyle = _rgba(colActive, 0.92);
-        ctx.beginPath();
-        ctx.arc(pa.x, pa.y, Math.max(5.5, limbBaseW * 1.15), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = _rgba(colFg, 0.85);
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.restore();
-    }
-
-    // Head circle
-    var hd = pt(pose.head);
-    ctx.save();
-    ctx.fillStyle = _rgba(colFg, 0.94);
-    ctx.beginPath();
-    ctx.arc(hd.x, hd.y, Math.max(7, scale * 0.088), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    }
-
-    // Movement vector arrows (clean mode uses archetype arrows; overlay mode uses calibrated anchors.motionArrow)
+    // Movement vector arrow using calibrated 3D motionArrow anchors
     var topSafe = Math.max(0, Number(options.topInset) || 0);
-    if (showCues && options.overlayOnly && anchorsObj && anchorsObj.motionArrow && anchorsObj.motionArrow.from && anchorsObj.motionArrow.to) {
+    if (anchorsObj && anchorsObj.motionArrow && anchorsObj.motionArrow.from && anchorsObj.motionArrow.to) {
         var pFromM = mapNormPt(anchorsObj.motionArrow.from);
         var pToM = mapNormPt(anchorsObj.motionArrow.to);
         var minArrowY = Math.max(12, topSafe + 10);
@@ -1364,223 +1215,159 @@ function paintDemoStage(ctx, width, height, opts) {
             ctx.fill();
             ctx.restore();
         }
-    } else if (!options.overlayOnly && showCues && arch.arrows) {
-        for (var ai = 0; ai < arch.arrows.length; ai++) {
-            var arr = arch.arrows[ai];
-            var pFrom = pt(arr.from);
-            var pTo = pt(arr.to);
-            var ang = Math.atan2(pTo.y - pFrom.y, pTo.x - pFrom.x);
-            var headLen = Math.max(7, scale * 0.065);
-
-            ctx.save();
-            ctx.strokeStyle = _rgba(colActive, 0.88);
-            ctx.fillStyle = _rgba(colActive, 0.92);
-            ctx.lineWidth = 2.0;
-            ctx.setLineDash([5, 4]);
-            ctx.beginPath();
-            ctx.moveTo(pFrom.x, pFrom.y);
-            ctx.lineTo(pTo.x, pTo.y);
-            ctx.stroke();
-            ctx.setLineDash([]);
-
-            // Forward arrowhead
-            ctx.beginPath();
-            ctx.moveTo(pTo.x, pTo.y);
-            ctx.lineTo(pTo.x - headLen * Math.cos(ang - 0.48), pTo.y - headLen * Math.sin(ang - 0.48));
-            ctx.lineTo(pTo.x - headLen * Math.cos(ang + 0.48), pTo.y - headLen * Math.sin(ang + 0.48));
-            ctx.closePath();
-            ctx.fill();
-
-            if (arr.bi) {
-                var angRev = ang + Math.PI;
-                ctx.beginPath();
-                ctx.moveTo(pFrom.x, pFrom.y);
-                ctx.lineTo(pFrom.x - headLen * Math.cos(angRev - 0.48), pFrom.y - headLen * Math.sin(angRev - 0.48));
-                ctx.lineTo(pFrom.x - headLen * Math.cos(angRev + 0.48), pFrom.y - headLen * Math.sin(angRev + 0.48));
-                ctx.closePath();
-                ctx.fill();
-            }
-
-            if (arr.label && width >= 220) {
-                var mx = (pFrom.x + pTo.x) * 0.5;
-                var my = (pFrom.y + pTo.y) * 0.5 - 10;
-                ctx.font = "600 10px sans-serif";
-                ctx.textAlign = "center";
-                ctx.textBaseline = "bottom";
-                ctx.fillStyle = _rgba(colActive, 0.95);
-                ctx.fillText(arr.label, _clamp(mx, 44, width - 44), Math.max(14, my));
-            }
-            ctx.restore();
-        }
     }
 
     // Numbered Interactive Step Anchor Pins placed in clean outer margins (never covering the 3D body)
     var pinHitZones = [];
     var minPinY = Math.max(18, topSafe + 14);
     var maxPinY = Math.max(minPinY, height - 18);
-    if (showCues) {
-        var maxPins = Math.min(pins.length, 6);
-        var bbox = (anchorsObj && Array.isArray(anchorsObj.subjectBbox) && anchorsObj.subjectBbox.length >= 4)
-            ? anchorsObj.subjectBbox
-            : [0.22, 0.06, 0.78, 0.94];
-        var bodyLeft = options.overlayOnly
-            ? (mRect.x + _clamp(Number(bbox[0]) || 0.22, 0.04, 0.85) * mRect.w)
-            : (cx - scale * 0.42);
-        var bodyRight = options.overlayOnly
-            ? (mRect.x + _clamp(Number(bbox[2]) || 0.78, 0.15, 0.96) * mRect.w)
-            : (cx + scale * 0.42);
-        var bodyMidX = (bodyLeft + bodyRight) * 0.5;
-        var leftRailX = _clamp(Math.min(bodyLeft - 22, mRect.x + 18), 18, Math.max(18, bodyLeft - 14));
-        var rightRailX = _clamp(Math.max(bodyRight + 22, mRect.x + mRect.w - 18), Math.min(width - 18, bodyRight + 14), width - 18);
+    var maxPins = Math.min(pins.length, 6);
+    var bbox = (anchorsObj && Array.isArray(anchorsObj.subjectBbox) && anchorsObj.subjectBbox.length >= 4)
+        ? anchorsObj.subjectBbox
+        : [0.22, 0.06, 0.78, 0.94];
+    var bodyLeft = mRect.x + _clamp(Number(bbox[0]) || 0.22, 0.04, 0.85) * mRect.w;
+    var bodyRight = mRect.x + _clamp(Number(bbox[2]) || 0.78, 0.15, 0.96) * mRect.w;
+    var bodyMidX = (bodyLeft + bodyRight) * 0.5;
+    var leftRailX = _clamp(Math.min(bodyLeft - 22, mRect.x + 18), 18, Math.max(18, bodyLeft - 14));
+    var rightRailX = _clamp(Math.max(bodyRight + 22, mRect.x + mRect.w - 18), Math.min(width - 18, bodyRight + 14), width - 18);
 
-        var leftBucket = [];
-        var rightBucket = [];
-        var fallbackBucket = [];
+    var leftBucket = [];
+    var rightBucket = [];
+    var fallbackBucket = [];
 
-        for (var pi = 0; pi < maxPins; pi++) {
-            var pin = pins[pi];
-            var baseP = null;
-            var drawAnchorConnector = false;
+    for (var pi = 0; pi < maxPins; pi++) {
+        var pin = pins[pi];
+        var baseP = null;
+        var drawAnchorConnector = false;
 
-            if (options.overlayOnly && anchorsObj && anchorsObj.anchors) {
-                var aMap = anchorsObj.anchors;
-                var normAnchor = aMap[pin.joint] || aMap.shoulder || aMap.chest || [0.5, 0.42];
-                baseP = mapNormPt(normAnchor);
-                drawAnchorConnector = true;
-            } else if (options.overlayOnly) {
-                // Fallback left-edge pin rail when real photo lacks calibrated anchors JSON
-                fallbackBucket.push({
-                    pi: pi,
-                    pin: pin,
-                    baseP: null,
-                    drawAnchorConnector: false,
-                    onRight: false,
-                    px: 18,
-                    py: _clamp(Math.max(22, topSafe + 16) + pi * 26, minPinY, maxPinY)
-                });
-                continue;
-            } else {
-                var jxy = pose[pin.joint] || pose.shoulder || [0, 0];
-                baseP = pt(jxy);
-                drawAnchorConnector = true;
-            }
-
-            var assignRight = baseP.x > bodyMidX;
-            var rec = {
+        if (anchorsObj && anchorsObj.anchors) {
+            var aMap = anchorsObj.anchors;
+            var normAnchor = aMap[pin.joint] || aMap.shoulder || aMap.chest || [0.5, 0.42];
+            baseP = mapNormPt(normAnchor);
+            drawAnchorConnector = true;
+        } else {
+            fallbackBucket.push({
                 pi: pi,
                 pin: pin,
-                baseP: baseP,
-                drawAnchorConnector: drawAnchorConnector,
-                onRight: assignRight,
-                px: assignRight ? rightRailX : leftRailX,
-                py: _clamp(baseP.y, minPinY, maxPinY)
-            };
-            if (assignRight)
-                rightBucket.push(rec);
-            else
-                leftBucket.push(rec);
+                baseP: null,
+                drawAnchorConnector: false,
+                onRight: false,
+                px: 18,
+                py: _clamp(Math.max(22, topSafe + 16) + pi * 26, minPinY, maxPinY)
+            });
+            continue;
         }
 
-        // Balance rails only if one side gets crowded while the opposite rail is under-utilized
-        while (leftBucket.length > 3 && rightBucket.length < 2) {
-            leftBucket.sort(function(a, b) { return b.baseP.x - a.baseP.x; });
-            var mvR = leftBucket.shift();
-            mvR.onRight = true;
-            mvR.px = rightRailX;
-            rightBucket.push(mvR);
+        var assignRight = baseP.x > bodyMidX;
+        var rec = {
+            pi: pi,
+            pin: pin,
+            baseP: baseP,
+            drawAnchorConnector: drawAnchorConnector,
+            onRight: assignRight,
+            px: assignRight ? rightRailX : leftRailX,
+            py: _clamp(baseP.y, minPinY, maxPinY)
+        };
+        if (assignRight)
+            rightBucket.push(rec);
+        else
+            leftBucket.push(rec);
+    }
+
+    while (leftBucket.length > 3 && rightBucket.length < 2) {
+        leftBucket.sort(function(a, b) { return b.baseP.x - a.baseP.x; });
+        var mvR = leftBucket.shift();
+        mvR.onRight = true;
+        mvR.px = rightRailX;
+        rightBucket.push(mvR);
+    }
+    while (rightBucket.length > 3 && leftBucket.length < 2) {
+        rightBucket.sort(function(a, b) { return a.baseP.x - b.baseP.x; });
+        var mvL = rightBucket.shift();
+        mvL.onRight = false;
+        mvL.px = leftRailX;
+        leftBucket.push(mvL);
+    }
+
+    function resolvePinStack(bucket) {
+        bucket.sort(function(a, b) { return a.py - b.py || a.pi - b.pi; });
+        var gapY = 28;
+        if (bucket.length === 0)
+            return;
+        bucket[0].py = _clamp(bucket[0].py, minPinY, maxPinY);
+        for (var k = 1; k < bucket.length; k++) {
+            if (bucket[k].py < bucket[k - 1].py + gapY)
+                bucket[k].py = bucket[k - 1].py + gapY;
         }
-        while (rightBucket.length > 3 && leftBucket.length < 2) {
-            rightBucket.sort(function(a, b) { return a.baseP.x - b.baseP.x; });
-            var mvL = rightBucket.shift();
-            mvL.onRight = false;
-            mvL.px = leftRailX;
-            leftBucket.push(mvL);
+        var last = bucket[bucket.length - 1];
+        if (last.py > maxPinY)
+            last.py = maxPinY;
+        for (var rev = bucket.length - 2; rev >= 0; rev--) {
+            var maxAllowed = bucket[rev + 1].py - gapY;
+            if (bucket[rev].py > maxAllowed)
+                bucket[rev].py = Math.max(minPinY, maxAllowed);
         }
+    }
+    resolvePinStack(leftBucket);
+    resolvePinStack(rightBucket);
 
-        function resolvePinStack(bucket) {
-            bucket.sort(function(a, b) { return a.py - b.py || a.pi - b.pi; });
-            var gapY = 28;
-            if (bucket.length === 0)
-                return;
-            bucket[0].py = _clamp(bucket[0].py, minPinY, maxPinY);
-            for (var k = 1; k < bucket.length; k++) {
-                if (bucket[k].py < bucket[k - 1].py + gapY)
-                    bucket[k].py = bucket[k - 1].py + gapY;
-            }
-            var last = bucket[bucket.length - 1];
-            if (last.py > maxPinY)
-                last.py = maxPinY;
-            for (var rev = bucket.length - 2; rev >= 0; rev--) {
-                var maxAllowed = bucket[rev + 1].py - gapY;
-                if (bucket[rev].py > maxAllowed)
-                    bucket[rev].py = Math.max(minPinY, maxAllowed);
-            }
-        }
-        resolvePinStack(leftBucket);
-        resolvePinStack(rightBucket);
+    var allPinsToDraw = fallbackBucket.concat(leftBucket, rightBucket);
+    allPinsToDraw.sort(function(a, b) { return a.pi - b.pi; });
 
-        var allPinsToDraw = fallbackBucket.concat(leftBucket, rightBucket);
-        allPinsToDraw.sort(function(a, b) { return a.pi - b.pi; });
+    for (var pdi = 0; pdi < allPinsToDraw.length; pdi++) {
+        var pRec = allPinsToDraw[pdi];
+        var curIdx = pRec.pi;
+        var curPin = pRec.pin;
+        var curBaseP = pRec.baseP;
+        var px = Math.round(pRec.px);
+        var py = Math.round(pRec.py);
+        var isCurrent = curIdx === activeStep;
+        var r = isCurrent ? 11.5 : 9.5;
 
-        for (var pdi = 0; pdi < allPinsToDraw.length; pdi++) {
-            var pRec = allPinsToDraw[pdi];
-            var curIdx = pRec.pi;
-            var curPin = pRec.pin;
-            var curBaseP = pRec.baseP;
-            var px = Math.round(pRec.px);
-            var py = Math.round(pRec.py);
-            var isCurrent = curIdx === activeStep;
-            var r = isCurrent ? 11.5 : 9.5;
+        ctx.save();
+        if (pRec.drawAnchorConnector && curBaseP) {
+            var badgeEdgeX = pRec.onRight ? (px - r) : (px + r);
+            var elbowX = pRec.onRight
+                ? Math.min(badgeEdgeX - 8, (badgeEdgeX + curBaseP.x) * 0.5)
+                : Math.max(badgeEdgeX + 8, (badgeEdgeX + curBaseP.x) * 0.5);
+            if ((pRec.onRight && elbowX < curBaseP.x) || (!pRec.onRight && elbowX > curBaseP.x))
+                elbowX = (badgeEdgeX + curBaseP.x) * 0.5;
 
-            ctx.save();
-            // Thin outer-to-joint elbow leader line (keeps 3D figure uncovered)
-            if (pRec.drawAnchorConnector && curBaseP) {
-                var badgeEdgeX = pRec.onRight ? (px - r) : (px + r);
-                var elbowX = pRec.onRight
-                    ? Math.min(badgeEdgeX - 8, (badgeEdgeX + curBaseP.x) * 0.5)
-                    : Math.max(badgeEdgeX + 8, (badgeEdgeX + curBaseP.x) * 0.5);
-                if ((pRec.onRight && elbowX < curBaseP.x) || (!pRec.onRight && elbowX > curBaseP.x))
-                    elbowX = (badgeEdgeX + curBaseP.x) * 0.5;
-
-                ctx.beginPath();
-                ctx.moveTo(curBaseP.x, curBaseP.y);
-                ctx.lineTo(elbowX, py);
-                ctx.lineTo(badgeEdgeX, py);
-                ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.85 : 0.42);
-                ctx.lineWidth = isCurrent ? 1.5 : 1.0;
-                ctx.stroke();
-
-                if (options.overlayOnly) {
-                    ctx.beginPath();
-                    ctx.arc(curBaseP.x, curBaseP.y, 3.0, 0, Math.PI * 2);
-                    ctx.fillStyle = _rgba(isCurrent ? colActive : colAccent, 0.90);
-                    ctx.fill();
-                }
-            }
-
-            // Pin circle
             ctx.beginPath();
-            ctx.arc(px, py, r, 0, Math.PI * 2);
-            ctx.fillStyle = _rgba(isCurrent ? colActive : colPinBg, 0.96);
-            ctx.fill();
-            ctx.strokeStyle = _rgba(isCurrent ? colFg : colAccent, 0.92);
-            ctx.lineWidth = isCurrent ? 2.0 : 1.3;
+            ctx.moveTo(curBaseP.x, curBaseP.y);
+            ctx.lineTo(elbowX, py);
+            ctx.lineTo(badgeEdgeX, py);
+            ctx.strokeStyle = _rgba(isCurrent ? colActive : colAccent, isCurrent ? 0.85 : 0.42);
+            ctx.lineWidth = isCurrent ? 1.5 : 1.0;
             ctx.stroke();
 
-            ctx.font = "700 10px sans-serif";
-            ctx.fillStyle = _rgba(isCurrent ? colPinBg : colFg, 0.98);
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(String(curPin.number), px, py + 0.5);
-            ctx.restore();
-
-            pinHitZones.push({
-                index: curIdx,
-                x: px,
-                y: py,
-                r: r + 6
-            });
+            ctx.beginPath();
+            ctx.arc(curBaseP.x, curBaseP.y, 3.0, 0, Math.PI * 2);
+            ctx.fillStyle = _rgba(isCurrent ? colActive : colAccent, 0.90);
+            ctx.fill();
         }
+
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fillStyle = _rgba(isCurrent ? colActive : colPinBg, 0.96);
+        ctx.fill();
+        ctx.strokeStyle = _rgba(isCurrent ? colFg : colAccent, 0.92);
+        ctx.lineWidth = isCurrent ? 2.0 : 1.3;
+        ctx.stroke();
+
+        ctx.font = "700 10px sans-serif";
+        ctx.fillStyle = _rgba(isCurrent ? colPinBg : colFg, 0.98);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(curPin.number), px, py + 0.5);
+        ctx.restore();
+
+        pinHitZones.push({
+            index: curIdx,
+            x: px,
+            y: py,
+            r: r + 6
+        });
     }
 
     return {

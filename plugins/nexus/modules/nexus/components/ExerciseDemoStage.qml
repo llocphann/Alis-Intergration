@@ -29,13 +29,12 @@ Rectangle {
     readonly property bool effectivePlaying: root.playing && !root.showCues
     property bool externalPlayingControl: false
     property bool allowExpand: true
-    property bool prefer3DArchetype: false
+    property bool prefer3DArchetype: true
     property bool embedded: false
     property bool hideTopToolbar: false
     property real topSafeInset: 0
     property bool compactToolbar: root.width < 290
     property int activeStepIndex: 0
-    property real _phase: 0.0
     property int _demo3dFrameIdx: 0
 
     // Theme tokens (defaults to Alis Appearance, can be overridden by host panel)
@@ -61,17 +60,6 @@ Rectangle {
             if (explicitId.length > 0)
                 return explicitId
         }
-        for (const rawUrl of [root.animationUrl, root.previewUrl]) {
-            const u = String(rawUrl || "").trim()
-            if (!u)
-                continue
-            const slash = u.lastIndexOf("/")
-            let base = slash >= 0 ? u.slice(slash + 1) : u
-            base = base.replace(/-preview\.(?:webp|png|jpg|jpeg|gif)$/i, "")
-            base = base.replace(/\.(?:gif|webp|png|jpg|jpeg)$/i, "")
-            if (base.length > 0)
-                return base
-        }
         const name = meta && typeof meta === "object" ? String(meta.name || "").trim() : ""
         return name ? name.replace(/\s+/g, "_") : ""
     }
@@ -83,19 +71,17 @@ Rectangle {
         const entry = mf.exercises[id]
         return (entry && typeof entry === "object") ? entry : null
     }
-    readonly property bool _hasRawVaultMedia: String(root.animationUrl || "").trim().length > 0
-        || String(root.previewUrl || "").trim().length > 0
     readonly property string _resolvedArchetypeKey: (root.exerciseMeta && typeof root.exerciseMeta === "object" && Object.keys(root.exerciseMeta).length > 0)
         ? DemoEngine.resolveArchetypeKey(root.exerciseMeta)
-        : ""
+        : "squat"
     readonly property var _archetypeDemo3dEntry: {
         const mf = root.demo3dManifest
+        if (!mf || typeof mf !== "object" || !mf.archetypes || typeof mf.archetypes !== "object")
+            return null
         const key = root._resolvedArchetypeKey
-        if (!mf || typeof mf !== "object" || !mf.archetypes || typeof mf.archetypes !== "object" || !key)
-            return null
-        if (!root.prefer3DArchetype && root._hasRawVaultMedia)
-            return null
-        const entry = mf.archetypes[key]
+        const entry = (key && typeof mf.archetypes[key] === "object")
+            ? mf.archetypes[key]
+            : (mf.archetypes["squat"] || null)
         return (entry && typeof entry === "object") ? entry : null
     }
     readonly property var _activeDemo3dEntry: {
@@ -307,27 +293,8 @@ Rectangle {
         && root._slotVecs.activeCount > 0
         && demo3dTintEffect.status !== ShaderEffect.Error
 
-    readonly property string effectiveAnimationUrl: (root._demo3dEntry && root._demo3dEntry.animation)
-        ? String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.animation))
-        : String(root.animationUrl || "").trim()
-    readonly property string effectivePreviewUrl: (root._demo3dEntry && root._demo3dEntry.preview)
-        ? String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.preview))
-        : String(root.previewUrl || "").trim()
-    readonly property bool hasAnimationMedia: root.effectiveAnimationUrl.length > 0
-    readonly property bool hasPreviewMedia: root.effectivePreviewUrl.length > 0
-    readonly property bool hasVaultMedia: root.usingDemo3dSheet || root.hasAnimationMedia || root.hasPreviewMedia
-    readonly property string effectiveSourceMode: root.hasVaultMedia ? "vault" : "clean"
-    readonly property string anchorsPath: {
-        if (root._demo3dEntry && typeof root._demo3dEntry.anchors === "string" && root._demo3dEntry.anchors.length > 0)
-            return String(Qt.resolvedUrl("demo3d/" + root._demo3dEntry.anchors))
-        if (root.usingDemo3dSheet)
-            return ""
-        const u = root.effectiveAnimationUrl || root.effectivePreviewUrl
-        if (!u.startsWith("file://"))
-            return ""
-        const stripped = u.replace(/-preview\.(?:webp|png|jpg|jpeg)$/i, "").replace(/\.(?:gif|webp|png|jpg|jpeg)$/i, "")
-        return stripped.length > 0 ? (stripped + ".anchors.json") : ""
-    }
+    readonly property string effectiveSourceMode: "demo3d"
+    readonly property var effectiveAnchorsData: root._inlineDemo3dAnchors || null
     readonly property var _activeFrameAnchors: (root._useFemaleSheet && Array.isArray(root._activeDemo3dEntry?.femaleFrameAnchors) && root._activeDemo3dEntry.femaleFrameAnchors.length > 0)
         ? root._activeDemo3dEntry.femaleFrameAnchors
         : (Array.isArray(root._activeDemo3dEntry?.frameAnchors) ? root._activeDemo3dEntry.frameAnchors : null)
@@ -370,9 +337,6 @@ Rectangle {
             motionArrow: mArrow
         }
     }
-    readonly property var effectiveAnchorsData: (root.usingDemo3dSheet && root._inlineDemo3dAnchors)
-        ? root._inlineDemo3dAnchors
-        : (root.anchorsData || root._inlineDemo3dAnchors)
 
     readonly property var _builtPins: DemoEngine.buildStepPins(root.exerciseMeta, root.steps)
     readonly property var pins: _builtPins.pins
@@ -385,7 +349,6 @@ Rectangle {
         : ""
 
     property var _lastHitResult: null
-    property var anchorsData: null
     property var demo3dManifest: null
 
     readonly property var _sheetRect: {
@@ -439,7 +402,6 @@ Rectangle {
     }
     onShowCuesChanged: demoCanvas.requestPaint()
     onActiveStepIndexChanged: demoCanvas.requestPaint()
-    onEffectiveSourceModeChanged: demoCanvas.requestPaint()
     onUsingDemo3dSheetChanged: demoCanvas.requestPaint()
     onEffectiveAnchorsDataChanged: if (visible) demoCanvas.requestPaint()
     on_NormalizedGenderChanged: if (visible) demoCanvas.requestPaint()
@@ -448,10 +410,6 @@ Rectangle {
             demoCanvas.requestPaint()
     }
     on_SheetRectChanged: if (visible) demoCanvas.requestPaint()
-    onAnchorsPathChanged: {
-        root.anchorsData = null
-        demoCanvas.requestPaint()
-    }
 
     FileView {
         id: demo3dManifestFile
@@ -476,45 +434,11 @@ Rectangle {
         onLoadFailed: root.demo3dManifest = null
     }
 
-    FileView {
-        id: anchorsFile
-        path: root.anchorsPath
-        preload: true
-        watchChanges: false
-        printErrors: false
-        onLoaded: {
-            try {
-                const parsed = JSON.parse(anchorsFile.text())
-                if (parsed && typeof parsed === "object" && parsed.anchors && typeof parsed.anchors === "object")
-                    root.anchorsData = parsed
-                else
-                    root.anchorsData = null
-            } catch (err) {
-                root.anchorsData = null
-            }
-            demoCanvas.requestPaint()
-        }
-        onLoadFailed: {
-            root.anchorsData = null
-        }
-    }
-
     radius: root.embedded ? 0 : 12
     color: root.embedded ? "transparent" : root.stageBgColor
     border.width: root.embedded ? 0 : 1
     border.color: root.embedded ? "transparent" : root.borderColor
     clip: true
-
-    Timer {
-        id: animTimer
-        interval: 33
-        repeat: true
-        running: root.visible && root.effectivePlaying && root.effectiveSourceMode === "clean"
-        onTriggered: {
-            root._phase = (root._phase + 0.014) % 1.0
-            demoCanvas.requestPaint()
-        }
-    }
 
     Timer {
         id: demo3dSheetTimer
@@ -691,20 +615,12 @@ Rectangle {
             }
         }
 
-        // Main Demo Surface
+        // Main 3D Demo Surface
         Item {
             id: demoSurfaceItem
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 112
-
-            // Dark opaque backdrop ONLY for opaque legacy Vault GIFs/photos (transparent 3D models blend directly on stage!)
-            Rectangle {
-                anchors.fill: parent
-                radius: 10
-                color: "#161920"
-                visible: root.effectiveSourceMode === "vault" && !root.usingDemo3d
-            }
 
             // 3D Sprite Sheet fallback renderer (software backend or while mask loads)
             Item {
@@ -759,66 +675,28 @@ Rectangle {
                 readonly property vector4d maskTile: root._maskTileVec
             }
 
-            // Standardized Vault GIF / Legacy WebP Demo (used only when not on 3D sprite sheet)
-            AnimatedImage {
-                id: vaultAnimated
-                anchors.fill: parent
-                visible: !root.usingDemo3dSheet && root.effectiveSourceMode === "vault" && root.hasAnimationMedia
-                source: visible ? root.effectiveAnimationUrl : ""
-                playing: visible && root.effectivePlaying
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                cache: false
-                smooth: true
-                onPaintedWidthChanged: if (visible) demoCanvas.requestPaint()
-                onStatusChanged: if (visible) demoCanvas.requestPaint()
-            }
-
-            Image {
-                id: vaultPoster
-                anchors.fill: parent
-                visible: !root.usingDemo3dSheet && root.effectiveSourceMode === "vault"
-                    && (!root.hasAnimationMedia || vaultAnimated.status !== AnimatedImage.Ready)
-                    && root.hasPreviewMedia
-                source: visible ? root.effectivePreviewUrl : ""
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                cache: false
-                sourceSize: Qt.size(520, 347)
-                smooth: true
-                onPaintedWidthChanged: if (visible) demoCanvas.requestPaint()
-                onStatusChanged: if (visible) demoCanvas.requestPaint()
-            }
-
-            // Clean Interactive Canvas (step pins & directional arrows overlay on 3D/Vault, or 2D fallback in clean mode)
+            // Interactive Step Cue Overlay Canvas (pins, leader lines & directional arrow over 3D Demo)
             Canvas {
                 id: demoCanvas
                 objectName: "exerciseDemoCanvas"
                 anchors.fill: parent
                 renderStrategy: Canvas.Cooperative
-                visible: root.effectiveSourceMode === "clean" || root.showCues
+                visible: root.showCues
                 onWidthChanged: if (visible) requestPaint()
                 onHeightChanged: if (visible) requestPaint()
                 onVisibleChanged: if (visible) requestPaint()
                 onPaint: {
                     const ctx = getContext("2d")
-                    let mediaRect = { x: 0, y: 0, w: width, h: height }
-                    if (root.usingDemo3dSheet) {
-                        mediaRect = root._sheetRect
-                    } else if (root.effectiveSourceMode === "vault") {
-                        const pw = vaultAnimated.visible ? vaultAnimated.paintedWidth : (vaultPoster.visible ? vaultPoster.paintedWidth : 0)
-                        const ph = vaultAnimated.visible ? vaultAnimated.paintedHeight : (vaultPoster.visible ? vaultPoster.paintedHeight : 0)
-                        if (pw > 0 && ph > 0)
-                            mediaRect = { x: (width - pw) * 0.5, y: (height - ph) * 0.5, w: pw, h: ph }
-                    }
+                    const mediaRect = root.usingDemo3dSheet
+                        ? root._sheetRect
+                        : ({ x: 0, y: 0, w: width, h: height })
                     root._lastHitResult = DemoEngine.paintDemoStage(ctx, width, height, {
                         exerciseMeta: root.exerciseMeta,
                         steps: root.steps,
-                        phase: root._phase,
                         playing: root.effectivePlaying,
                         activeStepIndex: root.clampedStepIndex,
                         showCues: root.showCues,
-                        overlayOnly: root.effectiveSourceMode !== "clean",
+                        overlayOnly: true,
                         anchors: root.effectiveAnchorsData,
                         mediaRect: mediaRect,
                         topInset: root.topSafeInset,

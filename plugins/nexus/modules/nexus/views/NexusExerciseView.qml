@@ -16,10 +16,7 @@ ColumnLayout {
     readonly property var exBodyEditor: exBodyEditor
     spacing: 14
 
-readonly property string previewUrlStr: String(root.eView.previewUrl || root.dossier.posterUrl || "")
-readonly property string animUrlStr: String(root.eView.animationUrl || root.dossier.featuredImageUrl || "")
-readonly property bool hasAnimation: animUrlStr.length > 0
-readonly property string activeLevel: root.exerciseActiveLevel
+    readonly property string activeLevel: root.exerciseActiveLevel
 readonly property color activeLevelCol: root.exerciseLevelColor(activeLevel)
 readonly property string primaryText: root.exerciseListText(
 (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0) ? root.eView.primaryMuscles : root.dossier.muscleGroup,
@@ -908,8 +905,6 @@ ColumnLayout {
                     steps: exerciseCustomView.livePreviewSteps
                     primaryMuscles: exerciseCustomView.activePrimaryMusclesList
                     secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
-                    previewUrl: exerciseCustomView.previewUrlStr
-                    animationUrl: exerciseCustomView.animUrlStr
                     playing: visible && root.exerciseShowAnimation && (root.workspace?.transitionSettled ?? true) && !Boolean(HostServices.GlobalStates?.regionSelectorOpen)
                     externalPlayingControl: true
                     allowExpand: false
