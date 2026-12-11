@@ -19,6 +19,10 @@ tlp_settings_lock=/run/lock/alis-tlp-settings.lock
 # Regression tests source this helper and may replace the path with a fixture.
 platform_profile_choices_file=/sys/firmware/acpi/platform_profile_choices
 cpu_boost_ctrl_file=/sys/devices/system/cpu/cpufreq/boost
+power_supply_root=/sys/class/power_supply
+discharge_lock=/run/lock/alis-battery-discharge.lock
+discharge_pid_file=/run/alis-battery-discharge.pid
+discharge_poll_interval=3
 
 tlp_bin=""
 tlp_lib_dir=""
@@ -45,6 +49,10 @@ probe_current_start=""
 probe_current_stop=""
 probe_start_values=""
 probe_stop_values=""
+probe_discharge_method=""
+probe_charge_behaviour=""
+force_discharge_supported=0
+force_discharge_active=0
 
 start_kind="none"
 start_min=""
@@ -72,6 +80,7 @@ tlp_settings_had_config=0
 usage() {
     printf '%s\n' 'Usage: alis-battery-charge-limit --status | --set <value> | --disable' >&2
     printf '%s\n' '       alis-battery-charge-limit --config-status | --config-apply <operations...> | --config-reset' >&2
+    printf '%s\n' '       alis-battery-charge-limit --discharge-to <value> | --discharge-cancel' >&2
     printf '%s\n' '       config operations: --set <key> <value> | --unset <key> | --charge-set <value> | --charge-disable' >&2
     return 2
 }
@@ -300,10 +309,14 @@ run_probe() (
 
     read_probe_thresholds
 
+    cb_val=""
+    [ -n "${_bd_read:-}" ] && [ -r "$_bd_read/charge_behaviour" ] && cb_val=$(cat "$_bd_read/charge_behaviour" 2>/dev/null || true)
     printf 'current_start=%s\n' "$current_start"
     printf 'current_stop=%s\n' "$current_stop"
     printf 'start_values=%s\n' "${_bt_set_start:-}"
     printf 'stop_values=%s\n' "${_bt_set_stop:-}"
+    printf 'discharge_method=%s\n' "${_bm_dischg:-none}"
+    printf 'charge_behaviour=%s\n' "$cb_val"
 )
 
 reset_probe() {
@@ -323,6 +336,10 @@ reset_probe() {
     probe_current_stop=""
     probe_start_values=""
     probe_stop_values=""
+    probe_discharge_method=""
+    probe_charge_behaviour=""
+    force_discharge_supported=0
+    force_discharge_active=0
 
     start_kind=none
     start_min=""
@@ -464,6 +481,8 @@ load_probe() {
             current_stop) probe_current_stop=$value ;;
             start_values) probe_start_values=$value ;;
             stop_values) probe_stop_values=$value ;;
+            discharge_method) probe_discharge_method=$value ;;
+            charge_behaviour) probe_charge_behaviour=$value ;;
         esac
     done <<EOF
 $output
@@ -515,6 +534,17 @@ EOF
         esac
     fi
 
+    case "$probe_charge_behaviour" in
+        *force-discharge*)
+            if [ "${probe_discharge_method:-natacpi}" != none ]; then
+                force_discharge_supported=1
+            fi
+            ;;
+    esac
+    case "$probe_charge_behaviour" in
+        *\[force-discharge\]*) force_discharge_active=1 ;;
+    esac
+
     return 0
 }
 
@@ -546,6 +576,8 @@ emit_status_json() {
     printf '"managedBattery":%s,' "$(token_json "$managed_battery")"
     printf '"managedStart":%s,' "$(number_json "$managed_start")"
     printf '"managedLimit":%s,' "$(number_json "$managed_stop")"
+    printf '"forceDischargeSupported":%s,' "$(bool_json "$force_discharge_supported")"
+    printf '"forceDischargeActive":%s,' "$(bool_json "$force_discharge_active")"
     printf '"reason":%s' "$(token_json "$reason")"
     printf '}\n'
 }
@@ -735,10 +767,198 @@ rollback_policy() {
     return "$rollback_rc"
 }
 
+read_sysfs_uint() {
+    local raw=""
+    [ -r "${1:-}" ] || return 1
+    raw=$(tr -dc '0-9' < "$1" 2>/dev/null || true)
+    is_uint "$raw" || return 1
+    printf '%s' "$raw"
+}
+
+ac_online_now() {
+    local online_path val saw_any=0
+    for online_path in "$power_supply_root"/*/online; do
+        [ -r "$online_path" ] || continue
+        saw_any=1
+        val=$(tr -d '[:space:]' < "$online_path" 2>/dev/null || true)
+        [ "$val" = "1" ] && return 0
+    done
+    [ "$saw_any" -eq 0 ] && return 0
+    return 1
+}
+
+discharge_target_reached() {
+    local bat_dir=$1 target=$2 cap="" e_now="" e_full="" e_now_mwh e_full_mwh
+
+    if cap=$(read_sysfs_uint "$bat_dir/capacity"); then
+        [ "$cap" -le "$target" ] && return 0
+        [ "$cap" -le 10 ] && return 0
+    fi
+    if e_now=$(read_sysfs_uint "$bat_dir/energy_now") && e_full=$(read_sysfs_uint "$bat_dir/energy_full"); then
+        e_now_mwh=$((e_now / 1000))
+        e_full_mwh=$((e_full / 1000))
+        if [ "$e_full_mwh" -gt 0 ] && [ $((e_now_mwh * 100)) -le $((e_full_mwh * target)) ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+cancel_active_discharge() {
+    local old_pid="" old_cmd="" wait_n=0 bat_cb="" cb_raw=""
+
+    if [ -r "$discharge_pid_file" ]; then
+        old_pid=$(tr -dc '0-9' < "$discharge_pid_file" 2>/dev/null || true)
+        if is_uint "$old_pid" && [ "$old_pid" -ne "$$" ] && kill -0 "$old_pid" 2>/dev/null; then
+            old_cmd=$(tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null || true)
+            case "$old_cmd" in
+                *battery-charge-limit*)
+                    kill -TERM "$old_pid" 2>/dev/null || true
+                    while [ "$wait_n" -lt 20 ] && kill -0 "$old_pid" 2>/dev/null; do
+                        sleep 0.1
+                        wait_n=$((wait_n + 1))
+                    done
+                    ;;
+            esac
+        fi
+        rm -f -- "$discharge_pid_file" 2>/dev/null || true
+    fi
+
+    for bat_cb in "$power_supply_root"/BAT*/charge_behaviour; do
+        [ -w "$bat_cb" ] || continue
+        cb_raw=$(cat "$bat_cb" 2>/dev/null || true)
+        case "$cb_raw" in
+            *\[force-discharge\]*)
+                printf 'auto\n' > "$bat_cb" 2>/dev/null || true
+                ;;
+        esac
+    done
+    return 0
+}
+
+discharge_to_limit() {
+    local target=${1:-} bat_dir="" cb_file="" cur_cap="" cur_status="" cur_cb=""
+    local warmup=0 active_cb_file="" pid_written=0 stop_requested=0 sleep_pid=""
+
+    is_uint "$target" || {
+        printf '%s\n' 'Invalid discharge target.' >&2
+        return 2
+    }
+    [ "$target" -ge 1 ] && [ "$target" -le 99 ] || {
+        printf '%s\n' 'Discharge target must be between 1 and 99.' >&2
+        return 2
+    }
+
+    command -v flock >/dev/null 2>&1 || {
+        printf '%s\n' 'flock is required to manage battery discharge.' >&2
+        return 1
+    }
+    mkdir -p "$(dirname -- "$discharge_lock")" "$(dirname -- "$discharge_pid_file")" 2>/dev/null || true
+    exec 8>"$discharge_lock" || return 1
+    flock -n 8 || {
+        printf '%s\n' 'Another battery discharge operation is already running.' >&2
+        return 1
+    }
+
+    if ! load_probe || [ "$supported" -ne 1 ]; then
+        printf 'TLP battery charge control is unavailable (%s).\n' "${reason:-probe-failed}" >&2
+        return 1
+    fi
+    if [ "$force_discharge_supported" -ne 1 ]; then
+        printf '%s\n' 'Supervised force-discharge is not supported on this battery.' >&2
+        return 1
+    fi
+
+    bat_dir="$power_supply_root/$probe_config_battery"
+    cb_file="$bat_dir/charge_behaviour"
+    [ -w "$cb_file" ] || {
+        printf 'Battery charge_behaviour interface is unavailable at %s.\n' "$cb_file" >&2
+        return 1
+    }
+    if ! ac_online_now; then
+        printf '%s\n' 'Plug in AC power before starting supervised discharge.' >&2
+        return 1
+    fi
+    if ! cur_cap=$(read_sysfs_uint "$bat_dir/capacity"); then
+        printf '%s\n' 'Could not read current battery capacity.' >&2
+        return 1
+    fi
+    if [ "$cur_cap" -le 15 ]; then
+        printf '%s\n' 'Battery charge is too low (<= 15%) for safe supervised discharge.' >&2
+        return 1
+    fi
+    if discharge_target_reached "$bat_dir" "$target"; then
+        return 0
+    fi
+
+    discharge_cleanup() {
+        [ -z "${sleep_pid:-}" ] || kill "$sleep_pid" 2>/dev/null || true
+        if [ -n "${active_cb_file:-}" ] && [ -w "$active_cb_file" ]; then
+            printf 'auto\n' > "$active_cb_file" 2>/dev/null || true
+        fi
+        if [ "${pid_written:-0}" -eq 1 ]; then
+            rm -f -- "$discharge_pid_file" 2>/dev/null || true
+        fi
+        cleanup
+    }
+    trap discharge_cleanup EXIT
+    trap 'stop_requested=1; [ -z "${sleep_pid:-}" ] || kill "$sleep_pid" 2>/dev/null || true' HUP INT TERM
+
+    printf '%s\n' "$$" > "$discharge_pid_file"
+    pid_written=1
+    active_cb_file=$cb_file
+
+    printf 'force-discharge\n' > "$cb_file" || {
+        printf '%s\n' 'Failed to enable force-discharge on kernel interface.' >&2
+        return 1
+    }
+
+    while [ "$stop_requested" -eq 0 ]; do
+        sleep "$discharge_poll_interval" &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null || true
+        sleep_pid=""
+        if [ "$stop_requested" -ne 0 ]; then
+            break
+        fi
+        if discharge_target_reached "$bat_dir" "$target"; then
+            break
+        fi
+        if ! ac_online_now; then
+            break
+        fi
+        cur_cb=$(cat "$cb_file" 2>/dev/null || true)
+        cur_status=$(tr -d '[:space:]' < "$bat_dir/status" 2>/dev/null || true)
+        case "$cur_cb" in
+            *\[force-discharge\]*)
+                if [ "$cur_status" != "Discharging" ] && [ "$warmup" -ge 5 ]; then
+                    break
+                fi
+                ;;
+            *)
+                if [ "$warmup" -ge 2 ]; then
+                    break
+                fi
+                ;;
+        esac
+        warmup=$((warmup + 1))
+    done
+
+    printf 'auto\n' > "$cb_file" 2>/dev/null || true
+    active_cb_file=""
+    rm -f -- "$discharge_pid_file" 2>/dev/null || true
+    pid_written=0
+    trap cleanup EXIT
+    trap 'cleanup; exit 1' HUP INT TERM
+    return 0
+}
+
 set_policy() {
     local requested=$1
     local expected_plugin expected_battery target_start target_stop
     local apply_output apply_rc=0 rollback_rc=0
+
+    cancel_active_discharge || true
 
     is_uint "$requested" || {
         printf '%s\n' 'Invalid charge limit value.' >&2
@@ -797,6 +1017,8 @@ set_policy() {
 disable_policy() {
     local fullcharge_output="" fullcharge_rc=0
     local start_output="" start_rc=0
+
+    cancel_active_discharge || true
 
     # Ownership removal is unconditional. If TLP disappeared, keeping a stale
     # Alis drop-in would be worse than reporting that hardware reset was skipped.
@@ -1127,7 +1349,7 @@ tlp_settings_is_system_conf() {
 
 tlp_settings_managed_records() {
     local version=${1:-}
-    local line key value
+    local line key value quoted rest inner after
 
     [ -f "$tlp_settings_config_file" ] || return 0
     if tlp_settings_is_system_conf; then
@@ -1142,11 +1364,43 @@ tlp_settings_managed_records() {
             key=$(printf '%s' "$key" | tr -d '[:space:]')
             value=${value#"${value%%[![:space:]]*}"}
             value=${value%"${value##*[![:space:]]}"}
+            quoted=0
             case "$value" in
-                \"*\") value=${value#\"}; value=${value%\"} ;;
-                \'*\') value=${value#\'}; value=${value%\'} ;;
+                \"*\"*)
+                    rest=${value#\"}
+                    inner=${rest%%\"*}
+                    after=${rest#*\"}
+                    after=${after#"${after%%[![:space:]]*}"}
+                    case "$after" in
+                        ''|'#'*)
+                            value=$inner
+                            quoted=1
+                            ;;
+                        *) continue ;;
+                    esac
+                    ;;
+                \'*\'*)
+                    rest=${value#\'}
+                    inner=${rest%%\'*}
+                    after=${rest#*\'}
+                    after=${after#"${after%%[![:space:]]*}"}
+                    case "$after" in
+                        ''|'#'*)
+                            value=$inner
+                            quoted=1
+                            ;;
+                        *) continue ;;
+                    esac
+                    ;;
+                \"*|\'*)
+                    continue
+                    ;;
+                *)
+                    value=${value%%#*}
+                    value=${value%"${value##*[![:space:]]}"}
+                    ;;
             esac
-            [ -n "$value" ] || continue
+            [ -n "$value" ] || [ "$quoted" -eq 1 ] || continue
             tlp_settings_definition "$key" >/dev/null 2>&1 || continue
             tlp_settings_validate_value "$key" "$value" "$version" >/dev/null 2>&1 || continue
             printf '%s\t%s\n' "$key" "$value"
@@ -1410,42 +1664,49 @@ tlp_settings_backup_owned_file() {
 }
 
 tlp_settings_write_records() {
-    local records=$1 key value tab schema_keys_file
+    local records=$1 tx_set_records=${2:-} tx_unset_keys=${3:-}
+    local key value tab set_src unset_src tmp_unset=""
 
     mkdir -p "$config_dir" || return 1
     tlp_settings_backup_owned_file || return 1
 
     if tlp_settings_is_system_conf; then
         rm -f -- "$config_dir/99-alis-tlp-settings.conf" "$config_dir/99-i""nir-tlp-settings.conf" 2>/dev/null || true
-        schema_keys_file=$(mktemp "$records.schema.XXXXXX") || return 1
-        jq -r '.categories[].settings[].key' "$tlp_settings_schema" > "$schema_keys_file" || {
-            rm -f -- "$schema_keys_file"
-            return 1
-        }
+        set_src=${tx_set_records:-$records}
+        if [ -n "$tx_unset_keys" ]; then
+            unset_src=$tx_unset_keys
+        else
+            tmp_unset=$(mktemp "$records.unset.XXXXXX") || return 1
+            unset_src=$tmp_unset
+        fi
         tlp_settings_tmp_file=$(mktemp "$tlp_settings_config_file.tmp.XXXXXX") || {
-            rm -f -- "$schema_keys_file"
+            [ -z "$tmp_unset" ] || rm -f -- "$tmp_unset"
             return 1
         }
         if [ -f "$tlp_settings_config_file" ]; then
-            awk -v schema_file="$schema_keys_file" -v records_file="$records" '
+            awk -v set_file="$set_src" -v unset_file="$unset_src" '
                 BEGIN {
-                    while ((getline k < schema_file) > 0) {
-                        if (k != "") schema[k] = 1
-                    }
-                    close(schema_file)
-                    while ((getline line < records_file) > 0) {
+                    while ((getline line < set_file) > 0) {
                         idx = index(line, "\t")
                         if (idx > 0) {
                             rk = substr(line, 1, idx - 1)
                             rv = substr(line, idx + 1)
                             if (rk != "") {
-                                desired[rk] = rv
-                                has_desired[rk] = 1
+                                tx_set[rk] = rv
+                                has_tx_set[rk] = 1
                                 order[++order_n] = rk
                             }
                         }
                     }
-                    close(records_file)
+                    close(set_file)
+                    while ((getline line < unset_file) > 0) {
+                        idx = index(line, "\t")
+                        uk = (idx > 0) ? substr(line, 1, idx - 1) : line
+                        if (uk != "") {
+                            has_tx_unset[uk] = 1
+                        }
+                    }
+                    close(unset_file)
                 }
                 {
                     lines[++total] = $0
@@ -1455,13 +1716,13 @@ tlp_settings_write_records() {
                         ck = trimmed
                         sub(/^#[[:space:]]*/, "", ck)
                         sub(/=.*/, "", ck)
-                        if ((ck in schema) && !(ck in first_comment)) {
+                        if ((ck in has_tx_set) && !(ck in first_comment)) {
                             first_comment[ck] = total
                         }
                     } else if (trimmed ~ /^[A-Z0-9_]+=/) {
                         ak = trimmed
                         sub(/=.*/, "", ak)
-                        if (ak in schema) {
+                        if ((ak in has_tx_set) || (ak in has_tx_unset)) {
                             last_active[ak] = total
                         }
                     }
@@ -1474,27 +1735,24 @@ tlp_settings_write_records() {
                         if (trimmed ~ /^[A-Z0-9_]+=/) {
                             ak = trimmed
                             sub(/=.*/, "", ak)
-                            if (ak in schema) {
-                                av = trimmed
-                                sub(/^[A-Z0-9_]+=/, "", av)
-                                sub(/^[[:space:]]+/, "", av)
-                                sub(/[[:space:]]+$/, "", av)
-                                if ((ak in has_desired) && i == last_active[ak]) {
-                                    printf "%s=\"%s\"\n", ak, desired[ak]
+                            if (ak in has_tx_set) {
+                                if (i == last_active[ak]) {
+                                    printf "%s=\"%s\"\n", ak, tx_set[ak]
                                     written[ak] = 1
-                                } else if (av == "" || av == "\"\"" || av == "'\'''\''") {
-                                    print raw
                                 } else {
                                     printf "#%s\n", raw
                                 }
+                                continue
+                            } else if (ak in has_tx_unset) {
+                                printf "#%s\n", raw
                                 continue
                             }
                         } else if (trimmed ~ /^#[[:space:]]*[A-Z0-9_]+=/) {
                             ck = trimmed
                             sub(/^#[[:space:]]*/, "", ck)
                             sub(/=.*/, "", ck)
-                            if ((ck in schema) && (ck in has_desired) && !(ck in last_active) && i == first_comment[ck]) {
-                                printf "%s=\"%s\"\n", ck, desired[ck]
+                            if ((ck in has_tx_set) && !(ck in last_active) && i == first_comment[ck]) {
+                                printf "%s=\"%s\"\n", ck, tx_set[ck]
                                 written[ck] = 1
                                 continue
                             }
@@ -1503,27 +1761,27 @@ tlp_settings_write_records() {
                     }
                     for (j = 1; j <= order_n; j++) {
                         rk = order[j]
-                        if ((rk in has_desired) && !(rk in written)) {
-                            printf "%s=\"%s\"\n", rk, desired[rk]
+                        if ((rk in has_tx_set) && !(rk in written)) {
+                            printf "%s=\"%s\"\n", rk, tx_set[rk]
                             written[rk] = 1
                         }
                     }
                 }
             ' "$tlp_settings_config_file" > "$tlp_settings_tmp_file" || {
-                rm -f -- "$schema_keys_file"
+                [ -z "$tmp_unset" ] || rm -f -- "$tmp_unset"
                 return 1
             }
         else
             tab=$(printf '\t')
-            sort "$records" | while IFS="$tab" read -r key value; do
+            sort "$set_src" | while IFS="$tab" read -r key value; do
                 [ -n "$key" ] || continue
                 printf '%s="%s"\n' "$key" "$value"
             done > "$tlp_settings_tmp_file" || {
-                rm -f -- "$schema_keys_file"
+                [ -z "$tmp_unset" ] || rm -f -- "$tmp_unset"
                 return 1
             }
         fi
-        rm -f -- "$schema_keys_file"
+        [ -z "$tmp_unset" ] || rm -f -- "$tmp_unset"
         chmod 0644 "$tlp_settings_tmp_file" || return 1
         mv -f -- "$tlp_settings_tmp_file" "$tlp_settings_config_file" || return 1
         tlp_settings_tmp_file=""
@@ -1602,12 +1860,12 @@ tlp_settings_rollback() {
 }
 
 tlp_settings_apply() {
-    local records probe_output version previous_enabled next_enabled
+    local records tx_set_records tx_unset_keys probe_output version previous_enabled next_enabled
     local operation key value validation_rc apply_output="" apply_rc=0 rollback_rc=0
     local settings_changed=0 charge_changed=0 charge_operation="" requested_stop=""
     local target_start="" target_stop="" expected_plugin="" expected_battery=""
     local fullcharge_output="" fullcharge_rc=0 restore_output=""
-    local pre_boost=""
+    local pre_boost="" verify_records=""
 
     [ "$#" -gt 0 ] || {
         printf '%s\n' 'No TLP setting operations were provided.' >&2
@@ -1629,8 +1887,16 @@ tlp_settings_apply() {
     }
 
     records=$(mktemp) || return 1
-    if ! tlp_settings_managed_records "$version" > "$records"; then
+    tx_set_records=$(mktemp) || {
         rm -f -- "$records"
+        return 1
+    }
+    tx_unset_keys=$(mktemp) || {
+        rm -f -- "$records" "$tx_set_records"
+        return 1
+    }
+    if ! tlp_settings_managed_records "$version" > "$records"; then
+        rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
         return 1
     fi
 
@@ -1640,13 +1906,13 @@ tlp_settings_apply() {
         case "$operation" in
             --charge-set)
                 [ "$#" -ge 1 ] || {
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     usage
                     return $?
                 }
                 [ -z "$charge_operation" ] || {
                     printf '%s\n' 'Only one battery charge operation may be applied per transaction.' >&2
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 2
                 }
                 requested_stop=$1
@@ -1655,7 +1921,7 @@ tlp_settings_apply() {
                     [ "$requested_stop" -ge 1 ] &&
                     [ "$requested_stop" -le 100 ] || {
                     printf '%s\n' 'Invalid charge limit value.' >&2
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 2
                 }
                 charge_operation=set
@@ -1663,14 +1929,14 @@ tlp_settings_apply() {
             --charge-disable)
                 [ -z "$charge_operation" ] || {
                     printf '%s\n' 'Only one battery charge operation may be applied per transaction.' >&2
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 2
                 }
                 charge_operation=disable
                 ;;
             --set)
                 [ "$#" -ge 2 ] || {
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     usage
                     return $?
                 }
@@ -1679,18 +1945,20 @@ tlp_settings_apply() {
                 shift 2
                 tlp_settings_validate_value "$key" "$value" "$version" 1 || {
                     validation_rc=$?
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return "$validation_rc"
                 }
-                tlp_settings_update_record "$records" set "$key" "$value" || {
-                    rm -f -- "$records"
+                tlp_settings_update_record "$records" set "$key" "$value" &&
+                    tlp_settings_update_record "$tx_set_records" set "$key" "$value" &&
+                    tlp_settings_update_record "$tx_unset_keys" unset "$key" || {
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 1
                 }
                 settings_changed=1
                 ;;
             --unset)
                 [ "$#" -ge 1 ] || {
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     usage
                     return $?
                 }
@@ -1698,25 +1966,27 @@ tlp_settings_apply() {
                 shift
                 tlp_settings_definition "$key" >/dev/null || {
                     printf 'Unknown TLP setting: %s.\n' "$key" >&2
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 2
                 }
-                tlp_settings_update_record "$records" unset "$key" || {
-                    rm -f -- "$records"
+                tlp_settings_update_record "$records" unset "$key" &&
+                    tlp_settings_update_record "$tx_set_records" unset "$key" &&
+                    tlp_settings_update_record "$tx_unset_keys" set "$key" 1 || {
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     return 1
                 }
                 settings_changed=1
                 ;;
             *)
                 printf 'Unknown TLP settings operation: %s.\n' "$operation" >&2
-                rm -f -- "$records"
+                rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                 return 2
                 ;;
         esac
     done
 
     probe_output=$(run_tlp_settings_probe 2>/dev/null) || {
-        rm -f -- "$records"
+        rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
         printf '%s\n' 'The effective TLP configuration could not be read.' >&2
         return 1
     }
@@ -1725,33 +1995,35 @@ tlp_settings_apply() {
     case "$charge_operation" in
         set)
             if ! load_probe || [ "$supported" -ne 1 ]; then
-                rm -f -- "$records"
+                rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                 printf 'TLP battery charge control is unavailable (%s).\n' "${reason:-probe-failed}" >&2
                 return 1
             fi
             target_stop=$(normalize_requested_stop "$requested_stop") || {
                 validation_rc=$?
-                rm -f -- "$records"
+                rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                 return "$validation_rc"
             }
             target_start=$(choose_start "$target_stop") || {
                 validation_rc=$?
-                rm -f -- "$records"
+                rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                 return "$validation_rc"
             }
+            cancel_active_discharge || true
             expected_plugin=$probe_plugin
             expected_battery=$probe_config_battery
             stage_policy "$target_start" "$target_stop" "$expected_battery" "$expected_plugin" || {
-                rm -f -- "$records"
+                rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                 printf '%s\n' 'Could not stage the Alis battery charge policy.' >&2
                 return 1
             }
             charge_changed=1
             ;;
         disable)
+            cancel_active_discharge || true
             if [ -f "$config_file" ]; then
                 stage_policy_removal || {
-                    rm -f -- "$records"
+                    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
                     printf '%s\n' 'Could not stage removal of the Alis battery charge policy.' >&2
                     return 1
                 }
@@ -1761,9 +2033,9 @@ tlp_settings_apply() {
     esac
 
     if [ "$settings_changed" -eq 1 ]; then
-        tlp_settings_write_records "$records" || {
+        tlp_settings_write_records "$records" "$tx_set_records" "$tx_unset_keys" || {
             [ "$charge_changed" -eq 0 ] || restore_policy_file || true
-            rm -f -- "$records"
+            rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
             printf '%s\n' 'Could not write the Alis TLP settings drop-in.' >&2
             return 1
         }
@@ -1772,7 +2044,7 @@ tlp_settings_apply() {
     # A charge-only disable which no longer owns a drop-in is already in the
     # requested state and needs neither a TLP restart nor hardware mutation.
     if [ "$settings_changed" -eq 0 ] && [ "$charge_changed" -eq 0 ]; then
-        rm -f -- "$records"
+        rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
         return 0
     fi
 
@@ -1815,8 +2087,13 @@ tlp_settings_apply() {
             fi
         fi
     fi
+    if tlp_settings_is_system_conf; then
+        verify_records=$tx_set_records
+    else
+        verify_records=$records
+    fi
     if [ "$apply_rc" -eq 0 ] && [ "$settings_changed" -eq 1 ] &&
-        ! tlp_settings_verify_records "$records"; then
+        ! tlp_settings_verify_records "$verify_records"; then
         apply_rc=1
     fi
     if [ "$apply_rc" -eq 0 ] && [ "$charge_operation" = set ]; then
@@ -1834,7 +2111,7 @@ tlp_settings_apply() {
         apply_rc=1
     fi
 
-    rm -f -- "$records"
+    rm -f -- "$records" "$tx_set_records" "$tx_unset_keys"
     if [ "$apply_rc" -ne 0 ]; then
         if [ "$settings_changed" -eq 1 ]; then
             tlp_settings_restore_owned_file || rollback_rc=1
@@ -1871,31 +2148,52 @@ tlp_settings_apply() {
 }
 
 tlp_settings_reset() {
-    local probe_output enabled apply_output="" apply_rc=0 empty_records=""
+    local probe_output enabled apply_output="" apply_rc=0 empty_records="" unset_keys="" version=""
 
     if tlp_settings_is_system_conf; then
+        if ! find_tlp_runtime || [ -z "$tlp_lib_dir" ]; then
+            printf '%s\n' 'TLP or its internal runtime is not installed.' >&2
+            return 1
+        fi
+        tlp_settings_schema_ready || {
+            printf '%s\n' 'The Alis TLP settings schema is unavailable.' >&2
+            return 1
+        }
+        version=$("$tlp_bin" --version 2>/dev/null | awk '/^TLP version / { print $3; exit }')
         empty_records=$(mktemp) || return 1
-        tlp_settings_write_records "$empty_records" || {
+        unset_keys=$(mktemp) || {
             rm -f -- "$empty_records"
             return 1
         }
-        rm -f -- "$empty_records"
-        [ -z "$tlp_settings_backup_file" ] || rm -f -- "$tlp_settings_backup_file"
-        tlp_settings_backup_file=""
+        tlp_settings_managed_records "$version" | awk -F '\t' '$1 != "" { print $1 }' > "$unset_keys"
+        tlp_settings_write_records "$empty_records" "$empty_records" "$unset_keys" || {
+            rm -f -- "$empty_records" "$unset_keys"
+            return 1
+        }
+        rm -f -- "$empty_records" "$unset_keys"
     else
-        rm -f -- "$tlp_settings_config_file" || return 1
+        tlp_settings_backup_owned_file || return 1
+        rm -f -- "$tlp_settings_config_file" || {
+            tlp_settings_restore_owned_file || true
+            return 1
+        }
+        if ! find_tlp_runtime || [ -z "$tlp_lib_dir" ]; then
+            [ -z "$tlp_settings_backup_file" ] || rm -f -- "$tlp_settings_backup_file"
+            tlp_settings_backup_file=""
+            printf '%s\n' 'Alis TLP settings removed, but TLP is unavailable.' >&2
+            return 1
+        fi
+        tlp_settings_schema_ready || {
+            [ -z "$tlp_settings_backup_file" ] || rm -f -- "$tlp_settings_backup_file"
+            tlp_settings_backup_file=""
+            printf '%s\n' 'Alis TLP settings removed, but the settings schema is unavailable.' >&2
+            return 1
+        }
     fi
-    if ! find_tlp_runtime || [ -z "$tlp_lib_dir" ]; then
-        printf '%s\n' 'Alis TLP settings removed, but TLP is unavailable.' >&2
-        return 1
-    fi
-    tlp_settings_schema_ready || {
-        printf '%s\n' 'Alis TLP settings removed, but the settings schema is unavailable.' >&2
-        return 1
-    }
 
     probe_output=$(run_tlp_settings_probe 2>/dev/null) || {
-        printf '%s\n' 'Alis TLP settings removed, but the remaining TLP configuration is unreadable.' >&2
+        tlp_settings_restore_owned_file || true
+        printf '%s\n' 'Remaining TLP configuration is unreadable; previous configuration restored.' >&2
         return 1
     }
     enabled=$(printf '%s\n' "$probe_output" | tlp_settings_probe_enabled)
@@ -1903,10 +2201,13 @@ tlp_settings_reset() {
         apply_output=$(run_tlp_start 2>&1) || apply_rc=$?
         [ -z "$apply_output" ] || printf '%s\n' "$apply_output" >&2
         if [ "$apply_rc" -ne 0 ] || tlp_output_has_policy_error "$apply_output"; then
-            printf '%s\n' 'Alis TLP settings removed, but re-applying the remaining TLP configuration failed.' >&2
+            tlp_settings_restore_owned_file || true
+            printf '%s\n' 'Re-applying the remaining TLP configuration failed; previous configuration restored.' >&2
             return 1
         fi
     fi
+    [ -z "$tlp_settings_backup_file" ] || rm -f -- "$tlp_settings_backup_file"
+    tlp_settings_backup_file=""
     return 0
 }
 
@@ -1981,6 +2282,26 @@ main() {
             }
             acquire_tlp_settings_lock || return $?
             disable_policy
+            ;;
+        --discharge-to)
+            [ "$#" -eq 2 ] || { usage; return $?; }
+            [ "$(id -u)" -eq 0 ] || {
+                printf '%s\n' 'Discharging battery to target limit requires root privileges.' >&2
+                return 1
+            }
+            if ! find_tlp_runtime || [ -z "$tlp_lib_dir" ]; then
+                printf '%s\n' 'TLP or its internal runtime is not installed.' >&2
+                return 1
+            fi
+            discharge_to_limit "$2"
+            ;;
+        --discharge-cancel)
+            [ "$#" -eq 1 ] || { usage; return $?; }
+            [ "$(id -u)" -eq 0 ] || {
+                printf '%s\n' 'Cancelling active battery discharge requires root privileges.' >&2
+                return 1
+            }
+            cancel_active_discharge
             ;;
         --config-apply)
             [ "$#" -gt 1 ] || { usage; return $?; }

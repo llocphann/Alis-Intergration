@@ -15,5 +15,5 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-opt-level = "s"
+opt-level = "z"
 strip = "symbols"

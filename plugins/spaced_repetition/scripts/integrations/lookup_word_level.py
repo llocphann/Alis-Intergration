@@ -383,10 +383,10 @@ def clean_wikitext_line(line: str) -> str:
 
 def parse_german_wiktionary_wikitext(wikitext: str) -> dict:
     result: dict = {}
-    genus_match = re.search(r"\{\{Substantiv-Tabelle|\{\{Deutsch Substantiv Übersicht.*?\bGenus\s*=\s*([mfn])", wikitext, re.S)
+    genus_match = re.search(r"(?:\{\{Substantiv-Tabelle|\{\{Deutsch Substantiv Übersicht).*?\bGenus\s*=\s*([mfn])", wikitext, re.S)
     if not genus_match:
         genus_match = re.search(r"\{\{Wortart\|Substantiv\|Deutsch\}\}\s*,\s*\{\{([mfn])\}\}", wikitext, re.S)
-    if genus_match:
+    if genus_match and genus_match.group(1):
         g = genus_match.group(1).lower()
         result["article"] = "der" if g == "m" else ("die" if g == "f" else "das")
         result["pos"] = "noun"

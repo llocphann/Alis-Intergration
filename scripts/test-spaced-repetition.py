@@ -304,7 +304,10 @@ const preRev2UserV5 = {
     ]
 };
 const upgradedRev2 = sandbox.migrateStorage(preRev2UserV5, nowMs, baseOpts, sandbox.analyzeTerm);
-assert.strictEqual(upgradedRev2.retainedStorageFields.lexiconRevision, 2);
+assert.strictEqual(upgradedRev2.retainedStorageFields.lexiconRevision, sandbox.Essential4000.LEXICON_REVISION);
+assert.ok(upgradedRev2.retainedStorageFields.lexiconRevision >= 3, "Lexicon revision must advance to backfill enriched Book 1 U6+..Book 6 cards");
+const advCheck = sandbox.Essential4000.lookupByCardId("sr-b01-u06-01");
+assert.ok(advCheck && Array.isArray(advCheck.collocations) && advCheck.collocations.length >= 1 && Array.isArray(advCheck.synonyms) && advCheck.synonyms.length >= 1, "Book 1 Unit 6 advantage must have enriched collocations & synonyms");
 const repairedHide = upgradedRev2.cards.find(c => c.id === "sr-b01-u01-10");
 assert.strictEqual(sandbox.Prompts.containsAnswerForm(repairedHide.definitionEn, { term: "hide" }), false);
 assert.strictEqual(repairedHide.reps, 3);
@@ -468,9 +471,86 @@ def verify_qml_contracts() -> None:
     assert '"reverse_mcq"' in sr_settings
 
 
+def verify_python_sync_and_wiktionary() -> None:
+    import importlib.util
+    import json
+    import tempfile
+    from datetime import datetime, timedelta, timezone
+
+    sync_path = ROOT / "plugins/spaced_repetition/scripts/integrations/nexus_vocab_sync.py"
+    spec = importlib.util.spec_from_file_location("nexus_vocab_sync", sync_path)
+    sync_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync_mod)
+
+    lookup_path = ROOT / "plugins/spaced_repetition/scripts/integrations/lookup_word_level.py"
+    spec2 = importlib.util.spec_from_file_location("lookup_word_level", lookup_path)
+    lookup_mod = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(lookup_mod)
+
+    # 1. German Wiktionary regex does not crash on Substantiv-Tabelle with or without Genus
+    parsed_m = lookup_mod.parse_german_wiktionary_wikitext("{{Substantiv-Tabelle\n|Genus=m\n|Nominativ Plural=Tische\n}}")
+    assert parsed_m.get("article") == "der" and parsed_m.get("pos") == "noun", parsed_m
+    parsed_missing = lookup_mod.parse_german_wiktionary_wikitext("{{Substantiv-Tabelle\n|Nominativ Singular=Auto\n}}")
+    assert isinstance(parsed_missing, dict) and "article" not in parsed_missing, parsed_missing
+
+    with tempfile.TemporaryDirectory(prefix="alis-sr-sync-test-") as td:
+        vault = Path(td) / "vault"
+        db_path = Path(td) / "sr.json"
+        db_path.write_text(json.dumps({"schemaVersion": 5, "nextId": 10, "cards": []}), encoding="utf-8")
+
+        # 2. Overdue vault card reconstructs past lastReviewedAt (not now_ms); German path infers language="de"
+        de_unit = vault / "40_Academics/05_Language_Learning/German/Core_Vocabulary/Unit_01_Personal_Lexicon.md"
+        de_unit.parent.mkdir(parents=True, exist_ok=True)
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+        de_unit.write_text(
+            "Der **____** (Noun — cái bàn) ist groß.\n?\n**Tisch** (A1) (/tɪʃ/)\n"
+            "* **Meaning (EN):** table\n<!--SR:!2025-01-10,7,250-->\n\n"
+            "Das **____** (Noun — ngôi nhà) ist alt.\n?\n**Haus** (A1) (/haʊs/)\n"
+            "* **Meaning (EN):** house\n"
+            f"<!--SR:!{tomorrow},1,250-->\n",
+            encoding="utf-8",
+        )
+        res = sync_mod.import_from_vault(vault, db_path)
+        assert res["ok"] and res["added"] == 2, res
+        saved = json.loads(db_path.read_text(encoding="utf-8"))
+        by_term = {c["term"]: c for c in saved["cards"]}
+        tisch = by_term["Tisch"]
+        haus = by_term["Haus"]
+        assert tisch["language"] == "de" and tisch["deck"] == "German Vocabulary", tisch
+        expected_est_ms = int(datetime(2025, 1, 3, 9, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        assert tisch["lastReviewedAt"] == expected_est_ms, (tisch["lastReviewedAt"], expected_est_ms)
+        assert haus["lastReviewedAt"] == 0, haus["lastReviewedAt"]
+
+        # 3. German card without sourceRelPath routes to German personal lexicon
+        de_meta = sync_mod.resolve_unit_meta({"id": "sr-card-99", "term": "Buch", "language": "de"})
+        assert de_meta["relPath"] == "40_Academics/05_Language_Learning/German/Core_Vocabulary/Unit_01_Personal_Lexicon.md", de_meta
+
+        # 4. --force-schedule reverts undone review and removes SR comment on reset, while default sync stays monotonic
+        # Normal sync with earlier date does NOT downgrade SR comment
+        sync_mod.sync_single_card(vault, de_meta["relPath"], {
+            "term": "Haus", "state": "young", "reps": 1, "interval": 1, "ease": 250,
+            "dueDate": "2025-02-01", "lastReviewedAt": 1700000000000
+        }, force_schedule=False)
+        assert f"<!--SR:!{tomorrow},1,250-->" in de_unit.read_text(encoding="utf-8")
+        # Force sync reverts schedule (undoLastReview)
+        sync_mod.sync_single_card(vault, de_meta["relPath"], {
+            "term": "Haus", "state": "young", "reps": 1, "interval": 2, "ease": 240,
+            "dueDate": "2025-02-01", "lastReviewedAt": 1700000000000
+        }, force_schedule=True)
+        assert "<!--SR:!2025-02-01,2,240-->" in de_unit.read_text(encoding="utf-8")
+        # Force sync on reset card (state=new, reps=0, lastReviewedAt=0) removes SR comment cleanly
+        sync_mod.sync_single_card(vault, de_meta["relPath"], {
+            "term": "Haus", "state": "new", "reps": 0, "interval": 0, "ease": 250,
+            "dueDate": "2026-12-10", "lastReviewedAt": 0
+        }, force_schedule=True)
+        assert "<!--SR:!2025-02-01,2,240-->" not in de_unit.read_text(encoding="utf-8")
+        assert "<!--SR:!2025-01-10,7,250-->" in de_unit.read_text(encoding="utf-8")
+
+
 def main() -> None:
     run_engine_verification()
     verify_qml_contracts()
+    verify_python_sync_and_wiktionary()
     print("ALIS_INTERGRATION_SPACED_REPETITION_PASS")
 
 

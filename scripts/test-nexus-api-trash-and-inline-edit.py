@@ -204,6 +204,14 @@ def main():
             "---\ntitle: Pho Bo\ntags: [recipe]\n---\n\n## Ingredients\n\n- 999 g Secret Family Spice\n\n## Instructions\n\n1. Never overwrite family recipe.\n",
             encoding="utf-8",
         )
+        (vault / "Recipes/AutoSyncPho.md").write_text(
+            "---\ntitle: Pho Bo\ntags: [recipe]\nservings: 2\n---\n\n## Personal Notes\n\nAuto-synced on open.\n",
+            encoding="utf-8",
+        )
+        (vault / "Places/NoApiMatchPlace.md").write_text(
+            "---\ntags: [place]\n---\n\nOffline placeholder place.\n",
+            encoding="utf-8",
+        )
         (vault / "00_Capture").mkdir(parents=True)
         (vault / "00_Capture/StandardNote.md").write_text(
             "---\ntitle: Standard Note\ncustom_owner_key: keep-100-percent\ntags: [notes]\n---\n\n# Research Heading\n\nInitial paragraph body.\n",
@@ -300,6 +308,17 @@ def main():
             "cli-sync-api-recipe-preserves-existing-ingredients",
             "999 g Secret Family Spice" in custom_recipe_txt and "Beef Bones" not in custom_recipe_txt,
             {"customKept": "999 g Secret Family Spice" in custom_recipe_txt},
+        )
+
+        # Verify sync-api returns syncMatched=False & syncChanged=False when API returns no match
+        empty_mock = base / "empty_mock"
+        empty_mock.mkdir()
+        no_match_env = dict(cli_env, ALIS_NEXUS_MOCK_API_DIR=str(empty_mock))
+        no_match_res = run_cli(["sync-api", "--vault", str(vault), "--path", "Places/NoApiMatchPlace.md", "--kind", "place"], no_match_env)
+        record(
+            "cli-sync-api-reports-unmatched-when-no-result",
+            no_match_res.get("ok") is True and no_match_res.get("syncMatched") is False and no_match_res.get("syncChanged") is False,
+            {"syncMatched": no_match_res.get("syncMatched"), "syncChanged": no_match_res.get("syncChanged")},
         )
 
         # ── 3. Native Quickshell Runtime Verification ──
@@ -564,15 +583,15 @@ ShellRoot {
                     { inlineEditing: ws.standardNoteInlineEditing }
                 );
 
-                // 4. Task #6: Recipe default Overview & active pill toggle to "all" + Sync button
+                // 4. Task #6: Recipe default Overview & active pill toggle to "all" + auto-sync hides manual button on complete note
                 n.openFile("Recipes/Pho Bo.md", true);
                 settle(n);
                 const cvLoader = findNamed(ws, "nexusCustomViewsLoader");
                 const cv = cvLoader ? cvLoader.item : null;
                 const syncRecipeBtn = findNamed(ws, "nexusRecipeSyncApiButton");
                 const methodPill = findNamed(ws, "nexusRecipeSectionPill_method");
-                emitCheck("recipe-defaults-to-overview-and-has-sync-btn",
-                    cv !== null && cv.recipeActiveSection === "overview" && syncRecipeBtn !== null && syncRecipeBtn.visible,
+                emitCheck("recipe-defaults-to-overview-and-hides-manual-sync-when-synced",
+                    cv !== null && cv.recipeActiveSection === "overview" && syncRecipeBtn !== null && !syncRecipeBtn.visible,
                     { section: cv?.recipeActiveSection, syncBtn: Boolean(syncRecipeBtn?.visible) }
                 );
                 mouseClick(methodPill, methodPill.width / 2, methodPill.height / 2, Qt.LeftButton);
@@ -584,6 +603,32 @@ ShellRoot {
                 emitCheck("recipe-section-pill-toggles-to-all",
                     afterFirstClick === "method" && afterSecondClick === "all",
                     { first: afterFirstClick, second: afterSecondClick }
+                );
+
+                // 4b. Unsynced recipe auto-syncs immediately on note open & keeps manual sync hidden on match
+                n.openFile("Recipes/AutoSyncPho.md", true);
+                settle(n);
+                tryVerify(() => !n.docBusy && (n.currentDoc?.recipeView?.ingredients?.length ?? 0) > 0, 4000);
+                emitCheck("unsynced-recipe-auto-syncs-on-open-and-hides-button",
+                    (n.currentDoc?.recipeView?.ingredients?.length ?? 0) > 0 && !syncRecipeBtn.visible && !n.metadataSyncFailedByPath["Recipes/AutoSyncPho.md"],
+                    { ingCount: n.currentDoc?.recipeView?.ingredients?.length, syncBtn: Boolean(syncRecipeBtn?.visible) }
+                );
+
+                // 4c. Auto-sync failure reveals manual retry button, and clicking retry clears failure & re-hides it
+                n.openFile("Places/NoApiMatchPlace.md", true);
+                settle(n);
+                n._setMetadataSyncFailed(n.currentPath, true);
+                wait(40);
+                const dossierSyncBtn = findNamed(ws, "nexusDossierSyncApiButton");
+                const visibleOnFailure = Boolean(n.metadataSyncFailedByPath[n.currentPath])
+                    && dossierSyncBtn !== null && dossierSyncBtn.visible === true;
+                if (dossierSyncBtn && dossierSyncBtn.visible) {
+                    mouseClick(dossierSyncBtn, dossierSyncBtn.width / 2, dossierSyncBtn.height / 2, Qt.LeftButton);
+                    settle(n);
+                }
+                emitCheck("failed-auto-sync-reveals-manual-retry-button",
+                    visibleOnFailure && !n.metadataSyncFailedByPath[n.currentPath] && dossierSyncBtn !== null && !dossierSyncBtn.visible,
+                    { visibleOnFailure: visibleOnFailure, syncBtnAfterRetry: Boolean(dossierSyncBtn?.visible) }
                 );
 
                 // 5. Task #15: Weekly Planner 52px hour spacing
@@ -658,6 +703,83 @@ ShellRoot {
                     && !String(n.currentDoc?.content ?? "").includes("WEATHER_POISON_CANARY")
                     && String(n.currentDoc?.content ?? "").includes("Frank Herbert"),
                     { syncStarted: syncStarted }
+                );
+
+                // 8. Round 2 deep checks: P0-1/P0-2 flush-on-leave & background writes, P1-18 editorMode/rename/delete
+                n.createNote("00_Capture/Round2Temp.md", "Round2Temp", "standard");
+                settle(n);
+                n.draftContent = String(n.currentDoc?.content ?? "") + "\nROUND2_FLUSH_ON_SWITCH\n";
+                n.isDirty = true;
+                n.openFile("Custom_Library/SciFi_Books/Dune (2).md", true);
+                settle(n);
+                emitCheck("p0-dirty-flush-on-openfile-no-hijack",
+                    n.currentPath === "Custom_Library/SciFi_Books/Dune (2).md",
+                    { currentPath: n.currentPath }
+                );
+
+                // Off-current setFrontmatter must not hijack active document
+                n.setFrontmatter("00_Capture/Round2Temp.md", { "round2_bg_tag": "preserved" });
+                settle(n);
+                emitCheck("p0-off-current-setfrontmatter-no-hijack",
+                    n.currentPath === "Custom_Library/SciFi_Books/Dune (2).md",
+                    { currentPath: n.currentPath }
+                );
+
+                // Explicit editorMode ("split") preserved across openFile
+                n.setEditorMode("split");
+                n.openFile("00_Capture/Round2Temp.md", true);
+                settle(n);
+                emitCheck("p1-explicit-editormode-preserved-across-openfile",
+                    n.currentPath === "00_Capture/Round2Temp.md" && n.editorMode === "split",
+                    { currentPath: n.currentPath, editorMode: n.editorMode }
+                );
+                n.setEditorMode("hybrid");
+
+                // Dirty flush on closeTab must not re-open the closed tab
+                n.draftContent = String(n.currentDoc?.content ?? "") + "\nROUND2_FLUSH_ON_CLOSETAB\n";
+                n.isDirty = true;
+                n.closeTab("00_Capture/Round2Temp.md");
+                settle(n);
+                const stillInTabs = (Array.isArray(n.openTabs) ? n.openTabs : []).some(t => String(t?.relPath ?? "") === "00_Capture/Round2Temp.md");
+                emitCheck("p0-dirty-flush-on-closetab-not-reopened",
+                    !stillInTabs && n.currentPath !== "00_Capture/Round2Temp.md",
+                    { stillInTabs: stillInTabs, currentPath: n.currentPath }
+                );
+
+                // Rename updates openTabs & secondaryPath; delete clears them
+                n.openFile("00_Capture/Round2Temp.md", true);
+                settle(n);
+                n.openInSecondaryPane("00_Capture/Round2Temp.md");
+                wait(40);
+                n.renamePath("00_Capture/Round2Temp.md", "00_Capture/Round2Renamed.md");
+                settle(n);
+                const renamedTabOk = (Array.isArray(n.openTabs) ? n.openTabs : []).some(t => String(t?.relPath ?? "") === "00_Capture/Round2Renamed.md")
+                    && !(Array.isArray(n.openTabs) ? n.openTabs : []).some(t => String(t?.relPath ?? "") === "00_Capture/Round2Temp.md");
+                emitCheck("p1-rename-updates-tabs-and-secondary",
+                    renamedTabOk && n.secondaryPath === "00_Capture/Round2Renamed.md",
+                    { renamedTabOk: renamedTabOk, secondaryPath: n.secondaryPath }
+                );
+                n.deletePath("00_Capture/Round2Renamed.md");
+                settle(n);
+                const deletedTabGone = !(Array.isArray(n.openTabs) ? n.openTabs : []).some(t => String(t?.relPath ?? "") === "00_Capture/Round2Renamed.md");
+                emitCheck("p1-delete-closes-tab-and-secondary",
+                    deletedTabGone && n.secondaryPath === "",
+                    { deletedTabGone: deletedTabGone, secondaryPath: n.secondaryPath }
+                );
+
+                // Closing the LAST open tab while a foreground save is in flight must not hijack Homepage or reopen the tab
+                n.openFile("00_Capture/StandardNote.md", true);
+                settle(n);
+                const allTabsToClose = (Array.isArray(n.openTabs) ? n.openTabs : []).map(t => String(t?.relPath ?? "")).filter(p => p && p !== "00_Capture/StandardNote.md");
+                for (let ci = 0; ci < allTabsToClose.length; ++ci)
+                    n.closeTab(allTabsToClose[ci]);
+                n.saveCurrentNote(String(n.currentDoc?.content ?? ""));
+                n.closeTab("00_Capture/StandardNote.md");
+                settle(n);
+                const reopenedClosedLast = (Array.isArray(n.openTabs) ? n.openTabs : []).some(t => String(t?.relPath ?? "") === "00_Capture/StandardNote.md");
+                emitCheck("p0-foreground-write-after-closing-last-tab-does-not-hijack-homepage",
+                    !reopenedClosedLast && n.currentPath === "" && n.activeView === "homepage",
+                    { reopenedClosedLast: reopenedClosedLast, currentPath: n.currentPath, activeView: n.activeView }
                 );
 
                 console.info("SLICE5_DONE");
@@ -739,6 +861,54 @@ ShellRoot {
             "custom_owner_key: keep-100-percent" in std_txt
             and "Updated inline on ruled paper without raw source jump!" in std_txt,
             {"len": len(std_txt)},
+        )
+
+        # Verify Round2Temp.md (moved to .trash as Round2Renamed.md) retained ALL dirty flushes + bg frontmatter
+        trashed_r2 = list((vault / ".trash").rglob("*Round2Renamed*.md"))
+        r2_txt = trashed_r2[0].read_text(encoding="utf-8") if trashed_r2 else ""
+        record(
+            "p0-dirty-flushes-and-bg-frontmatter-persisted-to-disk",
+            bool(trashed_r2)
+            and "ROUND2_FLUSH_ON_SWITCH" in r2_txt
+            and "ROUND2_FLUSH_ON_CLOSETAB" in r2_txt
+            and "round2_bg_tag: preserved" in r2_txt,
+            {"found": len(trashed_r2), "hasSwitch": "ROUND2_FLUSH_ON_SWITCH" in r2_txt, "hasClose": "ROUND2_FLUSH_ON_CLOSETAB" in r2_txt, "hasBgFm": "round2_bg_tag: preserved" in r2_txt},
+        )
+
+        # Verify P1-17 daily todo path token expansion across legacy folder+format split
+        sys.path.insert(0, str(PLUGIN / "plugins/nexus/scripts/todo"))
+        import nexus_daily_todo
+        from datetime import date as _Date
+        expanded_daily = nexus_daily_todo._render_daily_path("00_Capture/01_Journal/YYYY/MMMM", "DD-MM-YYYY-dddd.md", _Date(2026, 4, 5))
+        record(
+            "p1-17-daily-todo-expands-tokens-across-joined-path",
+            expanded_daily == "00_Capture/01_Journal/2026/April/05-04-2026-Sunday.md",
+            {"expanded": expanded_daily},
+        )
+
+        # Verify P3-3 zettelkasten.py --body-stdin handles large (>256 KiB) note bodies without E2BIG
+        large_body = ("# Long Zettel Line\n" + ("X" * 1000) + "\n") * 260
+        zk_proc = subprocess.run(
+            [
+                sys.executable,
+                str(PLUGIN / "plugins/nexus/scripts/notes/zettelkasten.py"),
+                "--vault", str(vault),
+                "--folder", "00_Capture/03_Zettelkasten",
+                "--title", "Large Stdin Note",
+                "--body-stdin",
+                "--type", "Fleeting",
+            ],
+            input=large_body,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        zk_payload = json.loads(zk_proc.stdout) if zk_proc.returncode == 0 and zk_proc.stdout.strip() else {}
+        zk_note = Path(zk_payload["noteFullPath"]) if zk_payload.get("ok") and zk_payload.get("noteFullPath") else None
+        record(
+            "p3-3-zettelkasten-body-stdin-handles-260kib",
+            zk_proc.returncode == 0 and zk_note is not None and zk_note.is_file() and zk_note.stat().st_size > 260000,
+            {"rc": zk_proc.returncode, "size": zk_note.stat().st_size if zk_note and zk_note.is_file() else 0},
         )
 
     failures = [c for c in checks if c["status"] != "PASS"]

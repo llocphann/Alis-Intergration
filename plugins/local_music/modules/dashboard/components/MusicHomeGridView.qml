@@ -116,7 +116,7 @@ Flickable {
                     color: root.colText
                 }
                 RippleButton {
-                    visible: root.viewMode === "home" && root.albums.length > 6
+                    visible: root.viewMode === "home" && root.albums.length > Math.max(4, Math.min(12, albumGrid.cols * 2))
                     implicitHeight: 24
                     implicitWidth: showAllAlbTxt.implicitWidth + 12
                     buttonRadius: Appearance.rounding.full
@@ -135,6 +135,7 @@ Flickable {
             }
 
             GridLayout {
+                id: albumGrid
                 Layout.fillWidth: true
                 readonly property int cols: Math.max(2, Math.floor((width + 10) / 146))
                 columns: cols
@@ -143,7 +144,7 @@ Flickable {
                 rowSpacing: 10
 
                 Repeater {
-                    model: root.viewMode === "albums" ? root.albums : root.albums.slice(0, 8)
+                    model: root.viewMode === "albums" ? root.albums : root.albums.slice(0, Math.max(4, Math.min(12, albumGrid.cols * 2)))
                     delegate: Rectangle {
                         id: albumCard
                         required property var modelData

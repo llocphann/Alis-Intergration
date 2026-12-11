@@ -16,17 +16,22 @@ required = [
     'Config.setNestedValue("todo.nexus.dailyNote.plannerHeadingLevel", value)',
     'Config.setNestedValue("todo.nexus.dailyNote.defaultDurationMinutes", value)',
     'Config.setNestedValue("todo.nexus.sourceMode", "markdown-note")',
+    'Translation.tr("Stored in Nexus")',
+    'Todo.openNexusSource()',
+]
+for token in required:
+    assert token in todo, f"Nexus task settings contract lost: {token}"
+for retired in (
     'Todo.beginNexusSetup()',
     'Todo.cancelNexusSetup()',
     'Todo.reactivateInternal()',
     'Todo.previewInternalToNexus()',
     'Todo.migrateInternalToNexus(',
     'Todo.activateNexus()',
-    'Todo.openNexusSource()',
     'Translation.tr("Use Nexus source")',
-]
-for token in required:
-    assert token in todo, f"Nexus task settings contract lost: {token}"
+    'Translation.tr("Use Alis")',
+):
+    assert retired not in todo, f"Retired Nexus link/setup control returned: {retired}"
 assert 'Config.setNestedValue("todo.backend", "nexus")' not in todo
 assert 'Translation.tr("Open source")' not in todo
 for token in ['Day Planner', 'Planner heading', 'font.pixelSize: Appearance.font.pixelSize.smallest', 'id: zettelkastenVaultPath', 'Translation.tr("Vault path override")']:
@@ -35,7 +40,7 @@ assert todo.count('Translation.tr("To-do & Quick Notes")')==1
 assert todo.count('placeholderText: ""')>=3
 assert '/^\\/+|\\/+$/g' in todo
 assert 'notes.zettelkasten.folder' in todo and 'notes.zettelkasten.defaultType' in todo
-for token in ['title: Translation.tr("Quick Notes")', 'Translation.tr("Default Zettelkasten type")', 'value: "Fleeting"', 'value: "Literature"', 'value: "Permanent"', 'Zettelkasten.folder', 'Translation.tr("Activate verified source.")']:
+for token in ['title: Translation.tr("Quick Notes")', 'Translation.tr("Default Zettelkasten type")', 'value: "Fleeting"', 'value: "Literature"', 'value: "Permanent"', 'Zettelkasten.folder']:
     assert token in todo, token
 zettel=todo[todo.index('title: Translation.tr("Quick Notes")'):]
 assert 'color: Appearance.colors.colSubtext' not in zettel

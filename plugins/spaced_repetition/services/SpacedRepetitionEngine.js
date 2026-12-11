@@ -350,6 +350,12 @@ function applyEssential4000Canonical(card, canon, lexiconAnalyzer) {
     card.example = canon.example;
     card.clozeText = canon.clozeText;
     card.collocations = Array.isArray(canon.collocations) ? canon.collocations.slice() : [];
+    if (Array.isArray(canon.synonyms) && canon.synonyms.length > 0 && (!Array.isArray(card.synonyms) || card.synonyms.length === 0)) {
+        card.synonyms = canon.synonyms.slice();
+    }
+    if (Array.isArray(canon.antonyms) && canon.antonyms.length > 0 && (!Array.isArray(card.antonyms) || card.antonyms.length === 0)) {
+        card.antonyms = canon.antonyms.slice();
+    }
     if (morph.length > 0) {
         card.morphology = morph;
         card.morphologyText = formatMorphology(morph);
@@ -858,16 +864,39 @@ function parseNexusUnitCard(frontLines, backLines, deck, prefLang, schedule, opt
     var clozeReplacement = clozeHint ? ("{{c1::" + word + "::" + clozeHint + "}}") : ("{{c1::" + word + "}}");
     var clozeText = frontLines.replace(/\*\*____\*\*\s*(?:\([^)]+\))?/g, clozeReplacement).replace(/\s+/g, " ").trim();
 
+    var meaningEn = "";
     var meaningDetail = "";
     var collocations = [];
+    var morphologyText = "";
+    var synonyms = [];
+    var antonyms = [];
+    var notes = "";
+    var inCollocs = false;
     for (var i = 1; i < backLines.length; i++) {
         var bl = String(backLines[i] || "").trim();
         if (!bl) continue;
-        if (/^[-*•]\s*\*\*(?:Nghĩa|Meaning|Definition)\s*:\*\*/i.test(bl)) {
+        if (/^[-*•]\s*\*\*Meaning\s*(?:\(EN\))?\s*:\*\*/i.test(bl)) {
+            meaningEn = bl.replace(/^[-*•]\s*\*\*Meaning\s*(?:\(EN\))?\s*:\*\*\s*/i, "").trim();
+            inCollocs = false;
+        } else if (/^[-*•]\s*\*\*(?:Nghĩa|Meaning|Definition)\s*:\*\*/i.test(bl)) {
             meaningDetail = bl.replace(/^[-*•]\s*\*\*(?:Nghĩa|Meaning|Definition)\s*:\*\*\s*/i, "").trim();
+            inCollocs = false;
         } else if (/^[-*•]\s*\*\*Collocations\s*:\*\*/i.test(bl)) {
+            inCollocs = true;
             continue;
-        } else if (/^[-*•]\s+/.test(bl) && !/^[-*•]\s*\*\*/.test(bl)) {
+        } else if (/^[-*•]\s*\*\*Morphology\s*:\*\*/i.test(bl)) {
+            morphologyText = bl.replace(/^[-*•]\s*\*\*Morphology\s*:\*\*\s*/i, "").trim();
+            inCollocs = false;
+        } else if (/^[-*•]\s*\*\*Synonyms\s*:\*\*/i.test(bl)) {
+            synonyms = bl.replace(/^[-*•]\s*\*\*Synonyms\s*:\*\*\s*/i, "").split(",").map(function(s) { return s.trim(); }).filter(Boolean);
+            inCollocs = false;
+        } else if (/^[-*•]\s*\*\*Antonyms\s*:\*\*/i.test(bl)) {
+            antonyms = bl.replace(/^[-*•]\s*\*\*Antonyms\s*:\*\*\s*/i, "").split(",").map(function(s) { return s.trim(); }).filter(Boolean);
+            inCollocs = false;
+        } else if (/^[-*•]\s*\*\*Notes?\s*:\*\*/i.test(bl)) {
+            notes = bl.replace(/^[-*•]\s*\*\*Notes?\s*:\*\*\s*/i, "").trim();
+            inCollocs = false;
+        } else if (inCollocs && /^[-*•]\s+/.test(bl) && !/^[-*•]\s*\*\*/.test(bl)) {
             collocations.push(bl.replace(/^[-*•]\s+/, "").trim());
         }
     }
@@ -889,11 +918,16 @@ function parseNexusUnitCard(frontLines, backLines, deck, prefLang, schedule, opt
         phonetic: ipa,
         level: cefr,
         levelSource: cefr ? "4000 Essential English Words Vol. 5" : "",
-        meaning: "",
+        meaning: meaningEn,
+        definitionEn: meaningEn,
         meaningVi: fullMeaning,
         example: cleanExample,
         clozeText: clozeText,
         collocations: collocations,
+        morphologyText: morphologyText,
+        synonyms: synonyms,
+        antonyms: antonyms,
+        notes: notes,
         bidirectional: true,
         state: (schedule && schedule.state) ? String(schedule.state) : "new",
         interval: (schedule && finiteNumOr(schedule.interval, -1) >= 0) ? Math.max(0, finiteNumOr(schedule.interval, 0)) : 0,
@@ -1653,17 +1687,19 @@ function computeAnalytics(cards, historyByDay, nowMs, rawOptions) {
         }
     }
 
-    // Calculate consecutive day streak
+    // Calculate consecutive day streak (DST-safe calendar day stepping)
     var streak = 0;
-    var probeMs = now;
+    var probeDate = new Date(now);
+    probeDate.setHours(12, 0, 0, 0);
     if ((Number(todayEntry.reviewed) || 0) === 0) {
-        probeMs = now - DAY_MS;
+        probeDate.setDate(probeDate.getDate() - 1);
     }
     for (var s = 0; s < 3650; s++) {
-        var key = civilDayKey(probeMs - s * DAY_MS);
+        var key = civilDayKey(probeDate.getTime());
         var entry = hist[key];
         if (entry && (Number(entry.reviewed) || 0) > 0) {
             streak++;
+            probeDate.setDate(probeDate.getDate() - 1);
         } else {
             break;
         }

@@ -6,7 +6,7 @@ use crate::config::{
 use crate::fs_ops::{
     ConflictPolicy, PlannedTransfer, TransferProgress, UndoAction, cleanup_trash_info_for_deleted,
     create_entry_yazi, create_file, create_folder, create_symlink, detect_transfer_conflicts,
-    empty_trash_partial, estimate_transfer_bytes, execute_planned_transfers, plan_transfers,
+    empty_trash_partial, estimate_transfer_bytes, execute_planned_transfers_with_partial, plan_transfers,
     remove_permanent_batch_partial, rename_single, resolve_symlink_target, restore_from_trash,
     trash_batch_partial,
 };
@@ -17,9 +17,9 @@ use crate::ui::dialogs::{
     open_duplicate_finder_dialog, open_name_prompt, open_name_prompt_with_selection,
 };
 use crate::ui::inspector::InspectorPanel;
-use crate::ui::keys::{GotoTarget, KeyCommand, attach_window_keys};
+use crate::ui::keys::{GotoTarget, KeyCommand, attach_window_keys, is_focus_in_text_input};
 use crate::ui::pane::{BrowserPane, PaneCallbacks, TabState};
-use crate::ui::quicklook::open_quicklook_items;
+use crate::ui::quicklook::open_quicklook_items_at_page;
 use crate::ui::sidebar::SidebarPanel;
 use crate::ui::{
     ClipboardOp, SharedStateRc, read_clipboard_files, set_system_clipboard_files,
@@ -702,8 +702,9 @@ impl AlisFilesWindow {
                     w.active_pane().focus_view();
                 } else if expanded.is_file() {
                     if let Some(parent) = expanded.parent() {
-                        w.active_pane().navigate_to(parent.to_path_buf());
-                        w.active_pane().select_path(&expanded);
+                        w.active_pane()
+                            .navigate_to_and_select(parent.to_path_buf(), expanded);
+                        w.active_pane().focus_view();
                     }
                 } else {
                     w.show_toast("Path does not exist", false);
@@ -836,6 +837,42 @@ impl AlisFilesWindow {
                 Rc::new(move || w1.set_focused_region(FocusRegion::Preview, false)),
                 Rc::new(move || w2.set_focused_region(FocusRegion::Properties, false)),
             );
+        }
+
+        // Preview-card page navigation shortcut controller (when FocusRegion::Preview owns keyboard focus)
+        {
+            let win_weak = window.downgrade();
+            let fr = this.focused_region.clone();
+            let insp = this.inspector.clone();
+            let preview_keys = gtk4::EventControllerKey::new();
+            preview_keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            preview_keys.connect_key_pressed(move |_, key, _, mods| {
+                if fr.get() != FocusRegion::Preview || !insp.has_multipage_doc() {
+                    return glib::Propagation::Proceed;
+                }
+                let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+                let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+                if ctrl || alt {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(win) = win_weak.upgrade()
+                    && is_focus_in_text_input(&win)
+                {
+                    return glib::Propagation::Proceed;
+                }
+                match key {
+                    gdk::Key::Left | gdk::Key::Page_Up | gdk::Key::bracketleft => {
+                        insp.step_doc_page(-1);
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Right | gdk::Key::Page_Down | gdk::Key::bracketright => {
+                        insp.step_doc_page(1);
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            window.add_controller(preview_keys);
         }
 
         // Keyboard controller (Vim + standard desktop shortcuts)
@@ -2132,20 +2169,26 @@ impl AlisFilesWindow {
     }
 
     fn open_quicklook_for(&self, target_path: &Path) {
+        let initial_page = if self.inspector_open.get() && self.inspector.current_path_matches(target_path) {
+            self.inspector.current_doc_page()
+        } else {
+            1
+        };
         let pane = self.active_pane();
         let all = pane.visible_entries_snapshot();
         if let Some(pos) = all.iter().position(|e| e.path == target_path) {
             let p = pane.clone();
-            open_quicklook_items(
+            open_quicklook_items_at_page(
                 &self.window,
                 all,
                 pos,
+                initial_page,
                 Some(Rc::new(move |e: &FileEntry| {
                     p.select_path(&e.path);
                 })),
             );
         } else if let Ok(fe) = FileEntry::from_path(target_path.to_path_buf()) {
-            open_quicklook_items(&self.window, vec![fe], 0, None);
+            open_quicklook_items_at_page(&self.window, vec![fe], 0, initial_page, None);
         }
     }
 
@@ -2180,7 +2223,7 @@ impl AlisFilesWindow {
             return;
         }
         let in_trash = is_trash_dir(&self.active_pane().current_dir())
-            || entry.path.parent().is_some_and(is_trash_dir);
+            || crate::model::is_in_any_trash(&entry.path);
         if entry.is_executable() && !in_trash {
             match crate::alis_actions::execute_file(&entry.path) {
                 Ok(msg) => self.show_toast(&msg, false),
@@ -2438,7 +2481,7 @@ impl AlisFilesWindow {
             let srcs: Vec<PathBuf> = planned.iter().map(|p| p.source.clone()).collect();
             let est = estimate_transfer_bytes(&srcs);
             progress_bg.bytes_total.store(est, Ordering::Relaxed);
-            let res = execute_planned_transfers(is_move, &planned, Some(&progress_bg));
+            let res = execute_planned_transfers_with_partial(is_move, &planned, Some(&progress_bg));
             let _ = tx.send(res);
         });
 
@@ -2509,9 +2552,25 @@ impl AlisFilesWindow {
                     w.pump_transfer_queue();
                     glib::ControlFlow::Break
                 }
-                Ok(Err(err)) => {
+                Ok(Err((err, partial))) => {
                     *w.transfer_active_cancel.borrow_mut() = None;
-                    w.show_toast(&err, false);
+                    let mut pushed_undo = false;
+                    if is_move && !partial.moved.is_empty() {
+                        let n = partial.moved.len();
+                        w.state.borrow().push_undo(UndoAction::Moved {
+                            label: format!("Move {n} item(s)"),
+                            pairs: partial.moved,
+                        });
+                        pushed_undo = true;
+                    } else if !is_move && !partial.created.is_empty() {
+                        let n = partial.created.len();
+                        w.state.borrow().push_undo(UndoAction::Created {
+                            label: format!("Copy {n} item(s)"),
+                            paths: partial.created,
+                        });
+                        pushed_undo = true;
+                    }
+                    w.show_toast(&err, pushed_undo);
                     w.reload_all_panes();
                     w.pump_transfer_queue();
                     glib::ControlFlow::Break
@@ -3001,11 +3060,25 @@ impl AlisFilesWindow {
     }
 
     fn extract_archive(&self, archive_path: PathBuf, into_subfolder: bool) {
+        self.extract_archive_with_password(archive_path, into_subfolder, None);
+    }
+
+    fn extract_archive_with_password(
+        &self,
+        archive_path: PathBuf,
+        into_subfolder: bool,
+        password: Option<String>,
+    ) {
         self.show_toast("Extracting archive…", false);
         let w = self.clone();
+        let archive_for_retry = archive_path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let res = crate::archive::extract(&archive_path, into_subfolder);
+            let res = crate::archive::extract_with_password(
+                &archive_path,
+                into_subfolder,
+                password.as_deref(),
+            );
             let _ = tx.send(res);
         });
         glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
@@ -3016,16 +3089,52 @@ impl AlisFilesWindow {
                             label: "Extract archive".into(),
                             paths: vec![out_dir.clone()],
                         });
-                    }
-                    w.reload_all_panes();
-                    if into_subfolder {
-                        w.active_pane().select_path(&out_dir);
+                        w.active_pane().reload_and_select(Some(out_dir.clone()));
+                        if w.split_active.get() {
+                            if w.active_is_secondary.get() {
+                                w.primary_pane.reload();
+                            } else {
+                                w.secondary_pane.reload();
+                            }
+                        }
+                        w.sync_chrome();
+                    } else {
+                        w.reload_all_panes();
                     }
                     w.show_toast(&format!("Extracted to {}", out_dir.display()), into_subfolder);
                     glib::ControlFlow::Break
                 }
                 Ok(Err(err)) => {
-                    w.show_toast(&err, false);
+                    if let Some(detail) = err.strip_prefix("PASSWORD_REQUIRED:") {
+                        let name = archive_for_retry
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "archive".into());
+                        let prompt_msg = format!(
+                            "{} — enter password to extract '{}':",
+                            detail.trim(),
+                            name
+                        );
+                        let w_pw = w.clone();
+                        let arch_pw = archive_for_retry.clone();
+                        crate::ui::dialogs::open_password_prompt(
+                            &w.window,
+                            "Encrypted Archive",
+                            &prompt_msg,
+                            "Extract",
+                            move |pw| {
+                                if !pw.is_empty() {
+                                    w_pw.extract_archive_with_password(
+                                        arch_pw,
+                                        into_subfolder,
+                                        Some(pw),
+                                    );
+                                }
+                            },
+                        );
+                    } else {
+                        w.show_toast(&err, false);
+                    }
                     glib::ControlFlow::Break
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
@@ -4159,7 +4268,8 @@ impl AlisFilesWindow {
             },
             KeyCommand::GoParent => match region {
                 FocusRegion::Properties => self.inspector.cycle_props_tab(-1),
-                FocusRegion::Rail | FocusRegion::Preview => {}
+                FocusRegion::Preview => self.inspector.step_doc_page(-1),
+                FocusRegion::Rail => {}
                 _ => pane.go_parent(),
             },
             KeyCommand::OpenSelected => match region {
@@ -4172,8 +4282,20 @@ impl AlisFilesWindow {
                 FocusRegion::Properties => self.inspector.cycle_props_tab(1),
                 _ => pane.activate_selected(),
             },
-            KeyCommand::GoFirst => pane.select_first(),
-            KeyCommand::GoLast => pane.select_last(),
+            KeyCommand::GoFirst => {
+                if region == FocusRegion::Preview && self.inspector.has_multipage_doc() {
+                    self.inspector.go_to_doc_page(1);
+                } else {
+                    pane.select_first();
+                }
+            }
+            KeyCommand::GoLast => {
+                if region == FocusRegion::Preview && self.inspector.has_multipage_doc() {
+                    self.inspector.go_to_doc_page(u32::MAX);
+                } else {
+                    pane.select_last();
+                }
+            }
             KeyCommand::GoBack => pane.go_back(),
             KeyCommand::GoForward => pane.go_forward(),
             KeyCommand::Goto(target) => self.goto_target(target),

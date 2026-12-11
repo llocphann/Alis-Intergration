@@ -7,7 +7,16 @@ import qs.services as HostServices
 Item {
  id:root
  property bool _live: true
- Component.onDestruction: root._live = false
+ Component.onDestruction: {
+  root._live = false
+  debounce.stop()
+  deadline.stop()
+  workerFlushTimer.stop()
+  if (worker.running) {
+   try { worker.signal(15) } catch (_e) {}
+   worker.running = false
+  }
+ }
  readonly property var options:Config.options?.integrations?.nexus
  readonly property bool enabled:Config.ready && (options?.autoTheme ?? false)
  readonly property bool previewActive:Boolean(HostServices.MaterialThemeLoader?.previewActive) || Boolean(GlobalStates.wallpaperSelectorOpen) || Boolean(GlobalStates.wallpaperLauncherOpen) || Boolean(GlobalStates.coverflowSelectorOpen)
@@ -29,8 +38,9 @@ Item {
   runNext()
  }
  function runNext():void {
-  if(worker.running || !queued)return
-  current=queued;queued=null;error="";worker.response=""
+  if(!root._live || worker.running || !queued)return
+  current=queued;queued=null;error=""
+  worker.stdinEnabled=true
   worker.command=["python3",decodeURIComponent(String(Qt.resolvedUrl("../scripts/integrations/nexus_theme.py")).replace(/^file:\/\//, ""))]
   worker.running=true;deadline.restart()
  }
@@ -41,21 +51,59 @@ Item {
  onPreviewActiveChanged:if(previewActive)debounce.stop();else if(enabled)debounce.restart()
  onSignatureChanged:if(enabled && !previewActive)debounce.restart()
  Component.onCompleted:if(enabled && !previewActive)debounce.restart()
- Timer {id:debounce;interval:350;repeat:false;onTriggered:if(root.enabled && !root.previewActive)root.apply()}
- Timer {id:deadline;interval:10000;repeat:false;onTriggered:{root.error="Nexus did not respond in time";worker.running=false}}
+ Timer {id:debounce;interval:350;repeat:false;onTriggered:if(root._live && root.enabled && !root.previewActive)root.apply()}
+ Timer {id:deadline;interval:10000;repeat:false;onTriggered:{if(!root._live)return;root.error="Nexus did not respond in time";workerFlushTimer.stop();worker.running=false}}
+ Timer {
+  id:workerFlushTimer
+  interval:120
+  repeat:false
+  onTriggered:{
+   if(!root._live)return
+   if(worker._exited && !worker._finalized){
+    worker._stdoutDone=true
+    worker._maybeFinalize()
+   }
+  }
+ }
  readonly property bool _watchAppearance: root._live && root.enabled && Boolean(root.info && root.info.configPath)
  on_WatchAppearanceChanged: appearanceFile.watchChanges = Boolean(root._watchAppearance)
- FileView {id:appearanceFile;path:root._watchAppearance ? (root.info.configPath+"/appearance.json") : "";preload:false;watchChanges:false;printErrors:false;onFileChanged:if(root.enabled)debounce.restart()}
+ FileView {id:appearanceFile;path:root._watchAppearance ? (root.info.configPath+"/appearance.json") : "";preload:false;watchChanges:false;printErrors:false;onFileChanged:if(root._live && root.enabled)debounce.restart()}
  Process {
   id:worker
-  property string response:""
+  property bool _exited:false
+  property bool _stdoutDone:false
+  property bool _finalized:false
   stdinEnabled:true
-  onStarted:{write(JSON.stringify(root.current));stdinEnabled=false}
-  stdout:SplitParser {onRead:data=>{if(worker.response.length<32768)worker.response+=data}}
+  stdout:StdioCollector {
+   id:workerStdout
+   onStreamFinished:{
+    worker._stdoutDone=true
+    worker._maybeFinalize()
+   }
+  }
+  onStarted:{
+   worker._exited=false
+   worker._stdoutDone=false
+   worker._finalized=false
+   workerFlushTimer.stop()
+   write(JSON.stringify(root.current))
+   stdinEnabled=false
+  }
   onExited:(code,status)=>{
-   deadline.stop();stdinEnabled=true
+   deadline.stop()
+   if(!root._live)return
+   worker._exited=true
+   if(worker._stdoutDone)worker._maybeFinalize()
+   else workerFlushTimer.restart()
+  }
+  function _maybeFinalize():void {
+   if(!root._live || !worker._exited || worker._finalized || !worker._stdoutDone)return
+   worker._finalized=true
+   workerFlushTimer.stop()
+   deadline.stop()
+   stdinEnabled=true
    try {
-    const result=JSON.parse(response)
+    const result=JSON.parse(String(workerStdout.text ?? "").trim())
     if(result.ok){root.info=result;root.error=""}
     else root.error=result.error || "Could not update Nexus"
    }catch(e){if(!root.error)root.error="Could not read Nexus configuration"}

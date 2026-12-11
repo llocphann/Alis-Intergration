@@ -20,6 +20,7 @@ Item {
     }
 
     signal mutationFinished(string kind, bool success)
+    signal changesDiscarded()
 
     property string helperPath: "/usr/libexec/alis-battery-charge-limit"
     readonly property string packagedHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../assets/helpers/alis-battery-charge-limit")).replace(/^file:\/\//, ""))
@@ -726,6 +727,7 @@ Item {
         root.pendingValues = ({})
         root.pendingChargePolicy = null
         root.lastError = ""
+        root.changesDiscarded()
     }
 
     function refresh(): void {
@@ -1043,6 +1045,8 @@ Item {
                     root.pendingChargePolicy = null
                     if (appliedChargePolicy !== null) {
                         // Refresh authoritative status before Config can reconcile again.
+                        if (HostServices.TlpService && "dischargeTarget" in HostServices.TlpService)
+                            HostServices.TlpService.dischargeTarget = -1
                         HostServices.TlpService.refresh()
                         Config.setNestedValues({
                             "battery.chargeLimit.enable": appliedChargePolicy.enabled === true,

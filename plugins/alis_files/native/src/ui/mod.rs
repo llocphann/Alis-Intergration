@@ -3,6 +3,7 @@ pub mod file_art;
 pub mod inspector;
 pub mod keys;
 pub mod pane;
+pub mod picker;
 pub mod quicklook;
 pub mod sidebar;
 pub mod window;

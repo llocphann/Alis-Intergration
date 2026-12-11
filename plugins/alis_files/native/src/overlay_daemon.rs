@@ -2,11 +2,12 @@ use crate::alis_actions;
 use crate::archive::{self, ArchiveFormat};
 use crate::config::{AppConfig, SortField, SortOrder, config_path, home_dir};
 use crate::disk_usage;
+use crate::doc_preview;
 use crate::fs_ops::{
     self, BulkRenameRule, CaseTransform, ConflictPolicy, TransferProgress, UndoAction, UndoManager,
     batch_move_pairs, cleanup_trash_info_for_deleted, create_entry_yazi, create_file,
     create_folder, create_symlink, detect_transfer_conflicts, empty_trash_partial,
-    estimate_transfer_bytes, execute_bulk_rename, execute_planned_transfers, plan_transfers,
+    estimate_transfer_bytes, execute_bulk_rename, execute_planned_transfers_with_partial, plan_transfers,
     preview_bulk_rename, remove_permanent_batch_partial, rename_single, resolve_symlink_target,
     restore_from_trash, trash_batch_partial,
 };
@@ -45,6 +46,11 @@ struct RpcRequest {
 type SharedGvfsMounts = Arc<Mutex<Vec<mounts::DriveItem>>>;
 type DirWatchSender = Arc<dyn Fn(&str, Option<PathBuf>) + Send + Sync>;
 
+struct PendingPortal {
+    kind: String,
+    tx: std::sync::mpsc::Sender<Value>,
+}
+
 struct DaemonState {
     config: AppConfig,
     /// Dedicated undo mutex & busy guard so long undo/redo ops never stall `list`/`init`/`drives`.
@@ -62,7 +68,8 @@ struct DaemonState {
     dir_watcher: Option<DirWatchSender>,
     active_path: Option<String>,
     secondary_path: Option<String>,
-    selected_paths: Vec<String>,
+    pending_portals: HashMap<String, PendingPortal>,
+    doc_preview_slots: HashMap<String, (u64, Arc<AtomicBool>)>,
 }
 
 impl Default for DaemonState {
@@ -83,7 +90,8 @@ impl Default for DaemonState {
             dir_watcher: None,
             active_path: None,
             secondary_path: None,
-            selected_paths: Vec::new(),
+            pending_portals: HashMap::new(),
+            doc_preview_slots: HashMap::new(),
         }
     }
 }
@@ -694,11 +702,13 @@ pub fn run_stdio_daemon() {
         dir_watcher: Some(hotplug_watcher.dir_watcher.clone()),
         active_path: None,
         secondary_path: None,
-        selected_paths: Vec::new(),
+        pending_portals: HashMap::new(),
+        doc_preview_slots: HashMap::new(),
     }));
     let thumb_pool = ThumbPool::start(writer.clone());
     let fast_pool = AsyncRpcPool::start("alis-files-fast", INTERACTIVE_RPC_WORKERS, state.clone(), writer.clone());
     let rpc_pool = AsyncRpcPool::start("alis-files-rpc", ASYNC_RPC_WORKERS, state.clone(), writer.clone());
+    let doc_pool = AsyncRpcPool::start("alis-files-doc", 2, state.clone(), writer.clone());
     let mut socket_guard = start_unix_socket_listener(daemon_socket_path(), state.clone(), writer.clone());
 
     let stdin = io::stdin();
@@ -710,7 +720,7 @@ pub fn run_stdio_daemon() {
         if trimmed.is_empty() {
             continue;
         }
-        let req: RpcRequest = match serde_json::from_str(trimmed) {
+        let mut req: RpcRequest = match serde_json::from_str(trimmed) {
             Ok(r) => r,
             Err(e) => {
                 send_error(&writer, 0, format!("Invalid JSON request: {e}"));
@@ -735,13 +745,48 @@ pub fn run_stdio_daemon() {
         // Instant non-blocking control commands execute inline on stdin
         if matches!(
             req.cmd.as_str(),
-            "cancel_transfer" | "cancel_duplicates" | "cancel_disk_usage" | "watch"
+            "cancel_transfer"
+                | "cancel_duplicates"
+                | "cancel_disk_usage"
+                | "cancel_doc_preview"
+                | "watch"
+                | "portal_respond"
+                | "portal_check_paths"
         ) {
             let res = handle_command(&req.cmd, &req.params, &state);
             send_result(&writer, req.id, res);
             continue;
         }
 
+        if req.cmd == "doc_preview_page" {
+            let slot = req
+                .params
+                .get("slot")
+                .and_then(|v| v.as_str())
+                .unwrap_or("inspector")
+                .to_string();
+            let next_gen = if let Ok(mut st) = state.lock() {
+                let prev_gen = if let Some((old_gen, old_flag)) = st.doc_preview_slots.get(&slot) {
+                    old_flag.store(true, Ordering::Relaxed);
+                    *old_gen
+                } else {
+                    0
+                };
+                let g = prev_gen.wrapping_add(1).max(1);
+                st.doc_preview_slots
+                    .insert(slot, (g, Arc::new(AtomicBool::new(false))));
+                g
+            } else {
+                1
+            };
+            if let Some(obj) = req.params.as_object_mut() {
+                obj.insert("_slot_gen".into(), json!(next_gen));
+            } else {
+                req.params = json!({ "_slot_gen": next_gen });
+            }
+        }
+
+        let doc_cmds = matches!(req.cmd.as_str(), "pdf_info" | "pdf_page" | "doc_preview_page");
         let heavy_cmds = matches!(
             req.cmd.as_str(),
             "git_status"
@@ -781,12 +826,12 @@ pub fn run_stdio_daemon() {
                 | "paste_clipboard_file"
                 | "clipboard_get"
                 | "clipboard_set"
-                | "pdf_info"
-                | "pdf_page"
                 | "folder_has_audio"
         );
 
-        if heavy_cmds {
+        if doc_cmds {
+            doc_pool.enqueue(req.id, req.cmd, req.params);
+        } else if heavy_cmds {
             rpc_pool.enqueue(req.id, req.cmd, req.params);
         } else {
             let spawn_async_init_meta = req.cmd == "init"
@@ -810,13 +855,22 @@ pub fn run_stdio_daemon() {
         }
     }
     cancel_background_scans(&state);
-    if let Ok(st) = state.lock() {
+    if let Ok(mut st) = state.lock() {
         for flag in st.active_transfers.values() {
             flag.store(true, Ordering::SeqCst);
+        }
+        for (_, flag) in st.doc_preview_slots.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        for (_, pending) in st.pending_portals.drain() {
+            let _ = pending
+                .tx
+                .send(json!({ "response": crate::portal::RESPONSE_CANCELLED }));
         }
     }
     drop(socket_guard.take());
     fast_pool.shutdown();
+    doc_pool.shutdown();
     rpc_pool.shutdown();
     thumb_pool.shutdown();
     hotplug_watcher.stop();
@@ -889,19 +943,15 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
         "init" => cmd_init(params, state),
         "list" => cmd_list(params, state),
         "get_state" => {
-            let (active_path, secondary_path, selected_paths) = {
+            let (active_path, secondary_path) = {
                 let st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
-                (
-                    st.active_path.clone(),
-                    st.secondary_path.clone(),
-                    st.selected_paths.clone(),
-                )
+                (st.active_path.clone(), st.secondary_path.clone())
             };
             let resolved_active = active_path.unwrap_or_else(|| home_dir().to_string_lossy().to_string());
             let split_active = secondary_path.as_deref().is_some_and(|p| !p.is_empty());
             Ok(json!({
                 "activePath": resolved_active,
-                "selectedPaths": selected_paths,
+                "selectedPaths": [],
                 "splitActive": split_active,
                 "secondaryPath": secondary_path.unwrap_or_default(),
                 "pid": std::process::id(),
@@ -956,6 +1006,132 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 "path": found,
                 "remaining": stack,
             }))
+        }
+        "portal_respond" => {
+            let request_id = req_str(params, "request_id")?;
+            let response = params
+                .get("response")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(u64::from(crate::portal::RESPONSE_CANCELLED))
+                as u32;
+            let pending = {
+                let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
+                st.pending_portals.remove(&request_id)
+            };
+            let Some(pending) = pending else {
+                return Ok(json!({ "delivered": false }));
+            };
+            let reply_json = if response == crate::portal::RESPONSE_OK {
+                let path_strs: Vec<String> = params
+                    .get("paths")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let path_bufs: Vec<PathBuf> = path_strs.iter().map(PathBuf::from).collect();
+                let uris = crate::portal::paths_to_file_uris(&path_bufs);
+                let writable = if pending.kind == "open_file" && !path_bufs.is_empty() {
+                    Some(
+                        path_bufs
+                            .iter()
+                            .all(|p| crate::portal::is_path_writable(p)),
+                    )
+                } else {
+                    None
+                };
+                json!({
+                    "response": crate::portal::RESPONSE_OK,
+                    "uris": uris,
+                    "writable": writable,
+                    "current_filter": params.get("current_filter").cloned().unwrap_or(Value::Null),
+                    "choices": params.get("choices").cloned().unwrap_or(Value::Null),
+                })
+            } else {
+                json!({ "response": response })
+            };
+            let sent = pending.tx.send(reply_json).is_ok();
+            Ok(json!({ "delivered": sent }))
+        }
+        "portal_cancel" => {
+            let request_id = req_str(params, "request_id")?;
+            let (pending, writer_opt) = {
+                let mut st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
+                (st.pending_portals.remove(&request_id), st.writer.clone())
+            };
+            let cancelled = pending.is_some();
+            if let Some(p) = pending {
+                let _ = p
+                    .tx
+                    .send(json!({ "response": crate::portal::RESPONSE_OTHER }));
+            }
+            if let Some(wr) = writer_opt {
+                send_json(
+                    &wr,
+                    &json!({
+                        "event": "portal_cancel",
+                        "data": { "request_id": request_id }
+                    }),
+                );
+            }
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "portal_check_paths" => {
+            let dir = PathBuf::from(req_str(params, "dir")?);
+            let names: Vec<String> = params
+                .get("names")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let single_file = params
+                .get("single_file")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if single_file {
+                let raw = names.first().map(|s| s.as_str()).unwrap_or("");
+                if raw.trim().is_empty()
+                    || raw == "."
+                    || raw == ".."
+                    || raw.contains('/')
+                    || raw.contains('\0')
+                    || raw.contains('\r')
+                    || raw.contains('\n')
+                    || raw.len() > 255
+                {
+                    return Err("Invalid file name".into());
+                }
+                let target = dir.join(raw);
+                let is_dir = target.is_dir();
+                let exists = !is_dir && (target.exists() || target.symlink_metadata().is_ok());
+                Ok(json!({
+                    "targets": [target.to_string_lossy()],
+                    "is_dir": is_dir,
+                    "existing": if exists { vec![raw] } else { Vec::<&str>::new() },
+                }))
+            } else {
+                let targets = crate::portal::resolve_save_files_targets(&dir, &names);
+                let existing: Vec<String> = targets
+                    .iter()
+                    .filter(|t| t.exists() || t.symlink_metadata().is_ok())
+                    .filter_map(|t| t.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .collect();
+                let target_strs: Vec<String> =
+                    targets.iter().map(|t| t.to_string_lossy().to_string()).collect();
+                Ok(json!({
+                    "targets": target_strs,
+                    "is_dir": false,
+                    "existing": existing,
+                }))
+            }
         }
         "cancel_transfer" => {
             let job_id = params.get("job_id").and_then(|v| v.as_u64());
@@ -1030,6 +1206,22 @@ fn handle_command(cmd: &str, params: &Value, state: &SharedDaemon) -> Result<Val
                 "thumb_path": rendered.map(|rp| rp.to_string_lossy().to_string()),
             }))
         }
+        "cancel_doc_preview" => {
+            let slot = opt_str(params, "slot").unwrap_or_else(|| "inspector".into());
+            if let Ok(mut st) = state.lock() {
+                if slot == "all" {
+                    for (_, (slot_gen, flag)) in st.doc_preview_slots.iter_mut() {
+                        flag.store(true, Ordering::Relaxed);
+                        *slot_gen = slot_gen.wrapping_add(1).max(1);
+                    }
+                } else if let Some((slot_gen, flag)) = st.doc_preview_slots.get_mut(&slot) {
+                    flag.store(true, Ordering::Relaxed);
+                    *slot_gen = slot_gen.wrapping_add(1).max(1);
+                }
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "doc_preview_page" => cmd_doc_preview_page(params, state),
         "clipboard_set" => {
             if params.get("clear").and_then(|v| v.as_bool()) == Some(true) {
                 alis_actions::clipboard_clear()?;
@@ -1798,6 +1990,7 @@ fn cmd_list(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
             items.retain(|e| e.name.to_lowercase().contains(&q));
         }
     }
+    apply_portal_filter_params(&mut items, params);
 
     sort_entries(&mut items, sort_field, sort_order, dirs_first);
 
@@ -1957,6 +2150,7 @@ fn cmd_search(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
     }
 
     let mut hits = search::recursive_search(&dir, &query, include_hidden, max_results, &cancel);
+    apply_portal_filter_params(&mut hits, params);
     let (sf, so, df) = {
         let st = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         (st.config.sort_field, st.config.sort_order, st.config.directories_first)
@@ -2097,7 +2291,7 @@ fn cmd_transfer(is_move: bool, params: &Value, state: &SharedDaemon) -> Result<V
         });
 
     let progress = TransferProgress::new(items_total, total_bytes, cancel, progress_cb);
-    let res = execute_planned_transfers(is_move, &planned, Some(&progress));
+    let res = execute_planned_transfers_with_partial(is_move, &planned, Some(&progress));
 
     if let Some(ref wr) = writer_opt {
         send_json(
@@ -2119,7 +2313,31 @@ fn cmd_transfer(is_move: bool, params: &Value, state: &SharedDaemon) -> Result<V
         );
     }
 
-    let outcome = res?;
+    let outcome = match res {
+        Ok(o) => o,
+        Err((err_msg, partial)) => {
+            if is_move && !partial.moved.is_empty() {
+                let n = partial.moved.len();
+                push_undo(
+                    state,
+                    UndoAction::Moved {
+                        label: format!("Move {n} item(s)"),
+                        pairs: partial.moved,
+                    },
+                );
+            } else if !is_move && !partial.created.is_empty() {
+                let n = partial.created.len();
+                push_undo(
+                    state,
+                    UndoAction::Created {
+                        label: format!("Copy {n} item(s)"),
+                        paths: partial.created,
+                    },
+                );
+            }
+            return Err(err_msg);
+        }
+    };
     let n = outcome.count;
     let msg = if is_move {
         if !outcome.moved.is_empty() {
@@ -2420,6 +2638,74 @@ fn cmd_save_session(params: &Value, state: &SharedDaemon) -> Result<Value, Strin
     }))
 }
 
+fn cmd_doc_preview_page(params: &Value, state: &SharedDaemon) -> Result<Value, String> {
+    let p = PathBuf::from(req_str(params, "path")?);
+    let page = params
+        .get("page")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+    let size = params
+        .get("size")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(768)
+        .clamp(120, 2048) as i32;
+    let slot = opt_str(params, "slot").unwrap_or_else(|| "inspector".into());
+    let slot_gen_opt = params.get("_slot_gen").and_then(|v| v.as_u64());
+
+    let cancel = if let Some(req_gen) = slot_gen_opt {
+        let Ok(st) = state.lock() else {
+            return Err("State lock poisoned".into());
+        };
+        let Some((cur_gen, flag)) = st.doc_preview_slots.get(&slot) else {
+            return Ok(json!({ "path": p.to_string_lossy(), "cancelled": true }));
+        };
+        if *cur_gen != req_gen || flag.load(Ordering::Relaxed) {
+            return Ok(json!({ "path": p.to_string_lossy(), "cancelled": true }));
+        }
+        flag.clone()
+    } else {
+        Arc::new(AtomicBool::new(false))
+    };
+
+    let render_res = doc_preview::render_document_page(&p, page, size, Some(&cancel));
+    let invalidated = if let Some(req_gen) = slot_gen_opt {
+        state
+            .lock()
+            .ok()
+            .and_then(|st| st.doc_preview_slots.get(&slot).map(|(g, _)| *g != req_gen))
+            .unwrap_or(true)
+    } else {
+        false
+    };
+    if cancel.load(Ordering::Relaxed) || invalidated {
+        return Ok(json!({ "path": p.to_string_lossy(), "cancelled": true }));
+    }
+
+    match render_res {
+        Ok(res) => Ok(json!({
+            "path": res.source_path.to_string_lossy(),
+            "page": res.page,
+            "pages": res.total_pages,
+            "thumb_path": res.image_path.to_string_lossy(),
+            "converted": res.converted,
+            "cancelled": false,
+        })),
+        Err(msg) if msg == "cancelled" => {
+            Ok(json!({ "path": p.to_string_lossy(), "cancelled": true }))
+        }
+        Err(msg) => Ok(json!({
+            "path": p.to_string_lossy(),
+            "page": page,
+            "pages": 0,
+            "thumb_path": "",
+            "unavailable": true,
+            "reason": msg,
+            "cancelled": false,
+        })),
+    }
+}
+
 fn cmd_read_text_preview(params: &Value) -> Result<Value, String> {
     let p = PathBuf::from(req_str(params, "path")?);
     let meta = fs::metadata(&p).map_err(|e| format!("Cannot read file: {e}"))?;
@@ -2430,9 +2716,12 @@ fn cmd_read_text_preview(params: &Value) -> Result<Value, String> {
             "text": "Special file — text preview unavailable",
         }));
     }
-    const MAX_BYTES: usize = 64 * 1024;
+    let custom_limit = params.get("max_bytes").and_then(|v| v.as_u64());
+    let max_bytes: usize = custom_limit
+        .map(|v| (v as usize).clamp(512, 256 * 1024))
+        .unwrap_or(64 * 1024);
     let mut file = fs::File::open(&p).map_err(|e| format!("Cannot open file: {e}"))?;
-    let mut buf = vec![0u8; MAX_BYTES];
+    let mut buf = vec![0u8; max_bytes];
     let n = file.read(&mut buf).unwrap_or(0);
     buf.truncate(n);
     if buf.contains(&0) {
@@ -2442,8 +2731,15 @@ fn cmd_read_text_preview(params: &Value) -> Result<Value, String> {
             "text": "Binary file — text preview unavailable",
         }));
     }
+    if n == max_bytes
+        && let Err(e) = std::str::from_utf8(&buf)
+        && e.error_len().is_none()
+        && buf.len() - e.valid_up_to() <= 3
+    {
+        buf.truncate(e.valid_up_to());
+    }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if n == MAX_BYTES {
+    if custom_limit.is_none() && n == max_bytes {
         text.push_str("\n\n— Preview truncated at 64 KB —");
     }
     Ok(json!({
@@ -2500,6 +2796,7 @@ fn entry_to_json(e: &FileEntry) -> Value {
         // Folders are probed lazily via `folder_has_audio` on context menu open so `list` stays O(1) per entry.
         "supports_local_music": !e.is_dir && e.kind == FileKind::Audio,
         "supports_nexus": e.supports_nexus(),
+        "supports_doc_preview": !e.is_dir && !e.is_broken_symlink && doc_preview::supports_document_preview(&e.path),
         "is_extractable": e.is_extractable_archive(),
         "is_executable": e.is_executable(),
         "trash_original": e.trash_original_path,
@@ -2693,7 +2990,7 @@ fn current_uid() -> u32 {
     unsafe { geteuid() }
 }
 
-fn daemon_socket_path() -> PathBuf {
+pub(crate) fn daemon_socket_path() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -2832,11 +3129,43 @@ struct UnixSocketGuard {
 impl Drop for UnixSocketGuard {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.path);
-        if let Some(jh) = self.thread.take() {
+        let woken = UnixStream::connect(&self.path).is_ok();
+        if woken && let Some(jh) = self.thread.take() {
             let _ = jh.join();
         }
         remove_socket_if_owned(&self.path, self.bound_ino);
+    }
+}
+
+fn apply_portal_filter_params(items: &mut Vec<FileEntry>, params: &Value) {
+    if params
+        .get("directory_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        items.retain(|e| e.is_dir);
+        return;
+    }
+    let Some(arr) = params.get("filter_patterns").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let mut patterns = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(pair) = item.as_array() else {
+            continue;
+        };
+        if pair.len() >= 2
+            && let (Some(kind), Some(pat)) = (pair[0].as_u64(), pair[1].as_str())
+        {
+            patterns.push((kind as u32, pat.to_string()));
+        }
+    }
+    if !patterns.is_empty() {
+        let filter = crate::portal::PortalFileFilter {
+            name: String::new(),
+            patterns,
+        };
+        items.retain(|e| filter.matches_entry(e));
     }
 }
 
@@ -2874,6 +3203,94 @@ fn serve_socket_client(stream: UnixStream, state: SharedDaemon, writer: SharedWr
                 continue;
             }
         };
+        if req.cmd == "portal_open" {
+            let Some(request_id) = opt_nonempty_str(&req.params, "request_id") else {
+                let err_val = json!({ "id": req.id, "ok": false, "error": "Missing request_id" });
+                let _ = serde_json::to_writer(&mut sock_writer, &err_val);
+                let _ = sock_writer.write_all(b"\n");
+                let _ = sock_writer.flush();
+                break;
+            };
+            let kind = opt_str(&req.params, "kind").unwrap_or_else(|| "open_file".to_string());
+            let (tx, rx) = std::sync::mpsc::channel::<Value>();
+            {
+                if let Ok(mut st) = state.lock() {
+                    st.pending_portals
+                        .insert(request_id.clone(), PendingPortal { kind, tx });
+                } else {
+                    break;
+                }
+            }
+            send_json(
+                &writer,
+                &json!({
+                    "event": "portal_request",
+                    "data": req.params,
+                }),
+            );
+            let ack = json!({ "id": req.id, "ack": true });
+            if serde_json::to_writer(&mut sock_writer, &ack).is_err()
+                || sock_writer.write_all(b"\n").is_err()
+                || sock_writer.flush().is_err()
+            {
+                if let Ok(mut st) = state.lock() {
+                    st.pending_portals.remove(&request_id);
+                }
+                break;
+            }
+            let sock = reader.get_ref();
+            let _ = sock.set_nonblocking(true);
+            let mut probe = [0u8; 1];
+            let reply_data = loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(data) => break Some(data),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        break Some(json!({ "response": crate::portal::RESPONSE_CANCELLED }));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        match (&*sock).read(&mut probe) {
+                            Ok(0) => {
+                                if let Ok(mut st) = state.lock() {
+                                    st.pending_portals.remove(&request_id);
+                                }
+                                send_json(
+                                    &writer,
+                                    &json!({
+                                        "event": "portal_cancel",
+                                        "data": { "request_id": request_id }
+                                    }),
+                                );
+                                break None;
+                            }
+                            Ok(_) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                            Err(_) => {
+                                if let Ok(mut st) = state.lock() {
+                                    st.pending_portals.remove(&request_id);
+                                }
+                                send_json(
+                                    &writer,
+                                    &json!({
+                                        "event": "portal_cancel",
+                                        "data": { "request_id": request_id }
+                                    }),
+                                );
+                                break None;
+                            }
+                        }
+                    }
+                }
+            };
+            let _ = sock.set_nonblocking(false);
+            let Some(reply_data) = reply_data else {
+                break;
+            };
+            let payload = json!({ "id": req.id, "ok": true, "data": reply_data });
+            let _ = serde_json::to_writer(&mut sock_writer, &payload);
+            let _ = sock_writer.write_all(b"\n");
+            let _ = sock_writer.flush();
+            break;
+        }
         let res = handle_command(&req.cmd, &req.params, &state);
         let payload = match &res {
             Ok(data) => {
@@ -3599,6 +4016,119 @@ mod tests {
         assert_eq!(empty_resolved["path"], "");
         assert_eq!(empty_resolved["remaining"].as_array().unwrap().len(), 0);
 
+        // `cmd_list` honors portal `filter_patterns` and `directory_only`
+        let flt_dir = base.join("flt");
+        fs::create_dir_all(flt_dir.join("sub")).unwrap();
+        fs::write(flt_dir.join("photo.png"), "png").unwrap();
+        fs::write(flt_dir.join("notes.txt"), "txt").unwrap();
+        let flt_res = handle_command(
+            "list",
+            &json!({ "path": flt_dir, "filter_patterns": [[0, "*.png"]] }),
+            &state,
+        )
+        .unwrap();
+        let flt_names: Vec<&str> = flt_res["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert_eq!(flt_names, vec!["sub", "photo.png"]);
+        let dir_only_res = handle_command(
+            "list",
+            &json!({ "path": flt_dir, "directory_only": true }),
+            &state,
+        )
+        .unwrap();
+        let dir_names: Vec<&str> = dir_only_res["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert_eq!(dir_names, vec!["sub"]);
+
+        // Socket `portal_open` -> ack -> `portal_respond` and `portal_cancel` roundtrips
+        let portal_sock = base.join("portal-bridge.sock");
+        let portal_writer: SharedWriter = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
+        let _portal_guard =
+            start_unix_socket_listener(portal_sock.clone(), state.clone(), portal_writer).unwrap();
+        let mut s1 = UnixStream::connect(&portal_sock).unwrap();
+        writeln!(
+            s1,
+            "{}",
+            json!({
+                "id": 77,
+                "cmd": "portal_open",
+                "params": { "request_id": "req-ok", "kind": "open_file" }
+            })
+        )
+        .unwrap();
+        s1.flush().unwrap();
+        let mut r1 = BufReader::new(s1.try_clone().unwrap());
+        let mut ack_line = String::new();
+        r1.read_line(&mut ack_line).unwrap();
+        let ack_v: Value = serde_json::from_str(&ack_line).unwrap();
+        assert_eq!(ack_v["id"], 77);
+        assert_eq!(ack_v["ack"], true);
+        let target_png = flt_dir.join("photo.png");
+        let resp_res = handle_command(
+            "portal_respond",
+            &json!({
+                "request_id": "req-ok",
+                "response": 0,
+                "paths": [target_png],
+                "choices": [["opt", "true"]]
+            }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(resp_res["delivered"], true);
+        let mut done_line = String::new();
+        r1.read_line(&mut done_line).unwrap();
+        let done_v: Value = serde_json::from_str(&done_line).unwrap();
+        assert_eq!(done_v["ok"], true);
+        assert_eq!(done_v["data"]["response"], 0);
+        assert_eq!(done_v["data"]["writable"], true);
+        assert!(
+            done_v["data"]["uris"][0]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("/flt/photo.png")
+        );
+
+        let mut s2 = UnixStream::connect(&portal_sock).unwrap();
+        writeln!(
+            s2,
+            "{}",
+            json!({
+                "id": 78,
+                "cmd": "portal_open",
+                "params": { "request_id": "req-cancel", "kind": "save_file" }
+            })
+        )
+        .unwrap();
+        s2.flush().unwrap();
+        let mut r2 = BufReader::new(s2.try_clone().unwrap());
+        let mut ack2 = String::new();
+        r2.read_line(&mut ack2).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&ack2).unwrap()["ack"],
+            true
+        );
+        let cancel_res = handle_command(
+            "portal_cancel",
+            &json!({ "request_id": "req-cancel" }),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(cancel_res["cancelled"], true);
+        let mut done2 = String::new();
+        r2.read_line(&mut done2).unwrap();
+        let done2_v: Value = serde_json::from_str(&done2).unwrap();
+        assert_eq!(done2_v["data"]["response"], 2);
+
+        drop(_portal_guard);
         let _ = fs::remove_dir_all(&base);
     }
 }

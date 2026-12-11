@@ -230,6 +230,23 @@ ShellRoot {
                 worker.handlePrepareForSleep(false)
                 tryVerify(() => !worker._resumeRecoveryPending && !worker.busy && worker.active && worker.profile === "managed" && worker.fanLevel === "7", 3500)
 
+                // 6. Switching managed -> firmware must clear stale _daemonRunning and NOT resurrect managed after sleep
+                worker._daemonRunning = true
+                worker._systemSleepMetaDirty = false
+                worker.applyProfile("firmware")
+                tryVerify(() => !worker.busy && !worker.active && worker.profile === "firmware", 3000)
+                check(!worker._daemonRunning, "switching to firmware left stale _daemonRunning=true")
+                check(!worker._daemonRunningBeforeSleep, "switching to firmware left stale _daemonRunningBeforeSleep=true")
+                check(worker._systemSleepMetaDirty, "applyProcess exit did not mark _systemSleepMetaDirty")
+                // Even if _daemonRunning were somehow true while firmware & !managedIntentEnabled, sleep must gate it
+                worker._daemonRunning = true
+                worker.handlePrepareForSleep(true)
+                check(!worker._daemonRunningBeforeSleep, "_daemonRunningBeforeSleep not gated on active || managedIntentEnabled")
+                worker._daemonRunning = false
+                worker.handlePrepareForSleep(false)
+                wait(320)
+                check(!worker.active && worker.profile === "firmware", "firmware mode resurrected managed after sleep")
+
                 console.info("ALIS_THINKFAN_SUSPEND_RESUME_PASS")
             } catch (err) {
                 const w = root.worker
@@ -293,5 +310,5 @@ ShellRoot {
     # - Step 4: ['--apply', 'managed'], ['--apply', 'managed']
     # - Step 5: ['--apply', 'firmware'], ['--apply', 'managed']
     assert ["--set-level", "7"] in calls, f"Expected manual level 7 restore in {calls}"
-    assert calls[-2:] == [["--apply", "firmware"], ["--apply", "managed"]], f"Expected wedged managed bounce at tail, got {calls}"
+    assert calls[-3:] == [["--apply", "firmware"], ["--apply", "managed"], ["--apply", "firmware"]], f"Expected wedged managed bounce + firmware switch without spurious managed restart, got {calls}"
     print("ALIS_THINKFAN_SUSPEND_RESUME_PASS", calls)

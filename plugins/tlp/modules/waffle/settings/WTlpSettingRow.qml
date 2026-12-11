@@ -186,18 +186,23 @@ ColumnLayout {
 
     function setValue(value): void {
         root._editorDirty = true
-        const normalized = String(value ?? "")
-        const groupKeys = root.gpuFrequencyGroupKeys()
-        if (groupKeys.length > 0) {
-            for (const key of groupKeys) {
-                const nextValue = key === root.settingKey
-                    ? normalized : root.safeGpuPeerValue(key)
-                if (nextValue.length > 0)
-                    TlpSettingsService.stageSet(key, nextValue)
+        root._settingFromEditor = true
+        try {
+            const normalized = String(value ?? "")
+            const groupKeys = root.gpuFrequencyGroupKeys()
+            if (groupKeys.length > 0) {
+                for (const key of groupKeys) {
+                    const nextValue = key === root.settingKey
+                        ? normalized : root.safeGpuPeerValue(key)
+                    if (nextValue.length > 0)
+                        TlpSettingsService.stageSet(key, nextValue)
+                }
+                return
             }
-            return
+            TlpSettingsService.stageSet(root.settingKey, normalized)
+        } finally {
+            root._settingFromEditor = false
         }
-        TlpSettingsService.stageSet(root.settingKey, normalized)
     }
 
     function unsetValue(): void {
@@ -395,9 +400,33 @@ ColumnLayout {
     }
 
     property bool _editorDirty: false
+    property bool _settingFromEditor: false
+    property bool _deferredReloadPending: false
     property string _syncedEditorState: root.settingKey + "|" + (root.managed ? "1" : "0") + "|" + root.currentValue
 
+    function _editorHasActiveFocus(): bool {
+        const ed = editorLoader.item
+        if (!ed) return false
+        if (ed.activeFocus) return true
+        let cur = root.Window?.activeFocusItem ?? null
+        while (cur) {
+            if (cur === ed) return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     Connections {
+        target: root.Window ?? null
+        ignoreUnknownSignals: true
+        function onActiveFocusItemChanged(): void {
+            if (root._live && root._deferredReloadPending && !root._editorHasActiveFocus())
+                tlpSettingsConnections.reloadEditor(false)
+        }
+    }
+
+    Connections {
+        id: tlpSettingsConnections
         target: TlpSettingsService
 
         function syncOverride(): void {
@@ -408,10 +437,15 @@ ColumnLayout {
             return root.settingKey + "|" + (root.managed ? "1" : "0") + "|" + root.currentValue
         }
 
-        function reloadEditor(): void {
+        function reloadEditor(force): void {
             if (!root._live) return
+            if (!force && (root._settingFromEditor || root._editorHasActiveFocus())) {
+                root._deferredReloadPending = true
+                return
+            }
+            root._deferredReloadPending = false
             const nextState = _editorStateToken()
-            if (!root._editorDirty && nextState === root._syncedEditorState)
+            if (!force && !root._editorDirty && nextState === root._syncedEditorState)
                 return
             root._editorDirty = false
             root._syncedEditorState = nextState
@@ -421,13 +455,17 @@ ColumnLayout {
 
         function onManagedValuesChanged(): void {
             Qt.callLater(() => { if (root._live) syncOverride() })
-            reloadEditor()
+            reloadEditor(false)
         }
-        function onEffectiveValuesChanged(): void { reloadEditor() }
+        function onEffectiveValuesChanged(): void { reloadEditor(false) }
         function onPendingValuesChanged(): void {
             Qt.callLater(() => { if (root._live) syncOverride() })
             if (!TlpSettingsService.hasPendingChanges)
-                reloadEditor()
+                reloadEditor(false)
+        }
+        function onChangesDiscarded(): void {
+            Qt.callLater(() => { if (root._live) syncOverride() })
+            reloadEditor(true)
         }
     }
 }

@@ -236,6 +236,7 @@ Rectangle {
         canvasNodes = next;
         selectedNodeId = nid;
         dirty = true;
+        canvasAutosaveTimer.restart();
         edgeCanvas.requestPaint();
     }
 
@@ -251,6 +252,7 @@ Rectangle {
         if (editingNodeId === rm)
             editingNodeId = "";
         dirty = true;
+        canvasAutosaveTimer.restart();
         edgeCanvas.requestPaint();
     }
 
@@ -270,6 +272,7 @@ Rectangle {
         });
         canvasEdges = next;
         dirty = true;
+        canvasAutosaveTimer.restart();
         edgeCanvas.requestPaint();
     }
 
@@ -287,7 +290,10 @@ Rectangle {
     }
 
     function nodeAccent(colorCode: string): color {
-        switch (String(colorCode ?? "")) {
+        const raw = String(colorCode ?? "").trim();
+        if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(raw))
+            return raw;
+        switch (raw) {
         case "1": return "#f87171";
         case "2": return "#fb923c";
         case "3": return "#facc15";

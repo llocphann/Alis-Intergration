@@ -5,6 +5,7 @@ import Quickshell.Services.UPower
 import qs
 import qs.modules.common
 import qs.modules.common.widgets
+import "NexusGraphLayouts.js" as GraphLayouts
 
 Item {
     id: root
@@ -21,7 +22,14 @@ Item {
     property bool allow3D: false
     property bool default3DOnOpen: false
     property bool allowNoteMotion: !root.compact
+    readonly property bool multiModeEnabled: root.allow3D && !root.compact && !root.isLocal
     property string renderMode: "2d" // "2d" | "3d"
+    property string layoutMode: "constellation" // "constellation" | "cortex" | "radial" | "timeline"
+    property string _savedRenderModeBeforeLock: ""
+    property bool _savedAutoRotateBeforeLock: false
+    readonly property bool activeModeSupports2D: !root.multiModeEnabled || GraphLayouts.modeSupports2D(root.layoutMode)
+    readonly property bool activeModeSupports3D: root.allow3D && (!root.multiModeEnabled || GraphLayouts.modeSupports3D(root.layoutMode))
+    readonly property bool showRenderModeToggle: root.allow3D && root.activeModeSupports2D && root.activeModeSupports3D
     property bool electricCurrentEnabled: true
     property string currentPath: ""
     property var clusterPalette: []
@@ -39,7 +47,6 @@ Item {
         || root.filterTag.trim().length > 0
         || root.hideOrphans
         || root.hideTagNodes
-        || root.colorByMode !== "cluster"
 
     signal nodeActivated(var nodeData)
 
@@ -79,6 +86,31 @@ Item {
     property var _norm3DXBuf: null
     property var _norm3DYBuf: null
     property var _norm3DZBuf: null
+    property var _active2DXBuf: null
+    property var _active2DYBuf: null
+    property var _active3DXBuf: null
+    property var _active3DYBuf: null
+    property var _active3DZBuf: null
+    property var _morphFrom2DX: null
+    property var _morphFrom2DY: null
+    property var _morphTo2DX: null
+    property var _morphTo2DY: null
+    property var _morphFrom3DX: null
+    property var _morphFrom3DY: null
+    property var _morphFrom3DZ: null
+    property var _morphTo3DX: null
+    property var _morphTo3DY: null
+    property var _morphTo3DZ: null
+    property var _layoutGuides: ({ "kind": "constellation" })
+    property var _lastGuidePillBoxes: []
+    property string _layoutCacheKey: ""
+    property bool _morphActive: false
+    property real _morphElapsed: 0.0
+    property real _morphDuration: 0.42
+    property string _cachedProjLayoutMode: ""
+    property real _cachedProjMorphProgress: -1.0
+    property var _mtimeByRelPath: ({})
+    property int _flatFilesLen: -1
     property var _clusterEdgeBuckets: [] // [{ clusterId: int, edges: Int32Array }]
     property var _baseRadBuf: null
     property var _nodeDegBuf: null
@@ -164,7 +196,7 @@ Item {
     property string lastPaintedNodeHex: ""
     property string lastPaintedThemeSignature: ""
 
-    readonly property bool is3D: root.allow3D && root.renderMode === "3d"
+    readonly property bool is3D: root.activeModeSupports3D && root.renderMode === "3d"
     readonly property string effectivePowerProfile: {
         if (root._forcePowerProfileForTest.length > 0)
             return root._forcePowerProfileForTest;
@@ -202,10 +234,13 @@ Item {
         : -1
     readonly property bool _ambientDriftActive: !root.isLocal
         && !root.compact
+        && !root._morphActive
         && root.allowNoteMotion
         && root.visible
         && root.canRepaintTheme
         && root.nodePositions.length > 0
+        && root.layoutMode === "constellation"
+        && (root.nodePositions.length <= 400 || root.canvasHovered || root.hoveredIndex >= 0 || root.draggedIndex >= 0)
         && (root.noteMotionMode === 2
             || (root.noteMotionMode === 1 && (root._activeMotionClusterId >= 0 || root._activeMotionSingleNodeIdx >= 0)))
     readonly property bool _denseDrift3D: root.is3D
@@ -443,20 +478,22 @@ Item {
         root.hoveredIndex = best;
         if (!root.is3D) {
             const p = root.nodePositions[best];
+            const px2 = (root._active2DXBuf && best < root._active2DXBuf.length) ? root._active2DXBuf[best] : p.x;
+            const py2 = (root._active2DYBuf && best < root._active2DYBuf.length) ? root._active2DYBuf[best] : p.y;
             const m = root._viewportMetrics();
             const targetZoom = Math.max(root.zoom, 1.8);
-            const targetScreenX = (m.originX + p.x * m.spanX) * targetZoom;
-            const targetScreenY = (m.originY + p.y * m.spanY) * targetZoom;
+            const targetScreenX = (m.originX + px2 * m.spanX) * targetZoom;
+            const targetScreenY = (m.originY + py2 * m.spanY) * targetZoom;
             root.zoom = targetZoom;
             root._cancelZoomGlide();
             root.panX = root.width * 0.5 - targetScreenX;
             root.panY = root.height * 0.5 - targetScreenY;
         } else {
+            root.zoom = Math.max(root.zoom, 1.6);
+            root._cancelZoomGlide();
             const p = root._screenPosForNode(best);
             root.panX += (root.width * 0.5 - p.x);
             root.panY += (root.height * 0.5 - p.y);
-            root.zoom = Math.max(root.zoom, 1.6);
-            root._cancelZoomGlide();
         }
         root._projCacheValid = false;
         root.requestPaint();
@@ -466,6 +503,8 @@ Item {
     function applyFilterPreset(preset: var): void {
         if (!preset)
             return;
+        if (root.multiModeEnabled)
+            root.setLayoutMode(String(preset.layoutMode ?? "constellation"));
         if (preset.renderMode !== undefined)
             root.setRenderMode(String(preset.renderMode));
         root.zoom = Number(preset.zoom ?? 1.0);
@@ -656,8 +695,8 @@ Item {
         root._cancelZoomGlide();
         root.panX = 0.0;
         root.panY = 0.0;
-        root.rotYaw = 0.42;
-        root.rotPitch = 0.28;
+        root.rotYaw = (root.multiModeEnabled && root.layoutMode === "cortex") ? 0.84 : 0.42;
+        root.rotPitch = (root.multiModeEnabled && root.layoutMode === "cortex") ? 0.22 : 0.28;
         root._velYaw = 0.0;
         root._velPitch = 0.0;
         root._syncPositionsFromData();
@@ -792,15 +831,17 @@ Item {
                 root.requestPaint();
                 return;
             }
-            // In Power Saver during calm passive auto-orbit on dense vaults, pace smoothly at ~30fps
-            // while keeping active drag/inertia at full vsync frame rate.
-            if (!hasInertia && root.isPowerSaving && root.nodePositions.length > 350) {
+            // During calm passive auto-orbit on dense vaults (> 350 nodes) or in Power Saver,
+            // pace smoothly at ~30fps while keeping active drag/inertia at full vsync frame rate.
+            if (!hasInertia && root.nodePositions.length > 350 && (root.isPowerSaving || (root.is3D && root.autoRotate3D && !graphMouse.pressed))) {
                 root._orbitFrameAcc += dt;
-                if (root._orbitFrameAcc < 0.030)
+                if (root._orbitFrameAcc < 0.032)
                     return;
                 const stepScale = Math.max(0.25, Math.min(3.0, root._orbitFrameAcc / 0.016667));
                 root._orbitFrameAcc = 0.0;
-                if (root.autoRotate3D && !graphMouse.pressed)
+                if (hasDrift)
+                    root._driftTime = (root._driftTime + 0.032 * 0.42) % 6283.185;
+                if (root.is3D && root.autoRotate3D && !graphMouse.pressed)
                     root.rotYaw += 0.0032 * stepScale;
                 root.requestPaint();
                 return;
@@ -827,11 +868,249 @@ Item {
         }
     }
 
+    function _refreshMtimeIndex(): void {
+        const files = root.workspace?.nexus?.flatFiles;
+        if (!Array.isArray(files)) {
+            if (root._flatFilesLen !== 0) {
+                root._mtimeByRelPath = ({});
+                root._flatFilesLen = 0;
+            }
+            return;
+        }
+        const map = Object.create(null);
+        for (let i = 0; i < files.length; ++i) {
+            const f = files[i];
+            if (f && f.relPath && Number(f.mtimeSecs) > 0)
+                map[String(f.relPath)] = Number(f.mtimeSecs);
+        }
+        root._mtimeByRelPath = map;
+        root._flatFilesLen = files.length;
+    }
+
+    function _applyActiveLayout(animateMorph: bool): void {
+        const g = root.graphData;
+        const nodes = g?.nodes ?? [];
+        const nLen = nodes.length;
+        if (nLen === 0 || !root._normXBuf || !root._norm3DXBuf) {
+            root._active2DXBuf = root._normXBuf;
+            root._active2DYBuf = root._normYBuf;
+            root._active3DXBuf = root._norm3DXBuf;
+            root._active3DYBuf = root._norm3DYBuf;
+            root._active3DZBuf = root._norm3DZBuf;
+            root._layoutGuides = ({ "kind": "constellation" });
+            root._morphActive = false;
+            return;
+        }
+        const targetMode = root.multiModeEnabled ? GraphLayouts.normalizeMode(root.layoutMode) : "constellation";
+        if (root.layoutMode !== targetMode)
+            root.layoutMode = targetMode;
+
+        if (targetMode === "timeline")
+            root._refreshMtimeIndex();
+
+        let target;
+        if (targetMode === "constellation") {
+            target = {
+                "x2": root._normXBuf,
+                "y2": root._normYBuf,
+                "x3": root._norm3DXBuf,
+                "y3": root._norm3DYBuf,
+                "z3": root._norm3DZBuf,
+                "guides": { "kind": "constellation" }
+            };
+        } else {
+            target = GraphLayouts.computeLayout(
+                targetMode,
+                g,
+                root._normXBuf,
+                root._normYBuf,
+                root._norm3DXBuf,
+                root._norm3DYBuf,
+                root._norm3DZBuf,
+                root._nodeDegBuf,
+                root._clusterIdBuf,
+                root._isOrphanBuf,
+                root.colorByMode,
+                root._mtimeByRelPath
+            );
+        }
+        root._layoutGuides = target.guides ?? ({ "kind": targetMode });
+
+        const canMorph = animateMorph
+            && root.multiModeEnabled
+            && !root._reduceAnimations
+            && root.visible
+            && root.canRepaintTheme
+            && root._active2DXBuf
+            && root._active2DXBuf.length === nLen;
+
+        if (!canMorph) {
+            root._morphActive = false;
+            if (targetMode === "constellation") {
+                root._active2DXBuf = root._normXBuf;
+                root._active2DYBuf = root._normYBuf;
+                root._active3DXBuf = root._norm3DXBuf;
+                root._active3DYBuf = root._norm3DYBuf;
+                root._active3DZBuf = root._norm3DZBuf;
+            } else {
+                root._active2DXBuf = new Float32Array(target.x2);
+                root._active2DYBuf = new Float32Array(target.y2);
+                root._active3DXBuf = new Float32Array(target.x3);
+                root._active3DYBuf = new Float32Array(target.y3);
+                root._active3DZBuf = new Float32Array(target.z3);
+            }
+            root._projCacheValid = false;
+            return;
+        }
+
+        root._morphFrom2DX = new Float32Array(root._active2DXBuf);
+        root._morphFrom2DY = new Float32Array(root._active2DYBuf);
+        root._morphFrom3DX = new Float32Array(root._active3DXBuf);
+        root._morphFrom3DY = new Float32Array(root._active3DYBuf);
+        root._morphFrom3DZ = new Float32Array(root._active3DZBuf);
+
+        root._morphTo2DX = new Float32Array(target.x2);
+        root._morphTo2DY = new Float32Array(target.y2);
+        root._morphTo3DX = new Float32Array(target.x3);
+        root._morphTo3DY = new Float32Array(target.y3);
+        root._morphTo3DZ = new Float32Array(target.z3);
+
+        // Detach active buffers from shared base buffers during morph
+        root._active2DXBuf = new Float32Array(root._morphFrom2DX);
+        root._active2DYBuf = new Float32Array(root._morphFrom2DY);
+        root._active3DXBuf = new Float32Array(root._morphFrom3DX);
+        root._active3DYBuf = new Float32Array(root._morphFrom3DY);
+        root._active3DZBuf = new Float32Array(root._morphFrom3DZ);
+
+        root._morphElapsed = 0.0;
+        root._morphActive = true;
+        root._projCacheValid = false;
+    }
+
+    function _finishLayoutMorphImmediately(): void {
+        if (!root._morphActive)
+            return;
+        root._morphActive = false;
+        if (root.layoutMode === "constellation" && root._normXBuf && root._norm3DXBuf) {
+            root._active2DXBuf = root._normXBuf;
+            root._active2DYBuf = root._normYBuf;
+            root._active3DXBuf = root._norm3DXBuf;
+            root._active3DYBuf = root._norm3DYBuf;
+            root._active3DZBuf = root._norm3DZBuf;
+        } else if (root._morphTo2DX && root._morphTo3DX) {
+            root._active2DXBuf = new Float32Array(root._morphTo2DX);
+            root._active2DYBuf = new Float32Array(root._morphTo2DY);
+            root._active3DXBuf = new Float32Array(root._morphTo3DX);
+            root._active3DYBuf = new Float32Array(root._morphTo3DY);
+            root._active3DZBuf = new Float32Array(root._morphTo3DZ);
+        }
+        root._projCacheValid = false;
+    }
+
+    function setLayoutMode(mode: string): void {
+        const clean = root.multiModeEnabled ? GraphLayouts.normalizeMode(mode) : "constellation";
+        const nextSupports2D = !root.multiModeEnabled || GraphLayouts.modeSupports2D(clean);
+        const nextSupports3D = root.allow3D && (!root.multiModeEnabled || GraphLayouts.modeSupports3D(clean));
+        const modeChanged = (root.layoutMode !== clean || !root._active2DXBuf);
+
+        if (!nextSupports3D) {
+            if (root._savedRenderModeBeforeLock === "") {
+                root._savedRenderModeBeforeLock = root.renderMode;
+                root._savedAutoRotateBeforeLock = root.autoRotate3D;
+            }
+            root.renderMode = "2d";
+            root.autoRotate3D = false;
+            root._velYaw = 0.0;
+            root._velPitch = 0.0;
+        } else if (!nextSupports2D) {
+            if (root._savedRenderModeBeforeLock === "") {
+                root._savedRenderModeBeforeLock = root.renderMode;
+                root._savedAutoRotateBeforeLock = root.autoRotate3D;
+            }
+            root.renderMode = "3d";
+        } else if (root._savedRenderModeBeforeLock.length > 0) {
+            const restored = (root._savedRenderModeBeforeLock === "3d" && root.allow3D) ? "3d" : "2d";
+            root.renderMode = restored;
+            root.autoRotate3D = (restored === "3d") ? root._savedAutoRotateBeforeLock : false;
+            root._savedRenderModeBeforeLock = "";
+        }
+
+        if (modeChanged) {
+            const wasCustom = root.layoutMode !== "constellation";
+            root.layoutMode = clean;
+            if (clean !== "constellation" || wasCustom) {
+                root.zoom = 1.0;
+                root._cancelZoomGlide();
+                root.panX = 0.0;
+                root.panY = 0.0;
+            }
+            if (clean === "cortex" && nextSupports3D) {
+                root.rotYaw = 0.84;
+                root.rotPitch = 0.22;
+            }
+            root._applyActiveLayout(true);
+        }
+        if (clean === "cortex" && nextSupports3D && root.renderMode === "3d" && Math.abs(root.rotPitch) < 0.14)
+            root.rotPitch = 0.22;
+        root._projCacheValid = false;
+        root.requestPaint();
+    }
+
+    FrameAnimation {
+        id: _layoutMorphAnim
+        running: root._morphActive && root.visible && root.canRepaintTheme
+        onTriggered: {
+            const dt = Math.max(0.004, Math.min(0.050, frameTime));
+            root._morphElapsed += dt;
+            const raw = Math.min(1.0, root._morphElapsed / Math.max(0.12, root._morphDuration));
+            const ease = 1.0 - Math.pow(1.0 - raw, 3);
+            const a2x = root._active2DXBuf, a2y = root._active2DYBuf;
+            const a3x = root._active3DXBuf, a3y = root._active3DYBuf, a3z = root._active3DZBuf;
+            const f2x = root._morphFrom2DX, f2y = root._morphFrom2DY;
+            const t2x = root._morphTo2DX, t2y = root._morphTo2DY;
+            const f3x = root._morphFrom3DX, f3y = root._morphFrom3DY, f3z = root._morphFrom3DZ;
+            const t3x = root._morphTo3DX, t3y = root._morphTo3DY, t3z = root._morphTo3DZ;
+            if (!a2x || !t2x || !f2x || a2x.length !== t2x.length) {
+                root._morphActive = false;
+                return;
+            }
+            const nLen = a2x.length;
+            const inv = 1.0 - ease;
+            for (let i = 0; i < nLen; ++i) {
+                a2x[i] = f2x[i] * inv + t2x[i] * ease;
+                a2y[i] = f2y[i] * inv + t2y[i] * ease;
+                a3x[i] = f3x[i] * inv + t3x[i] * ease;
+                a3y[i] = f3y[i] * inv + t3y[i] * ease;
+                a3z[i] = f3z[i] * inv + t3z[i] * ease;
+            }
+            if (raw >= 1.0) {
+                root._morphActive = false;
+                if (root.layoutMode === "constellation") {
+                    root._active2DXBuf = root._normXBuf;
+                    root._active2DYBuf = root._normYBuf;
+                    root._active3DXBuf = root._norm3DXBuf;
+                    root._active3DYBuf = root._norm3DYBuf;
+                    root._active3DZBuf = root._norm3DZBuf;
+                }
+            }
+            root._projCacheValid = false;
+            root.requestPaint();
+        }
+    }
+
     function setRenderMode(mode: string): void {
-        const clean = (mode === "3d" && root.allow3D) ? "3d" : "2d";
+        let clean = (mode === "3d" && root.allow3D) ? "3d" : "2d";
+        if (!root.activeModeSupports3D)
+            clean = "2d";
+        else if (!root.activeModeSupports2D)
+            clean = "3d";
+        if (root.activeModeSupports2D && root.activeModeSupports3D)
+            root._savedRenderModeBeforeLock = "";
         if (root.renderMode !== clean) {
             root._projCacheValid = false;
             root.renderMode = clean;
+            if (clean === "3d" && root.layoutMode === "cortex" && Math.abs(root.rotPitch) < 0.14)
+                root.rotPitch = 0.22;
             root.requestPaint();
         }
     }
@@ -878,7 +1157,7 @@ Item {
     }
 
     function _currentElectricViewSig(): string {
-        return `${Math.round(root.zoom * 100)}|${Math.round(root.panX)}|${Math.round(root.panY)}|${Math.round(root.width)}x${Math.round(root.height)}|${root.nodePositions.length}|${root.hoveredIndex}`;
+        return `${Math.round(root.zoom * 100)}|${Math.round(root.panX)}|${Math.round(root.panY)}|${Math.round(root.width)}x${Math.round(root.height)}|${root.nodePositions.length}|${root.hoveredIndex}|${root.layoutMode}`;
     }
 
     function _maybeRepaintElectric(forceProbe: bool): void {
@@ -983,6 +1262,13 @@ Item {
             root._norm3DXBuf = null;
             root._norm3DYBuf = null;
             root._norm3DZBuf = null;
+            root._active2DXBuf = null;
+            root._active2DYBuf = null;
+            root._active3DXBuf = null;
+            root._active3DYBuf = null;
+            root._active3DZBuf = null;
+            root._layoutGuides = ({ "kind": "constellation" });
+            root._morphActive = false;
             root._clusterEdgeBuckets = [];
             root._baseRadBuf = null;
             root._nodeDegBuf = null;
@@ -1062,17 +1348,24 @@ Item {
         if (adj) {
             for (let i = 0; i < nLen; ++i) adj[i] = [];
         }
+        const edgeDeg = new Int32Array(nLen);
         for (let e = 0; e < edges.length; ++e) {
             const edge = edges[e];
             const sIdx = (edge.sourceIndex !== undefined) ? Number(edge.sourceIndex) : idToIdx[edge.source];
             const tIdx = (edge.targetIndex !== undefined) ? Number(edge.targetIndex) : idToIdx[edge.target];
             if (sIdx !== undefined && tIdx !== undefined && sIdx >= 0 && tIdx >= 0 && sIdx < nLen && tIdx < nLen && sIdx !== tIdx) {
                 resEdges.push({ "s": sIdx, "t": tIdx });
+                edgeDeg[sIdx] += 1;
+                edgeDeg[tIdx] += 1;
                 if (adj) {
                     adj[sIdx].push(tIdx);
                     adj[tIdx].push(sIdx);
                 }
             }
+        }
+        for (let i = 0; i < nLen; ++i) {
+            if (degBuf[i] === 0 && edgeDeg[i] > 0)
+                degBuf[i] = edgeDeg[i];
         }
         // Fallback BFS connected components when test fixtures omit clusterId
         if (!hasBackendClusters && adj) {
@@ -1265,6 +1558,7 @@ Item {
         root._norm3DXBuf = nx3;
         root._norm3DYBuf = ny3;
         root._norm3DZBuf = nz3;
+        root._morphActive = false;
         root._clusterEdgeBuckets = clusterBuckets;
         root._clusterHubEdges = [];
         root._projCacheValid = false;
@@ -1341,17 +1635,32 @@ Item {
         root._recomputeFilterMask();
         root._refreshCurrentPathIndex();
         root._rebuildNodeColors();
+        root._applyActiveLayout(false);
+    }
+
+    function _modeAdaptiveProfile(): var {
+        const g = root._layoutGuides;
+        const nLen = root.nodePositions.length;
+        const eLen = root.resolvedEdges.length;
+        if (g && g.density && g.density.nodeCount === Math.max(1, nLen))
+            return g.density;
+        return GraphLayouts.computeAdaptiveProfile(nLen, eLen);
     }
 
     function _viewportMetrics(): var {
-        const isFewLocal = root.isLocal || root.nodePositions.length <= 8;
-        const pad = isFewLocal ? (root.compact ? 28 : 34) : (root.compact ? 8 : 18);
+        const customMode = root.multiModeEnabled && root.layoutMode !== "constellation";
+        const isFewLocal = root.isLocal || (!customMode && root.nodePositions.length <= 8);
+        const pad = isFewLocal ? (root.compact ? 28 : 34) : (customMode ? 20 : (root.compact ? 8 : 18));
         const availW = Math.max(40, graphCanvas.width - pad * 2);
         const availH = Math.max(40, graphCanvas.height - pad * 2);
         const geomDim = Math.sqrt(availW * availH);
         const minDataSpan = isFewLocal ? 0.56 : 0.22;
-        const dataW = Math.max(minDataSpan, root.boundsMaxX - root.boundsMinX);
-        const dataH = Math.max(minDataSpan, root.boundsMaxY - root.boundsMinY);
+        const bMinX = customMode ? 0.04 : root.boundsMinX;
+        const bMaxX = customMode ? 0.96 : root.boundsMaxX;
+        const bMinY = customMode ? 0.04 : root.boundsMinY;
+        const bMaxY = customMode ? 0.96 : root.boundsMaxY;
+        const dataW = Math.max(minDataSpan, bMaxX - bMinX);
+        const dataH = Math.max(minDataSpan, bMaxY - bMinY);
         const fitW = availW / dataW;
         const fitH = availH / dataH;
         let uniformFit = Math.min(fitW, fitH);
@@ -1361,27 +1670,33 @@ Item {
             const actualNormSpan = Math.max(0.18, root.rawSpanX, root.rawSpanY, root.maxRadiusFromCenter * 2.0);
             uniformFit = Math.min(uniformFit, maxAllowedPxSpan / actualNormSpan);
         }
-        const spanX = isFewLocal ? uniformFit : (uniformFit * 0.74 + fitW * 0.26);
-        const spanY = isFewLocal ? uniformFit : (uniformFit * 0.74 + fitH * 0.26);
-        const dataCenterX = isFewLocal ? 0.5 : (root.boundsMinX + root.boundsMaxX) * 0.5;
-        const dataCenterY = isFewLocal ? 0.5 : (root.boundsMinY + root.boundsMaxY) * 0.5;
+        const squareAspect = isFewLocal || (customMode && root.layoutMode === "radial");
+        const stretchAspect = customMode && root.layoutMode === "timeline";
+        const spanX = squareAspect ? uniformFit : (stretchAspect ? fitW : (uniformFit * 0.74 + fitW * 0.26));
+        const spanY = squareAspect ? uniformFit : (stretchAspect ? fitH : (uniformFit * 0.74 + fitH * 0.26));
+        const dataCenterX = (isFewLocal || customMode) ? 0.5 : (bMinX + bMaxX) * 0.5;
+        const dataCenterY = (isFewLocal || customMode) ? 0.5 : (bMinY + bMaxY) * 0.5;
         const originX = graphCanvas.width * 0.5 - dataCenterX * spanX;
         const originY = graphCanvas.height * 0.5 - dataCenterY * spanY;
         const refDim = root.compact ? 260.0 : 640.0;
         const nodeCount = Math.max(1, root.nodePositions.length);
-        const densityFactor = (!root.isLocal && nodeCount > 150)
+        const densityFactor = (!root.isLocal && !customMode && nodeCount > 150)
             ? Math.max(0.54, Math.min(1.0, Math.pow(150.0 / nodeCount, 0.24)))
             : 1.0;
-        const sizeScale = Math.max(0.52, Math.min(1.08, Math.sqrt(geomDim / refDim))) * densityFactor;
+        const adaptive = customMode ? root._modeAdaptiveProfile() : null;
+        const modeNodeMul = adaptive ? adaptive.nodeScaleMul : 1.0;
+        const sizeScale = Math.max(0.52, Math.min(1.08, Math.sqrt(geomDim / refDim))) * densityFactor * modeNodeMul;
+        const radius3D = Math.min(availW, availH) * ((customMode && root.layoutMode === "cortex") ? 0.45 : 0.48);
         return {
             "spanX": spanX,
             "spanY": spanY,
             "originX": originX,
             "originY": originY,
             "sizeScale": sizeScale,
+            "modeAdaptive": adaptive,
             "cx": graphCanvas.width * 0.5,
             "cy": graphCanvas.height * 0.5,
-            "radius3D": Math.min(availW, availH) * 0.48
+            "radius3D": radius3D
         };
     }
 
@@ -1410,14 +1725,19 @@ Item {
         const p = root.nodePositions[idx];
         const m = metricsOverride || root._viewportMetrics();
         if (root.is3D) {
-            const x3 = (root._norm3DXBuf && idx < root._norm3DXBuf.length) ? root._norm3DXBuf[idx] : p.x;
-            const y3 = (root._norm3DYBuf && idx < root._norm3DYBuf.length) ? root._norm3DYBuf[idx] : p.y;
-            const z3 = (root._norm3DZBuf && idx < root._norm3DZBuf.length) ? root._norm3DZBuf[idx] : (p.z ?? 0.5);
+            const x3 = (root._active3DXBuf && idx < root._active3DXBuf.length) ? root._active3DXBuf[idx]
+                : ((root._norm3DXBuf && idx < root._norm3DXBuf.length) ? root._norm3DXBuf[idx] : p.x);
+            const y3 = (root._active3DYBuf && idx < root._active3DYBuf.length) ? root._active3DYBuf[idx]
+                : ((root._norm3DYBuf && idx < root._norm3DYBuf.length) ? root._norm3DYBuf[idx] : p.y);
+            const z3 = (root._active3DZBuf && idx < root._active3DZBuf.length) ? root._active3DZBuf[idx]
+                : ((root._norm3DZBuf && idx < root._norm3DZBuf.length) ? root._norm3DZBuf[idx] : (p.z ?? 0.5));
             const pr = root._project3D(x3, y3, z3, m);
             return { "x": pr.x, "y": pr.y, "scale": pr.scale, "depth": pr.depth };
         }
-        const baseX = m.originX + p.x * m.spanX;
-        const baseY = m.originY + p.y * m.spanY;
+        const px2 = (root._active2DXBuf && idx < root._active2DXBuf.length) ? root._active2DXBuf[idx] : p.x;
+        const py2 = (root._active2DYBuf && idx < root._active2DYBuf.length) ? root._active2DYBuf[idx] : p.y;
+        const baseX = m.originX + px2 * m.spanX;
+        const baseY = m.originY + py2 * m.spanY;
         return {
             "x": baseX * root.zoom + root.panX,
             "y": baseY * root.zoom + root.panY,
@@ -1482,11 +1802,11 @@ Item {
         const addX = m.originX * root.zoom + root.panX;
         const mulY = m.spanY * root.zoom;
         const addY = m.originY * root.zoom + root.panY;
-        const nxBuf = root._normXBuf;
-        const nyBuf = root._normYBuf;
-        const nx3Buf = root._norm3DXBuf;
-        const ny3Buf = root._norm3DYBuf;
-        const nz3Buf = root._norm3DZBuf;
+        const nxBuf = root._active2DXBuf || root._normXBuf;
+        const nyBuf = root._active2DYBuf || root._normYBuf;
+        const nx3Buf = root._active3DXBuf || root._norm3DXBuf;
+        const ny3Buf = root._active3DYBuf || root._norm3DYBuf;
+        const nz3Buf = root._active3DZBuf || root._norm3DZBuf;
         const baseRadBuf = root._baseRadBuf;
         const hasTyped = Boolean(nxBuf && nyBuf && baseRadBuf && nxBuf.length >= nLen && baseRadBuf.length >= nLen);
         const has3DBuf = Boolean(nx3Buf && ny3Buf && nz3Buf && nx3Buf.length >= nLen);
@@ -1498,7 +1818,8 @@ Item {
         const syBuf = root._screenYBuf;
         const scBuf = root._screenScaleBuf;
         const zdBuf = root._screenDepthBuf;
-        const use3DCache = mode3D && root._projCacheValid
+        const use3DCache = mode3D && root._projCacheValid && !root._morphActive
+            && root._cachedProjLayoutMode === root.layoutMode
             && sxBuf && syBuf && scBuf && zdBuf && sxBuf.length >= nLen
             && root._cachedProjDataRef === root.graphData
             && root._cachedProjNLen === nLen
@@ -1512,7 +1833,8 @@ Item {
             && root._cachedProjDriftTime === root._driftTime
             && root._cachedProjMotionMode === root.noteMotionMode
             && root._cachedProjMotionCid === root._activeMotionClusterId;
-        const use2DCache = !mode3D && root._projCacheValid
+        const use2DCache = !mode3D && root._projCacheValid && !root._morphActive
+            && root._cachedProjLayoutMode === root.layoutMode
             && sxBuf && syBuf && sxBuf.length >= nLen
             && root._cachedProjDataRef === root.graphData
             && root._cachedProjNLen === nLen
@@ -1659,6 +1981,10 @@ Item {
             staggerPaintTimer.stop();
             return;
         }
+        if (root._morphActive && root._morphElapsed >= Math.max(0.12, root._morphDuration)) {
+            root._finishLayoutMorphImmediately();
+            root.requestPaint();
+        }
         const nLen = root.graphData?.nodes?.length ?? 0;
         if (root.resolvedNodeColors.length !== nLen || root._colorsThemeSig !== root.themeSignature) {
             root._rebuildNodeColors();
@@ -1689,10 +2015,8 @@ Item {
         repeat: true
         running: root.electricCurrentActive && root._electricHasVisibleEdges
         onTriggered: {
-            if (!root.electricCurrentActive || !root._electricHasVisibleEdges) {
-                stop();
+            if (!root.electricCurrentActive || !root._electricHasVisibleEdges)
                 return;
-            }
             root._electricPhase = (root._electricPhase + (root.isPowerSaving ? 0.068 : 0.042)) % 1000.0;
             electricCanvas.requestPaint();
         }
@@ -1717,11 +2041,16 @@ Item {
         root.scheduleMotionPaint();
     }
     onVisibleChanged: {
-        if (visible && root.default3DOnOpen && root.allow3D) {
+        if (visible && root.default3DOnOpen && root.allow3D && root.activeModeSupports3D) {
             root.renderMode = "3d";
             root.autoRotate3D = !root._reduceAnimations;
             root._velYaw = 0.0;
             root._velPitch = 0.0;
+            root._projCacheValid = false;
+            root.requestPaint();
+        } else if (visible && !root.activeModeSupports3D && root.renderMode !== "2d") {
+            root.renderMode = "2d";
+            root.autoRotate3D = false;
             root._projCacheValid = false;
             root.requestPaint();
         }
@@ -1738,7 +2067,9 @@ Item {
         _coalescePaintFrame.running = false;
         deferredThemeRepaintTimer.stop();
         staggerPaintTimer.stop();
-        electricAnimTimer.stop();
+        // Never call .stop() or set .running=false on bindings-driven animations/timers
+        // (_layoutMorphAnim, electricAnimTimer) so QML's declarative running: binding stays intact.
+        root._finishLayoutMorphImmediately();
         root._interacting3D = false;
         root._zoomInteracting = false;
         root._panInteracting = false;
@@ -1768,7 +2099,676 @@ Item {
     onHideOrphansChanged: { root._recomputeFilterMask(); root.requestPaint(); }
     onHideTagNodesChanged: { root._recomputeFilterMask(); root.requestPaint(); }
     onLocalMaxHopChanged: { root._recomputeFilterMask(); root.requestPaint(); }
-    onColorByModeChanged: { root._rebuildNodeColors(); root.requestPaint(); }
+    onColorByModeChanged: {
+        root._rebuildNodeColors();
+        if (root.multiModeEnabled && root.layoutMode === "radial")
+            root._applyActiveLayout(true);
+        root.requestPaint();
+    }
+    onAllow3DChanged: {
+        if (!root.allow3D && root.layoutMode !== "constellation")
+            root.setLayoutMode("constellation");
+    }
+
+    function _drawModeSpatialGuides(ctx, width, height, m, acc, mode3D, cyaw, syaw, cpitch, spitch, focal3D) {
+        const proj = (nx, ny, nz) => {
+            if (mode3D) {
+                const x0 = (nx - 0.5) * 2.0;
+                const y0 = (ny - 0.5) * 2.0;
+                const z0 = (nz - 0.5) * 2.0;
+                const rx = x0 * cyaw - z0 * syaw;
+                const rz1 = x0 * syaw + z0 * cyaw;
+                const ry = y0 * cpitch - rz1 * spitch;
+                const rz = y0 * spitch + rz1 * cpitch;
+                const persp = focal3D / Math.max(0.55, focal3D - rz);
+                return {
+                    "x": (m.cx + rx * m.radius3D * persp) * root.zoom + root.panX,
+                    "y": (m.cy + ry * m.radius3D * persp) * root.zoom + root.panY,
+                    "scale": persp,
+                    "depth": rz
+                };
+            }
+            return {
+                "x": (m.originX + nx * m.spanX) * root.zoom + root.panX,
+                "y": (m.originY + ny * m.spanY) * root.zoom + root.panY,
+                "scale": 1.0,
+                "depth": 0.0
+            };
+        };
+
+        const mode = root.multiModeEnabled ? root.layoutMode : "constellation";
+        if (mode === "constellation") {
+            if (!mode3D)
+                return;
+            const gr = m.radius3D * 0.96 * root.zoom;
+            if (gr > 18 && gr < Math.max(width, height) * 4 && root.zoom < 2.2 && !(root._interacting3D && root.isPowerSaving)) {
+                if (!root._trigCos64 || !root._trigSin64) {
+                    const c64 = new Float32Array(65);
+                    const s64 = new Float32Array(65);
+                    for (let s = 0; s <= 64; ++s) {
+                        const a = (s / 64) * Math.PI * 2;
+                        c64[s] = Math.cos(a) * 0.94;
+                        s64[s] = Math.sin(a) * 0.94;
+                    }
+                    root._trigCos64 = c64;
+                    root._trigSin64 = s64;
+                }
+                const tCos = root._trigCos64;
+                const tSin = root._trigSin64;
+                const ringFade = Math.max(0.0, Math.min(1.0, (2.2 - root.zoom) / 1.2));
+                for (let half = 0; half < 2; ++half) {
+                    ctx.strokeStyle = half === 0
+                        ? Qt.rgba(acc.r, acc.g, acc.b, 0.045 * ringFade)
+                        : Qt.rgba(acc.r, acc.g, acc.b, 0.11 * ringFade);
+                    ctx.lineWidth = half === 0 ? 0.65 : 0.9;
+                    ctx.beginPath();
+                    let penDown = false;
+                    for (let s = 0; s <= 64; ++s) {
+                        const px0 = tCos[s];
+                        const pz0 = tSin[s];
+                        const rrx = px0 * cyaw - pz0 * syaw;
+                        const rrz1 = px0 * syaw + pz0 * cyaw;
+                        const rry = -rrz1 * spitch;
+                        const rrz = rrz1 * cpitch;
+                        const isFront = rrz >= 0;
+                        if ((half === 0 && isFront) || (half === 1 && !isFront)) {
+                            penDown = false;
+                            continue;
+                        }
+                        const rp = focal3D / Math.max(0.55, focal3D - rrz);
+                        const rsx = (m.cx + rrx * m.radius3D * rp) * root.zoom + root.panX;
+                        const rsy = (m.cy + rry * m.radius3D * rp) * root.zoom + root.panY;
+                        if (!penDown) {
+                            ctx.moveTo(rsx, rsy);
+                            penDown = true;
+                        } else {
+                            ctx.lineTo(rsx, rsy);
+                        }
+                    }
+                    ctx.stroke();
+                }
+            }
+            return;
+        }
+
+        if (root._ultraFast3DPass)
+            return;
+
+        const guides = root._layoutGuides;
+        root._lastGuidePillBoxes = [];
+        if (!guides)
+            return;
+        const adaptive = guides.density ?? m.modeAdaptive ?? root._modeAdaptiveProfile();
+        const gBoost = Number(adaptive?.guideAlphaMul ?? 1.0);
+        const maxPills = Number(adaptive?.maxGuidePills ?? 10);
+        const placedBoxes = [];
+        const roundedRectPath = (rx, ry, rw, rh, rad) => {
+            const rr = Math.min(rad, rw * 0.5, rh * 0.5);
+            ctx.beginPath();
+            ctx.moveTo(rx + rr, ry);
+            ctx.lineTo(rx + rw - rr, ry);
+            ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rr);
+            ctx.lineTo(rx + rw, ry + rh - rr);
+            ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rr, ry + rh);
+            ctx.lineTo(rx + rr, ry + rh);
+            ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rr);
+            ctx.lineTo(rx, ry + rr);
+            ctx.quadraticCurveTo(rx, ry, rx + rr, ry);
+            ctx.closePath();
+        };
+        const drawPill = (label, sx, sy, col, alpha, alignMode = "center", withDot = true) => {
+            if (sx < -60 || sx > width + 60 || sy < 24 || sy > height - 28)
+                return null;
+            ctx.font = "bold 10px sans-serif";
+            const tw = ctx.measureText(label).width;
+            const dotPad = withDot ? 10 : 0;
+            const pw = tw + 14 + dotPad;
+            const ph = 18;
+            let bx0;
+            if (alignMode === "right")
+                bx0 = sx - pw;
+            else if (alignMode === "left")
+                bx0 = sx;
+            else
+                bx0 = sx - pw * 0.5;
+            bx0 = Math.max(8, Math.min(width - pw - 8, bx0));
+            const topSafe = 58;
+            const botSafe = height - 48 - ph;
+            const baseBy0 = Math.max(topSafe, Math.min(botSafe, sy - ph * 0.5));
+            const tryOffsets = [0, -21, 21, -42, 42, -63, 63];
+            let chosenY = -1;
+            for (let oi = 0; oi < tryOffsets.length; ++oi) {
+                const candY = Math.max(topSafe, Math.min(botSafe, baseBy0 + tryOffsets[oi]));
+                const bx1 = bx0 + pw;
+                const by1 = candY + ph;
+                let hit = false;
+                for (let b = 0; b < placedBoxes.length; ++b) {
+                    const pb = placedBoxes[b];
+                    if (!(bx1 + 3 < pb.x0 || bx0 - 3 > pb.x1 || by1 + 2 < pb.y0 || candY - 2 > pb.y1)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    chosenY = candY;
+                    break;
+                }
+            }
+            if (chosenY < 0)
+                return null;
+            const by0 = chosenY;
+            const bx1 = bx0 + pw;
+            const by1 = by0 + ph;
+            placedBoxes.push({ "x0": bx0, "y0": by0, "x1": bx1, "y1": by1 });
+            roundedRectPath(bx0, by0, pw, ph, 6);
+            ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.92 * alpha);
+            ctx.fill();
+            ctx.lineWidth = 1.05;
+            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.50 * alpha);
+            ctx.stroke();
+            if (withDot) {
+                ctx.beginPath();
+                ctx.arc(bx0 + 9, by0 + ph * 0.5, 3.2, 0, Math.PI * 2);
+                ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.96 * alpha);
+                ctx.fill();
+            }
+            ctx.fillStyle = Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.96 * alpha);
+            ctx.fillText(label, bx0 + 7 + dotPad, by0 + 12.5);
+            return { "x0": bx0, "y0": by0, "x1": bx1, "y1": by1, "cx": bx0 + pw * 0.5, "cy": by0 + ph * 0.5 };
+        };
+
+        ctx.save();
+        if (guides.kind === "cortex") {
+            // Strictly 3D parametric holographic brain shell with per-segment depth shading
+            const hemi3 = guides.hemi3D ?? [];
+            const brainC = proj(0.5, 0.5, 0.5);
+            const hullPts = [];
+            let hullMinX = brainC.x - 56.0;
+            let hullMaxX = brainC.x + 56.0;
+            const recordHullPt = (px, py) => {
+                hullPts.push([px, py]);
+                if (px < hullMinX)
+                    hullMinX = px;
+                if (px > hullMaxX)
+                    hullMaxX = px;
+            };
+            const wantCortexPills = (root.zoom >= 0.75 && !root._interacting3D);
+            const drawDepthCurve3D = (pts, frontAlpha, backAlpha, lw, closeLoop = false, fillAlpha = 0.0, collectHull = false) => {
+                if (!pts || pts.length < 2)
+                    return;
+                const projected = new Array(pts.length);
+                for (let k = 0; k < pts.length; ++k) {
+                    const pr = proj(pts[k][0], pts[k][1], pts[k][2]);
+                    projected[k] = pr;
+                    if (collectHull)
+                        recordHullPt(pr.x, pr.y);
+                }
+
+                if (fillAlpha > 0.0 && closeLoop && projected.length >= 3) {
+                    ctx.beginPath();
+                    ctx.moveTo(projected[0].x, projected[0].y);
+                    for (let k = 1; k < projected.length; ++k)
+                        ctx.lineTo(projected[k].x, projected[k].y);
+                    ctx.closePath();
+                    ctx.fillStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.09, fillAlpha * gBoost));
+                    ctx.fill();
+                }
+
+                // Back-half pass (receded depth) then front-half pass (crisp luminous rim)
+                for (let pass = 0; pass < 2; ++pass) {
+                    const wantFront = (pass === 1);
+                    ctx.lineWidth = wantFront ? lw : (lw * 0.72);
+                    const aVal = Math.min(0.58, (wantFront ? frontAlpha : backAlpha) * gBoost);
+                    ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, aVal);
+                    ctx.beginPath();
+                    let segs = 0;
+                    const lim = closeLoop ? projected.length : (projected.length - 1);
+                    for (let k = 0; k < lim; ++k) {
+                        const a = projected[k];
+                        const b = projected[(k + 1) % projected.length];
+                        const midD = (a.depth + b.depth) * 0.5;
+                        if ((midD >= -0.02) !== wantFront)
+                            continue;
+                        ctx.moveTo(a.x, a.y);
+                        ctx.lineTo(b.x, b.y);
+                        segs += 1;
+                    }
+                    if (segs > 0)
+                        ctx.stroke();
+                }
+            };
+
+            for (let hi = 0; hi < hemi3.length; ++hi) {
+                const h3 = hemi3[hi];
+                // Clean translucent organic cortical silhouette fill + crisp outer cranial rim
+                drawDepthCurve3D(h3.equator, 0.28, 0.08, 1.22, true, 0.048, wantCortexPills);
+                const mers = h3.meridians ?? (h3.sagittal ? [h3.sagittal] : []);
+                for (let mi = 0; mi < mers.length; ++mi)
+                    drawDepthCurve3D(mers[mi], mi === 0 ? 0.20 : 0.16, mi === 0 ? 0.07 : 0.05, mi === 0 ? 0.95 : 0.78, false, 0.0, wantCortexPills);
+                const sulciList = h3.sulci ?? [];
+                for (let si2 = 0; si2 < sulciList.length; ++si2)
+                    drawDepthCurve3D(sulciList[si2], si2 === 0 ? 0.24 : 0.14, si2 === 0 ? 0.08 : 0.04, si2 === 0 ? 0.96 : 0.68, false, 0.0, false);
+                const cr = h3.coronals ?? [];
+                for (let ci = 0; ci < cr.length; ++ci)
+                    drawDepthCurve3D(cr[ci], 0.14, 0.045, 0.72, true, 0.0, wantCortexPills);
+            }
+            const cereb = guides.cerebellum ?? [];
+            for (let cbi = 0; cbi < cereb.length; ++cbi) {
+                const cb = cereb[cbi];
+                if (cb.contour)
+                    drawDepthCurve3D(cb.contour, 0.22, 0.07, 0.96, true, 0.036, wantCortexPills);
+                const folia = cb.folia ?? [];
+                for (let fk = 0; fk < folia.length; ++fk)
+                    drawDepthCurve3D(folia[fk], 0.13, 0.04, 0.62, false, 0.0, false);
+            }
+            if (guides.callosum && guides.callosum.length >= 2) {
+                ctx.setLineDash([4, 3]);
+                drawDepthCurve3D(guides.callosum, 0.28, 0.11, 1.02, false, 0.0, false);
+                ctx.setLineDash([]);
+            }
+            if (guides.brainstem && guides.brainstem.length >= 2) {
+                ctx.setLineDash([3, 3]);
+                drawDepthCurve3D(guides.brainstem, 0.24, 0.09, 0.92, false, 0.0, false);
+                ctx.setLineDash([]);
+            }
+            // Longitudinal fissure midline & hemisphere pole badges (L / R)
+            ctx.setLineDash([4, 4]);
+            ctx.lineWidth = 0.85;
+            ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.28, 0.18 * gBoost));
+            const midA3 = proj(0.5, 0.34, 0.08);
+            const midB3 = proj(0.5, 0.40, 0.92);
+            ctx.beginPath();
+            ctx.moveTo(midA3.x, midA3.y);
+            ctx.lineTo(midB3.x, midB3.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            const poleL = proj(0.37, 0.18, 0.48);
+            const poleR = proj(0.63, 0.18, 0.48);
+            ctx.font = "bold 10px sans-serif";
+            ctx.fillStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.66);
+            ctx.fillText("L", poleL.x - 3, poleL.y);
+            ctx.fillText("R", poleR.x - 3, poleR.y);
+
+            if (wantCortexPills) {
+                const lobes = guides.lobes ?? [];
+                const lobeLim = Math.min(maxPills, lobes.length);
+                if (lobeLim > 0) {
+                    const sX = root._screenXBuf;
+                    const sY = root._screenYBuf;
+                    const visMask = root._nodeVisibleBuf;
+                    if (!(root.autoRotate3D && root.nodePositions.length > 350) && sX && sY && sX.length === sY.length) {
+                        const step = sX.length > 400 ? Math.ceil(sX.length / 400) : 1;
+                        for (let ni = 0; ni < sX.length; ni += step) {
+                            if (visMask && ni < visMask.length && visMask[ni] === 0)
+                                continue;
+                            recordHullPt(sX[ni], sY[ni]);
+                        }
+                    }
+                    const bandExtentAtY = (targetY, isRight) => {
+                        let ext = isRight ? (brainC.x + 48.0) : (brainC.x - 48.0);
+                        const bandH = 32.0;
+                        let hits = 0;
+                        for (let k = 0; k < hullPts.length; ++k) {
+                            if (Math.abs(hullPts[k][1] - targetY) > bandH)
+                                continue;
+                            hits += 1;
+                            if (isRight) {
+                                if (hullPts[k][0] > ext)
+                                    ext = hullPts[k][0];
+                            } else {
+                                if (hullPts[k][0] < ext)
+                                    ext = hullPts[k][0];
+                            }
+                        }
+                        if (hits < 2)
+                            ext = isRight ? Math.max(ext, brainC.x + (hullMaxX - brainC.x) * 0.72) : Math.min(ext, brainC.x - (brainC.x - hullMinX) * 0.72);
+                        return ext;
+                    };
+
+                    // Project each lobe anchor, pre-measure pill width & assign Left vs Right side cleanly
+                    const compactCortex = width < 620;
+                    const padX = compactCortex ? 10.0 : 18.0;
+                    const topSafeY = 66.0;
+                    const botSafeY = Math.max(topSafeY + 24.0, height - 60.0);
+                    ctx.font = "bold 10px sans-serif";
+                    const leftArc = [];
+                    const rightArc = [];
+                    for (let li = 0; li < lobeLim; ++li) {
+                        const lb = lobes[li];
+                        const pt = proj(lb.x3, lb.y3, lb.z3);
+                        const textLabel = `${lb.label} · ${lb.count}`;
+                        const pw = ctx.measureText(textLabel).width + 24.0;
+                        let sideSign = (pt.x >= brainC.x) ? 1 : -1;
+                        if (Math.abs(pt.x - brainC.x) < 18.0) {
+                            const farPt = proj(
+                                0.5 + (lb.x3 - 0.5) * 1.85 + lb.side * 0.26,
+                                0.5 + (lb.y3 - 0.5) * 1.85,
+                                0.5 + (lb.z3 - 0.5) * 1.45
+                            );
+                            sideSign = (farPt.x >= brainC.x) ? 1 : -1;
+                        }
+                        const entry = { "lb": lb, "pt": pt, "label": textLabel, "pw": pw, "sideSign": sideSign, "targetY": pt.y };
+                        if (sideSign < 0)
+                            leftArc.push(entry);
+                        else
+                            rightArc.push(entry);
+                    }
+
+                    // Sort strictly top->bottom by projected screen Y (mathematically guarantees ZERO X-crossing leaders!)
+                    // and de-clump target Y gently while keeping each pill near its cortical anchor elevation.
+                    const layoutSideY = (arr) => {
+                        if (arr.length === 0)
+                            return;
+                        arr.sort((a, b) => a.pt.y - b.pt.y);
+                        const nS = arr.length;
+                        const spanY = Math.max(24.0, botSafeY - topSafeY);
+                        const minGap = nS > 1 ? Math.min(30.0, Math.max(21.0, spanY / Math.max(1, nS))) : 0.0;
+                        const ys = new Array(nS);
+                        for (let i = 0; i < nS; ++i)
+                            ys[i] = Math.max(topSafeY, Math.min(botSafeY, arr[i].pt.y));
+                        // Forward push (top->bottom) then backward pull (bottom->top) for exact monotone clearance
+                        for (let i = 1; i < nS; ++i) {
+                            if (ys[i] < ys[i - 1] + minGap)
+                                ys[i] = ys[i - 1] + minGap;
+                        }
+                        if (ys[nS - 1] > botSafeY) {
+                            ys[nS - 1] = botSafeY;
+                            for (let i = nS - 2; i >= 0; --i) {
+                                if (ys[i] > ys[i + 1] - minGap)
+                                    ys[i] = ys[i + 1] - minGap;
+                            }
+                        }
+                        if (ys[0] < topSafeY) {
+                            ys[0] = topSafeY;
+                            for (let i = 1; i < nS; ++i) {
+                                if (ys[i] < ys[i - 1] + minGap)
+                                    ys[i] = ys[i - 1] + minGap;
+                            }
+                        }
+                        for (let i = 0; i < nS; ++i)
+                            arr[i].targetY = Math.max(topSafeY, Math.min(botSafeY, ys[i]));
+                    };
+                    layoutSideY(leftArc);
+                    layoutSideY(rightArc);
+
+                    const orderedLobes = leftArc.concat(rightArc);
+                    for (let li = 0; li < orderedLobes.length; ++li) {
+                        const item = orderedLobes[li];
+                        const lb = item.lb;
+                        const pt = item.pt;
+                        const isRight = item.sideSign > 0;
+                        const align = isRight ? "left" : "right";
+                        const py = item.targetY;
+                        const edgeX = bandExtentAtY(py, isRight);
+                        // Place outside exact horizontal hull edge using TRUE measured pill width pw
+                        const px = isRight
+                            ? Math.min(width - item.pw - 8.0, Math.max(brainC.x + 28.0, edgeX + padX))
+                            : Math.max(item.pw + 8.0, Math.min(brainC.x - 28.0, edgeX - padX));
+                        const col = lb.colorIdx >= 0 ? root._autoThemedClusterColor(lb.colorIdx) : acc;
+                        const alphaL = pt.depth < -0.45 ? 0.84 : 0.96;
+                        const box = drawPill(item.label, px, py, col, alphaL, align, true);
+                        if (box) {
+                            ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.42 * alphaL);
+                            ctx.lineWidth = 1.0;
+                            ctx.beginPath();
+                            // Pick the pill side facing the anchor so zoomed-in leaders NEVER cut through the pill box
+                            if (pt.x < box.x0 - 4.0) {
+                                ctx.moveTo(box.x0, box.cy);
+                                ctx.lineTo(Math.max(pt.x, box.x0 - 8.0), box.cy);
+                                ctx.lineTo(pt.x, pt.y);
+                            } else if (pt.x > box.x1 + 4.0) {
+                                ctx.moveTo(box.x1, box.cy);
+                                ctx.lineTo(Math.min(pt.x, box.x1 + 8.0), box.cy);
+                                ctx.lineTo(pt.x, pt.y);
+                            } else {
+                                const edgeY = pt.y < box.cy ? box.y0 : box.y1;
+                                ctx.moveTo(Math.max(box.x0 + 8.0, Math.min(box.x1 - 8.0, pt.x)), edgeY);
+                                ctx.lineTo(pt.x, pt.y);
+                            }
+                            ctx.stroke();
+                            ctx.beginPath();
+                            ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
+                            ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, 0.78 * alphaL);
+                            ctx.fill();
+                        }
+                    }
+                }
+            }
+        } else if (guides.kind === "radial") {
+            // Strictly 2D high-clarity adaptive Knowledge Wheel
+            const ringMeta = guides.ringMeta ?? [
+                { "r": 0.28, "label": "Core" },
+                { "r": 0.56, "label": "Links" },
+                { "r": 0.84, "label": "Notes" }
+            ];
+            const maxW = Number(guides.maxWheelR ?? 0.35);
+            const centerYNorm = Number(guides.centerY ?? 0.515);
+            const sectors = guides.sectors ?? [];
+            const c = proj(0.5, centerYNorm, 0.5);
+            const pxMax = maxW * Math.min(m.spanX, m.spanY) * root.zoom;
+
+            // 1. Crisp colored sector wedges & outer arc accents
+            for (let si = 0; si < sectors.length; ++si) {
+                const sec = sectors[si];
+                const scol = sec.colorIdx >= 0 ? root._autoThemedClusterColor(sec.colorIdx) : root.mutedTextColor;
+                const fillA = Math.min(0.11, ((si & 1) === 0 ? 0.068 : 0.032) * gBoost);
+                ctx.fillStyle = Qt.rgba(scol.r, scol.g, scol.b, fillA);
+                ctx.beginPath();
+                ctx.moveTo(c.x, c.y);
+                ctx.arc(c.x, c.y, pxMax * 0.98, sec.startAngle, sec.endAngle);
+                ctx.closePath();
+                ctx.fill();
+
+                // Vivid outer rim arc per sector so wheel structure reads instantly
+                ctx.lineWidth = Math.max(2.0, Math.min(4.0, 2.6 * Math.sqrt(root.zoom)));
+                ctx.strokeStyle = Qt.rgba(scol.r, scol.g, scol.b, Math.min(0.75, 0.52 * gBoost));
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, pxMax * 0.99, sec.startAngle + 0.015, Math.max(sec.startAngle + 0.02, sec.endAngle - 0.015));
+                ctx.stroke();
+            }
+
+            // 2. Soft core radial glow + crisp concentric guide rings
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, Math.max(8, pxMax * 0.14), 0, Math.PI * 2);
+            ctx.fillStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.14, 0.08 * gBoost));
+            ctx.fill();
+
+            ctx.setLineDash([4, 4]);
+            for (let ri = 0; ri < ringMeta.length; ++ri) {
+                const rm = ringMeta[ri];
+                const rnPx = Number(rm.r) * pxMax;
+                ctx.lineWidth = (ri === 0 || ri === ringMeta.length - 1) ? 1.15 : 0.95;
+                ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.42, (ri === 0 ? 0.34 : 0.25) * gBoost));
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, rnPx, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+
+            // 3. Sector spoke dividers
+            ctx.lineWidth = 0.9;
+            ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.34, 0.22 * gBoost));
+            for (let si = 0; si < sectors.length; ++si) {
+                const sec = sectors[si];
+                const edgePt = proj(0.5 + Math.cos(sec.startAngle) * maxW * 0.98, centerYNorm + Math.sin(sec.startAngle) * maxW * 0.98, 0.5);
+                ctx.beginPath();
+                ctx.moveTo(c.x, c.y);
+                ctx.lineTo(edgePt.x, edgePt.y);
+                ctx.stroke();
+            }
+            ctx.setLineDash([]);
+
+            // 4. High-contrast ring badge labels placed cleanly on diagonal ray & registered in placedBoxes
+            if (root.zoom >= 0.72) {
+                ctx.font = "bold 9px sans-serif";
+                const badgeAng = -Math.PI * 0.24; // clean upper-right diagonal away from 12-o'clock spoke seam!
+                const cosB = Math.cos(badgeAng);
+                const sinB = Math.sin(badgeAng);
+                for (let ri = 0; ri < ringMeta.length; ++ri) {
+                    const rm = ringMeta[ri];
+                    const rnPx = Number(rm.r) * pxMax;
+                    if (rnPx < 24)
+                        continue;
+                    const rx = c.x + cosB * rnPx;
+                    const ry = c.y + sinB * rnPx;
+                    if (ry < 58 || ry > height - 48 || rx < 28 || rx > width - 28)
+                        continue;
+                    const twR = ctx.measureText(rm.label).width;
+                    const bx0 = rx - twR * 0.5 - 5;
+                    const by0 = ry - 7;
+                    const bw = twR + 10;
+                    const bh = 14;
+                    placedBoxes.push({ "x0": bx0, "y0": by0, "x1": bx0 + bw, "y1": by0 + bh });
+                    roundedRectPath(bx0, by0, bw, bh, 4);
+                    ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.92);
+                    ctx.fill();
+                    ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.34);
+                    ctx.lineWidth = 0.85;
+                    ctx.stroke();
+                    ctx.fillStyle = Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.86);
+                    ctx.fillText(rm.label, rx - twR * 0.5, ry + 3);
+                }
+            }
+
+            // 5. Outer sector pills with crisp radial leader ticks (clamped & nudged below top mode bar)
+            if (root.zoom >= 0.70) {
+                for (let si = 0; si < Math.min(maxPills, sectors.length); ++si) {
+                    const sec = sectors[si];
+                    const ca = Math.cos(sec.midAngle);
+                    const sa = Math.sin(sec.midAngle);
+                    const rimPt = proj(0.5 + ca * (maxW * 0.99), centerYNorm + sa * (maxW * 0.99), 0.5);
+                    const lblPt = proj(0.5 + ca * (maxW * 1.11), centerYNorm + sa * (maxW * 1.11), 0.5);
+                    const col = sec.colorIdx >= 0 ? root._autoThemedClusterColor(sec.colorIdx) : root.mutedTextColor;
+                    const align = ca > 0.25 ? "left" : (ca < -0.25 ? "right" : "center");
+                    const box = drawPill(`${sec.label} · ${sec.count}`, lblPt.x, lblPt.y, col, 0.96, align, true);
+                    if (box) {
+                        const anchorX = align === "left" ? box.x0 : (align === "right" ? box.x1 : box.cx);
+                        ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.58);
+                        ctx.lineWidth = 1.05;
+                        ctx.beginPath();
+                        ctx.moveTo(rimPt.x, rimPt.y);
+                        ctx.lineTo(anchorX, box.cy);
+                        ctx.stroke();
+                    }
+                }
+            }
+        } else if (guides.kind === "timeline") {
+            // Strictly 2D high-clarity adaptive Chronological Swimlanes
+            const xLeft = Number(guides.xLeft ?? 0.20);
+            const xRight = Number(guides.xRight ?? 0.94);
+            const axisY = Number(guides.axisY ?? 0.84);
+            const lanes = guides.lanes ?? [];
+            const laneCount = lanes.length;
+            const bandH = laneCount > 1
+                ? Math.abs(proj(xLeft, lanes[1].normY, 0.5).y - proj(xLeft, lanes[0].normY, 0.5).y)
+                : Math.min(110, height * 0.26);
+            const pX0 = proj(xLeft - 0.015, 0.5, 0.5).x;
+            const pX1 = proj(xRight + 0.018, 0.5, 0.5).x;
+            const ribbonW = Math.max(20, pX1 - pX0);
+
+            // 1. Rounded swimlane ribbons, left accent bars, dashed tracks & high-contrast left-gutter pills
+            for (let li = 0; li < lanes.length; ++li) {
+                const ln = lanes[li];
+                const pA = proj(xLeft - 0.015, ln.normY, 0.5);
+                const pB = proj(xRight + 0.018, ln.normY, 0.5);
+                const col = ln.colorIdx >= 0 ? root._autoThemedClusterColor(ln.colorIdx) : acc;
+                const rTop = pA.y - bandH * 0.42;
+                const rH = Math.max(18, bandH * 0.84);
+
+                roundedRectPath(pX0, rTop, ribbonW, rH, 7);
+                ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, Math.min(0.11, ((li & 1) === 0 ? 0.068 : 0.032) * gBoost));
+                ctx.fill();
+
+                // Left color accent bar along each swimlane band
+                roundedRectPath(pX0, rTop + 3, 3.0, Math.max(10, rH - 6), 1.5);
+                ctx.fillStyle = Qt.rgba(col.r, col.g, col.b, Math.min(0.85, 0.62 * gBoost));
+                ctx.fill();
+
+                ctx.setLineDash([4, 4]);
+                ctx.lineWidth = 0.95;
+                ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, Math.min(0.42, 0.28 * gBoost));
+                ctx.beginPath();
+                ctx.moveTo(pA.x + 6, pA.y);
+                ctx.lineTo(pB.x, pB.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                const laneText = ln.count !== undefined ? `${ln.label} · ${ln.count}` : ln.label;
+                drawPill(laneText, pA.x - 8, pA.y, col, 0.96, "right", true);
+            }
+
+            // 2. Vertical dashed date gridlines
+            const ticks = guides.ticks ?? [];
+            const topLaneY = lanes.length > 0 ? Math.max(0.08, Number(lanes[0].normY) - 0.06) : 0.12;
+            ctx.setLineDash([3, 4]);
+            ctx.lineWidth = 0.85;
+            ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, Math.min(0.30, 0.20 * gBoost));
+            for (let ti = 0; ti < ticks.length; ++ti) {
+                const tk = ticks[ti];
+                const ptTop = proj(tk.normX, topLaneY, 0.5);
+                const ptBot = proj(tk.normX, axisY, 0.5);
+                ctx.beginPath();
+                ctx.moveTo(ptTop.x, ptTop.y);
+                ctx.lineTo(ptBot.x, ptBot.y);
+                ctx.stroke();
+            }
+            ctx.setLineDash([]);
+
+            // 3. Adaptive chronological activity density spark-bars above axis when vault has >= 18 notes
+            const dBins = guides.densityBins ?? [];
+            if (adaptive?.showDensityBars && dBins.length > 0) {
+                const axStart = proj(xLeft, axisY, 0.5);
+                const axEnd = proj(xRight, axisY, 0.5);
+                const spanPx = Math.max(20, axEnd.x - axStart.x);
+                const binW = spanPx / dBins.length;
+                for (let bi = 0; bi < dBins.length; ++bi) {
+                    const v = Number(dBins[bi] || 0);
+                    if (v <= 0.01)
+                        continue;
+                    const bh = Math.max(2.5, v * 15.0);
+                    ctx.fillStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.22 + v * 0.28);
+                    ctx.fillRect(axStart.x + bi * binW + 1, axStart.y - bh - 2, Math.max(2, binW - 2), bh);
+                }
+            }
+
+            // 4. Crisp bottom timeline axis & collision-free date pills
+            const axA = proj(xLeft - 0.012, axisY, 0.5);
+            const axB = proj(xRight + 0.015, axisY, 0.5);
+            ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.48);
+            ctx.lineWidth = 1.35;
+            ctx.beginPath();
+            ctx.moveTo(axA.x, axA.y);
+            ctx.lineTo(axB.x, axB.y);
+            ctx.stroke();
+
+            ctx.font = "bold 10px sans-serif";
+            let lastTickRight = -999;
+            for (let ti = 0; ti < ticks.length; ++ti) {
+                const tk = ticks[ti];
+                const pt = proj(tk.normX, axisY, 0.5);
+                ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.62);
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.moveTo(pt.x, pt.y - 4);
+                ctx.lineTo(pt.x, pt.y + 5);
+                ctx.stroke();
+
+                const tw = ctx.measureText(tk.label).width;
+                const tx = Math.max(6, Math.min(width - tw - 6, pt.x - tw * 0.5));
+                if (tx < lastTickRight + 8)
+                    continue;
+                lastTickRight = tx + tw;
+                const ty = Math.min(height - 46, pt.y + 18);
+                roundedRectPath(tx - 5, ty - 11, tw + 10, 15, 4);
+                ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.92);
+                ctx.fill();
+                ctx.fillStyle = Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b, 0.94);
+                ctx.fillText(tk.label, tx, ty);
+            }
+        }
+        root._lastGuidePillBoxes = placedBoxes;
+        ctx.restore();
+    }
 
     onHostOpenChanged: {
         if (!root.hostOpen) {
@@ -1787,7 +2787,7 @@ Item {
     }
 
     Component.onCompleted: {
-        if (root.default3DOnOpen && root.allow3D) {
+        if (root.default3DOnOpen && root.allow3D && root.activeModeSupports3D) {
             root.renderMode = "3d";
             root.autoRotate3D = !root._reduceAnimations;
         }
@@ -1864,11 +2864,11 @@ Item {
             const scBuf = root._screenScaleBuf;
             const zdBuf = root._screenDepthBuf;
             const zOrder = root._zOrderBuf;
-            const nxBuf = root._normXBuf;
-            const nyBuf = root._normYBuf;
-            const nx3Buf = root._norm3DXBuf || nxBuf;
-            const ny3Buf = root._norm3DYBuf || nyBuf;
-            const nz3Buf = root._norm3DZBuf || root._normZBuf;
+            const nxBuf = root._active2DXBuf || root._normXBuf;
+            const nyBuf = root._active2DYBuf || root._normYBuf;
+            const nx3Buf = root._active3DXBuf || root._norm3DXBuf || nxBuf;
+            const ny3Buf = root._active3DYBuf || root._norm3DYBuf || nyBuf;
+            const nz3Buf = root._active3DZBuf || root._norm3DZBuf || root._normZBuf;
             const focal3D = 3.15;
             const LUT_SCALE = 40.7436654315; // 256 / (2 * Math.PI)
             const motionMode = root.noteMotionMode;
@@ -1885,11 +2885,12 @@ Item {
                 && phX.length >= nLen && (motionMode === 2 || (motionMode === 1 && (activeCid >= 0 || activeSingle >= 0))));
             const driftTime = root._driftTime;
 
+            const cyaw = mode3D ? Math.cos(root.rotYaw) : 1.0;
+            const syaw = mode3D ? Math.sin(root.rotYaw) : 0.0;
+            const cpitch = mode3D ? Math.cos(root.rotPitch) : 1.0;
+            const spitch = mode3D ? Math.sin(root.rotPitch) : 0.0;
+
             if (mode3D) {
-                const cyaw = Math.cos(root.rotYaw);
-                const syaw = Math.sin(root.rotYaw);
-                const cpitch = Math.cos(root.rotPitch);
-                const spitch = Math.sin(root.rotPitch);
                 for (let i = 0; i < nLen; ++i) {
                     let x0 = (nx3Buf[i] - 0.5) * 2.0;
                     let y0 = (ny3Buf[i] - 0.5) * 2.0;
@@ -1925,58 +2926,7 @@ Item {
                 root._cachedProjDriftTime = driftTime;
                 root._cachedProjMotionMode = motionMode;
                 root._cachedProjMotionCid = activeCid;
-
-                // Equatorial horizon guide only (no circular radial gradient background — keeps flat single-color card background)
-                const gr = m.radius3D * 0.96 * root.zoom;
-                if (gr > 18 && gr < Math.max(width, height) * 4) {
-                    if (root.zoom < 2.2 && !(root._interacting3D && root.isPowerSaving)) {
-                        if (!root._trigCos64 || !root._trigSin64) {
-                            const c64 = new Float32Array(65);
-                            const s64 = new Float32Array(65);
-                            for (let s = 0; s <= 64; ++s) {
-                                const a = (s / 64) * Math.PI * 2;
-                                c64[s] = Math.cos(a) * 0.94;
-                                s64[s] = Math.sin(a) * 0.94;
-                            }
-                            root._trigCos64 = c64;
-                            root._trigSin64 = s64;
-                        }
-                        const tCos = root._trigCos64;
-                        const tSin = root._trigSin64;
-                        const ringFade = Math.max(0.0, Math.min(1.0, (2.2 - root.zoom) / 1.2));
-                        for (let half = 0; half < 2; ++half) {
-                            ctx.strokeStyle = half === 0
-                                ? Qt.rgba(acc.r, acc.g, acc.b, 0.045 * ringFade)
-                                : Qt.rgba(acc.r, acc.g, acc.b, 0.11 * ringFade);
-                            ctx.lineWidth = half === 0 ? 0.65 : 0.9;
-                            ctx.beginPath();
-                            let penDown = false;
-                            for (let s = 0; s <= 64; ++s) {
-                                const px0 = tCos[s];
-                                const pz0 = tSin[s];
-                                const rrx = px0 * cyaw - pz0 * syaw;
-                                const rrz1 = px0 * syaw + pz0 * cyaw;
-                                const rry = -rrz1 * spitch;
-                                const rrz = rrz1 * cpitch;
-                                const isFront = rrz >= 0;
-                                if ((half === 0 && isFront) || (half === 1 && !isFront)) {
-                                    penDown = false;
-                                    continue;
-                                }
-                                const rp = focal3D / Math.max(0.55, focal3D - rrz);
-                                const rsx = (m.cx + rrx * m.radius3D * rp) * root.zoom + root.panX;
-                                const rsy = (m.cy + rry * m.radius3D * rp) * root.zoom + root.panY;
-                                if (!penDown) {
-                                    ctx.moveTo(rsx, rsy);
-                                    penDown = true;
-                                } else {
-                                    ctx.lineTo(rsx, rsy);
-                                }
-                            }
-                            ctx.stroke();
-                        }
-                    }
-                }
+                root._cachedProjLayoutMode = root.layoutMode;
             } else {
                 const mulX = m.spanX * root.zoom;
                 const addX = m.originX * root.zoom + root.panX;
@@ -2008,7 +2958,10 @@ Item {
                 root._cachedProjDriftTime = driftTime;
                 root._cachedProjMotionMode = motionMode;
                 root._cachedProjMotionCid = activeCid;
+                root._cachedProjLayoutMode = root.layoutMode;
             }
+
+            root._drawModeSpatialGuides(ctx, width, height, m, acc, mode3D, cyaw, syaw, cpitch, spitch, focal3D);
 
             const eSrc = root._edgeSrcBuf;
             const eDst = root._edgeDstBuf;
@@ -2116,7 +3069,16 @@ Item {
                         const cSlot = cid >= 0 ? (cid % 12) : 12;
                         scratch[st * 13 + cSlot].push(x0, y0, x1, y1);
                     }
-                    const lineWidths = [0.45, 0.68, 0.98];
+                    const isCortexMode = root.multiModeEnabled && root.layoutMode === "cortex";
+                    const modeEdgeW = (isCortexMode && m.modeAdaptive)
+                        ? m.modeAdaptive.edgeWidthMul : 1.0;
+                    const lineWidths = isCortexMode
+                        ? [0.42 * modeEdgeW, 0.66 * modeEdgeW, 0.95 * modeEdgeW]
+                        : [0.48 * modeEdgeW, 0.76 * modeEdgeW, 1.12 * modeEdgeW];
+                    const useCortexCurved = isCortexMode && activeIdx < 0;
+                    const cCenterX = m.cx * root.zoom + root.panX;
+                    const cCenterY = m.cy * root.zoom + root.panY;
+                    const cortexAlphaCap = eLen > 300 ? 0.16 : 0.28;
                     for (let st = 0; st < 3; ++st) {
                         ctx.lineWidth = lineWidths[st];
                         const baseOff = st * 13;
@@ -2125,15 +3087,36 @@ Item {
                             const pLen = pts.length;
                             if (pLen === 0)
                                 continue;
-                            if (edgeCols && cSlot < edgeCols.length)
+                            if (isCortexMode && m.modeAdaptive && activeIdx < 0) {
+                                const rawC = cSlot < 12 ? root._autoThemedClusterColor(cSlot) : acc;
+                                const fogW = st === 0 ? 0.45 : (st === 1 ? 0.72 : 0.95);
+                                const baseA = st === 0 ? 0.08 : (st === 1 ? 0.13 : 0.19);
+                                const mc = root._mixColor(rawC, root.bgSurface, fogW);
+                                ctx.strokeStyle = Qt.rgba(mc.r, mc.g, mc.b, Math.min(cortexAlphaCap, baseA * m.modeAdaptive.edgeAlphaMul));
+                            } else if (edgeCols && cSlot < edgeCols.length) {
                                 ctx.strokeStyle = activeIdx >= 0 ? edgeCols[cSlot].dim[st] : edgeCols[cSlot].normal[st];
-                            else
+                            } else {
                                 ctx.strokeStyle = acc;
+                            }
                             ctx.beginPath();
                             let segs = 0;
                             for (let p = 0; p < pLen; p += 4) {
-                                ctx.moveTo(pts[p], pts[p + 1]);
-                                ctx.lineTo(pts[p + 2], pts[p + 3]);
+                                const px0 = pts[p], py0 = pts[p + 1], px1 = pts[p + 2], py1 = pts[p + 3];
+                                ctx.moveTo(px0, py0);
+                                if (useCortexCurved) {
+                                    const mx = (px0 + px1) * 0.5;
+                                    const my = (py0 + py1) * 0.5;
+                                    const lenEst = Math.abs(px1 - px0) + Math.abs(py1 - py0);
+                                    const dxC = mx - cCenterX;
+                                    const dyC = my - cCenterY;
+                                    const dC = Math.sqrt(dxC * dxC + dyC * dyC);
+                                    const bow = Math.min(26.0, lenEst * 0.14);
+                                    const archY = Math.min(18.0, lenEst * 0.07);
+                                    const invD = dC > 4.0 ? (bow / dC) : 0.0;
+                                    ctx.quadraticCurveTo(mx + dxC * invD, my + dyC * invD - archY, px1, py1);
+                                } else {
+                                    ctx.lineTo(px1, py1);
+                                }
                                 segs += 1;
                                 if (segs === 256) {
                                     ctx.stroke();
@@ -2147,9 +3130,19 @@ Item {
                     }
                 }
             } else {
+                const isCustom2D = root.multiModeEnabled && (root.layoutMode === "radial" || root.layoutMode === "timeline");
+                const modeAdaptive2D = isCustom2D ? (m.modeAdaptive ?? root._modeAdaptiveProfile()) : null;
                 if (root.isLocal) {
                     ctx.lineWidth = root.compact ? 0.70 : 0.95;
                     ctx.strokeStyle = activeIdx >= 0 ? root._edgeLocalDimCol2D : root._edgeLocalCol2D;
+                } else if (isCustom2D && modeAdaptive2D) {
+                    ctx.lineWidth = Math.max(0.55, Math.min(1.65, 0.78 * modeAdaptive2D.edgeWidthMul));
+                    if (activeIdx >= 0) {
+                        ctx.strokeStyle = Qt.rgba(acc.r, acc.g, acc.b, 0.08);
+                    } else {
+                        const mixE = root._mixColor(acc, muted, 0.82);
+                        ctx.strokeStyle = Qt.rgba(mixE.r, mixE.g, mixE.b, Math.min(0.52, 0.21 * modeAdaptive2D.edgeAlphaMul));
+                    }
                 } else {
                     ctx.lineWidth = root.compact ? 0.36 : 0.54;
                     ctx.strokeStyle = activeIdx >= 0 ? root._edgeDimCol2D : root._edgeBaseCol2D;
@@ -2158,6 +3151,10 @@ Item {
                     ? (root.isPowerSaving ? 16.0 : 9.0)
                     : (root.isPowerSaving ? 2.25 : 0.6);
                 const thinDuringMotion = interacting2D && activeIdx >= 0 && eLen > 1200;
+                const curvedTimeline = !mode3D && root.multiModeEnabled && root.layoutMode === "timeline" && eLen <= 900 && !interacting2D;
+                const curvedRadial = !mode3D && root.multiModeEnabled && root.layoutMode === "radial" && eLen <= 900 && !interacting2D;
+                const radCenterX = (m.originX + 0.5 * m.spanX) * root.zoom + root.panX;
+                const radCenterY = (m.originY + Number(root._layoutGuides?.centerY ?? 0.5) * m.spanY) * root.zoom + root.panY;
                 ctx.beginPath();
                 let edgeSegs = 0;
                 for (let e = 0; e < eLen; ++e) {
@@ -2181,7 +3178,17 @@ Item {
                     if (edx * edx + edy * edy < minLen2)
                         continue;
                     ctx.moveTo(x0, y0);
-                    ctx.lineTo(x1, y1);
+                    if (curvedTimeline) {
+                        const maxArch = eLen > 120 ? 40 : 58;
+                        const archH = Math.min(maxArch, Math.max(10, Math.abs(edx) * (eLen > 120 ? 0.16 : 0.22)));
+                        ctx.quadraticCurveTo((x0 + x1) * 0.5, Math.min(y0, y1) - archH, x1, y1);
+                    } else if (curvedRadial) {
+                        const midX = (x0 + x1) * 0.5;
+                        const midY = (y0 + y1) * 0.5;
+                        ctx.quadraticCurveTo(midX * 0.62 + radCenterX * 0.38, midY * 0.62 + radCenterY * 0.38, x1, y1);
+                    } else {
+                        ctx.lineTo(x1, y1);
+                    }
                     edgeSegs += 1;
                     if (edgeSegs === 384) {
                         ctx.stroke();
@@ -2211,8 +3218,30 @@ Item {
                         const tIdx = eDst[e];
                         if (hasVisMask && (visMask[sIdx] === 0 || visMask[tIdx] === 0))
                             continue;
-                        ctx.moveTo(sxBuf[sIdx], syBuf[sIdx]);
-                        ctx.lineTo(sxBuf[tIdx], syBuf[tIdx]);
+                        const x0 = sxBuf[sIdx], y0 = syBuf[sIdx];
+                        const x1 = sxBuf[tIdx], y1 = syBuf[tIdx];
+                        ctx.moveTo(x0, y0);
+                        if (!mode3D && root.multiModeEnabled && root.layoutMode === "timeline") {
+                            ctx.quadraticCurveTo((x0 + x1) * 0.5, Math.min(y0, y1) - Math.min(64, Math.max(14, Math.abs(x1 - x0) * 0.24)), x1, y1);
+                        } else if (!mode3D && root.multiModeEnabled && root.layoutMode === "radial") {
+                            const rcx = (m.originX + 0.5 * m.spanX) * root.zoom + root.panX;
+                            const rcy = (m.originY + 0.5 * m.spanY) * root.zoom + root.panY;
+                            ctx.quadraticCurveTo(((x0 + x1) * 0.5) * 0.62 + rcx * 0.38, ((y0 + y1) * 0.5) * 0.62 + rcy * 0.38, x1, y1);
+                        } else if (mode3D && root.multiModeEnabled && root.layoutMode === "cortex") {
+                            const mx = (x0 + x1) * 0.5;
+                            const my = (y0 + y1) * 0.5;
+                            const cX = m.cx * root.zoom + root.panX;
+                            const cY = m.cy * root.zoom + root.panY;
+                            const lenEst = Math.abs(x1 - x0) + Math.abs(y1 - y0);
+                            const dxC = mx - cX;
+                            const dyC = my - cY;
+                            const dC = Math.sqrt(dxC * dxC + dyC * dyC);
+                            const bow = Math.min(26.0, lenEst * 0.14);
+                            const invD = dC > 4.0 ? (bow / dC) : 0.0;
+                            ctx.quadraticCurveTo(mx + dxC * invD, my + dyC * invD - Math.min(18.0, lenEst * 0.07), x1, y1);
+                        } else {
+                            ctx.lineTo(x1, y1);
+                        }
                         hiSegs += 1;
                     }
                 } else {
@@ -2235,6 +3264,10 @@ Item {
             // 3. Draw nodes (depth-sorted lit 3D spheres in 3D, fast color-bucketed in 2D)
             const scaleR = root._zoomRadiusScale(root.zoom);
             const scaleMul = m.sizeScale * scaleR;
+            const customNodeMode = root.multiModeEnabled && root.layoutMode !== "constellation";
+            const minModeR = (customNodeMode && m.modeAdaptive)
+                ? (m.modeAdaptive.minNodePx * Math.min(1.0, root.zoom))
+                : 0.0;
             const baseRadBuf = root._baseRadBuf;
             const curPath = root.currentPath;
             const hasCurPath = curPath.length > 0;
@@ -2258,11 +3291,12 @@ Item {
                     }
                 }
                 const useTwoStrataNodes = root._ultraFast3DPass;
-                const fastDotMaxR = root._fast3DPass ? 1.85 : 1.10;
+                const fastDotMaxR = root._fast3DPass ? 2.40 : 1.10;
                 const zMins = useTwoStrataNodes ? [-99.0, 0.12] : [-99.0, -0.22, 0.28];
                 const zMaxs = useTwoStrataNodes ? [0.12, 99.0] : [-0.22, 0.28, 99.0];
                 const strataCount = zMins.length;
-                if (!root.isLocal && activeIdx < 0) {
+                const promoteAllCortexSparse = customNodeMode && root.layoutMode === "cortex" && nLen <= 48 && activeIdx < 0;
+                if (!root.isLocal && activeIdx < 0 && !promoteAllCortexSparse) {
                     // Pass 0 (3D Fast): batched color-bucket fills with pre-baked depth fog (2 strata under motion/Power-Saver, 3 settled)
                     const buckets = root._staticColorBuckets;
                     for (let st = 0; st < strataCount; ++st) {
@@ -2290,7 +3324,7 @@ Item {
                                 const py = syBuf[ni];
                                 if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
                                     continue;
-                                const r = baseRadBuf[ni] * scaleMul * scBuf[ni];
+                                const r = Math.max(minModeR * scBuf[ni], baseRadBuf[ni] * scaleMul * scBuf[ni]);
                                 if (r <= fastDotMaxR) {
                                     ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
                                 } else {
@@ -2300,12 +3334,23 @@ Item {
                                 queued += 1;
                                 if (queued === 512) {
                                     ctx.fill();
+                                    if (customNodeMode && root.layoutMode === "cortex" && nLen <= 400 && !root._interacting3D) {
+                                        ctx.lineWidth = 0.75;
+                                        ctx.strokeStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.68);
+                                        ctx.stroke();
+                                    }
                                     ctx.beginPath();
                                     queued = 0;
                                 }
                             }
-                            if (queued > 0)
+                            if (queued > 0) {
                                 ctx.fill();
+                                if (customNodeMode && root.layoutMode === "cortex" && nLen <= 400 && !root._interacting3D) {
+                                    ctx.lineWidth = 0.75;
+                                    ctx.strokeStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.68);
+                                    ctx.stroke();
+                                }
+                            }
                         }
                     }
                     const hubs = root._fgHubIndices;
@@ -2395,15 +3440,18 @@ Item {
                     const dimmed = (activeIdx >= 0 && !isHovered && !isNeighbor && !isCurrent);
                     const depthScale = scBuf[i];
                     const depthNorm = Math.max(0.0, Math.min(1.0, (zdBuf[i] + 1.0) * 0.5));
-                    const depthFade = 0.34 + depthNorm * 0.66;
-                    const r = root._nodeRadius(n, m.sizeScale) * scaleR * depthScale * (isHovered ? 1.22 : 1.0);
+                    const isCortex3D = customNodeMode && root.layoutMode === "cortex";
+                    const depthFade = isCortex3D ? (0.50 + depthNorm * 0.50) : (0.34 + depthNorm * 0.66);
+                    const r = Math.max(minModeR * depthScale, root._nodeRadius(n, m.sizeScale) * scaleR * depthScale) * (isHovered ? 1.22 : 1.0);
                     const cached = root.resolvedNodeColors[i];
                     const rawNodeColor = cached ? cached.base : acc;
                     const nodeColor = (isHovered || isCurrent)
                         ? rawNodeColor
-                        : root._mixColor(rawNodeColor, root.bgSurface, 0.36 + depthNorm * 0.64);
+                        : root._mixColor(rawNodeColor, root.bgSurface, isCortex3D ? (0.52 + depthNorm * 0.48) : (0.36 + depthNorm * 0.64));
 
-                    const showHalo = !dimmed && (isHovered || isCurrent || isCenter || (!root.compact && isTagHub && root.zoom >= 1.2));
+                    const showHalo = !dimmed && (isHovered || isCurrent || isCenter
+                        || (!root.compact && isTagHub && root.zoom >= 1.2)
+                        || (promoteAllCortexSparse && depthNorm > 0.35));
                     if (showHalo) {
                         ctx.beginPath();
                         ctx.arc(ptx, pty, r + (isHovered ? 2.0 : (isTagHub ? 1.3 : 1.2)) * Math.min(1.8, Math.sqrt(scaleR)) * depthScale, 0, Math.PI * 2);
@@ -2472,7 +3520,7 @@ Item {
                 } else {
                     fgList.length = 0;
                 }
-                const fastDotMaxR2D = fast2DPass ? 2.1 : 1.15;
+                const fastDotMaxR2D = fast2DPass ? 2.25 : 1.15;
                 if (!root.isLocal && activeIdx < 0) {
                     const buckets = root._staticColorBuckets;
                     for (let bk = 0; bk < buckets.length; ++bk) {
@@ -2492,7 +3540,7 @@ Item {
                             const py = syBuf[ni];
                             if (px < -cullPad || px > width + cullPad || py < -cullPad || py > height + cullPad)
                                 continue;
-                            const r = (baseRadBuf ? baseRadBuf[ni] : 1.0) * scaleMul;
+                            const r = Math.max(minModeR, (baseRadBuf ? baseRadBuf[ni] : 1.0) * scaleMul);
                             if (r <= fastDotMaxR2D) {
                                 ctx.rect(px - r, py - r, r * 2.0, r * 2.0);
                             } else {
@@ -2502,12 +3550,23 @@ Item {
                             queued += 1;
                             if (queued === 512) {
                                 ctx.fill();
+                                if (customNodeMode && nLen <= 400 && !interacting2D) {
+                                    ctx.lineWidth = nLen <= 120 ? 0.90 : 0.70;
+                                    ctx.strokeStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.78);
+                                    ctx.stroke();
+                                }
                                 ctx.beginPath();
                                 queued = 0;
                             }
                         }
-                        if (queued > 0)
+                        if (queued > 0) {
                             ctx.fill();
+                            if (customNodeMode && nLen <= 400 && !interacting2D) {
+                                ctx.lineWidth = nLen <= 120 ? 0.90 : 0.70;
+                                ctx.strokeStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.78);
+                                ctx.stroke();
+                            }
+                        }
                     }
                     const hubs = root._fgHubIndices;
                     for (let h = 0; h < hubs.length; ++h) {
@@ -2582,7 +3641,7 @@ Item {
                     const baseR = (hasCurNode && i === curNodeIdx)
                         ? curBaseR
                         : ((baseRadBuf && i < baseRadBuf.length) ? baseRadBuf[i] : root._nodeRadius(n, 1.0));
-                    const r = baseR * scaleMul * (isHovered ? 1.22 : 1.0);
+                    const r = Math.max(minModeR, baseR * scaleMul) * (isHovered ? 1.22 : 1.0);
                     const cached = root.resolvedNodeColors[i] || {
                         "base": acc,
                         "deg2": Qt.rgba(acc.r, acc.g, acc.b, 0.90),
@@ -2639,6 +3698,19 @@ Item {
             // 4. Draw labels (unified 2D/3D priority collection with screen-space collision avoidance, font/width caching & motion throttling)
             const interactingLabels = root._zoomInteracting || root._panInteracting || root._zoomGlideActive || (mode3D && root._interacting3D);
             const degBufLbl = root._nodeDegBuf;
+            const customLabelMode = root.multiModeEnabled && root.layoutMode !== "constellation";
+            const modeAdaptiveLbl = customLabelMode ? (m.modeAdaptive ?? root._modeAdaptiveProfile()) : null;
+            let adaptiveHubDeg = 15;
+            if (customLabelMode && degBufLbl && degBufLbl.length >= nLen) {
+                let maxDegL = 0;
+                for (let di = 0; di < nLen; ++di) {
+                    if (degBufLbl[di] > maxDegL)
+                        maxDegL = degBufLbl[di];
+                }
+                adaptiveHubDeg = nLen <= 80
+                    ? Math.max(2, Math.ceil(maxDegL * 0.52))
+                    : (nLen <= 220 ? Math.max(4, Math.ceil(maxDegL * 0.55)) : Math.max(8, Math.ceil(maxDegL * 0.60)));
+            }
             const labelList = [];
             for (let i = 0; i < nLen; ++i) {
                 if (hasVisMask && visMask[i] === 0)
@@ -2650,7 +3722,8 @@ Item {
                 const n = nodes[i];
                 const isHovered = (i === activeIdx);
                 const isCurrent = (curNodeIdx >= 0 && i === curNodeIdx);
-                if (mode3D && !isHovered && !isCurrent && zdBuf[i] < -0.55)
+                const depthCullZ = (customLabelMode && nLen <= 48) ? -0.92 : -0.55;
+                if (mode3D && !isHovered && !isCurrent && zdBuf[i] < depthCullZ)
                     continue;
                 const isTagHub = Boolean(n.isTagNode);
                 if (interactingLabels) {
@@ -2660,7 +3733,7 @@ Item {
                 }
                 const isNeighbor = Boolean(activeNeighbors && activeNeighbors[i]);
                 const deg = degBufLbl && i < degBufLbl.length ? degBufLbl[i] : Number(n.degree ?? 0);
-                const isHub = isTagHub || Boolean(n.isHub) || deg >= 8;
+                const isHub = isTagHub || Boolean(n.isHub) || deg >= (customLabelMode ? adaptiveHubDeg : 8);
                 let show = false;
                 if (root.isLocal) {
                     show = root.compact
@@ -2669,7 +3742,12 @@ Item {
                 } else if (root.compact) {
                     show = isHovered || (isTagHub && root.zoom >= 1.35) || (root.zoom >= 2.2 && (isCurrent || isNeighbor || isHub)) || root.zoom >= 4.0;
                 } else if (activeIdx >= 0) {
-                    show = isHovered || isNeighbor || isTagHub || deg >= 15;
+                    show = isHovered || isNeighbor || isTagHub || deg >= (customLabelMode ? adaptiveHubDeg : 15);
+                } else if (customLabelMode && modeAdaptiveLbl) {
+                    show = (isCurrent || isTagHub || modeAdaptiveLbl.autoLabelAll || deg >= adaptiveHubDeg
+                        || (root.zoom >= 1.45 && isHub)
+                        || (root.zoom >= 1.90 && deg >= 2)
+                        || root.zoom >= 2.45);
                 } else {
                     show = (isCurrent || isTagHub || deg >= 15 || nodes.length <= 36
                         || (root.zoom >= 1.65 && isHub)
@@ -2681,7 +3759,13 @@ Item {
             }
             if (labelList.length > 1) {
                 if (mode3D) {
-                    labelList.sort((a, b) => zdBuf[b] - zdBuf[a]);
+                    labelList.sort((a, b) => {
+                        const pa = (a === activeIdx ? 2 : (a === curNodeIdx ? 1 : 0));
+                        const pb = (b === activeIdx ? 2 : (b === curNodeIdx ? 1 : 0));
+                        if (pa !== pb)
+                            return pb - pa;
+                        return zdBuf[b] - zdBuf[a];
+                    });
                 } else {
                     labelList.sort((a, b) => {
                         const sa = (a === activeIdx ? 1000000 : 0) + (a === curNodeIdx ? 500000 : 0)
@@ -2692,10 +3776,14 @@ Item {
                     });
                 }
             }
-            const placedLabels = [];
-            const maxLabels = mode3D
-                ? (interactingLabels ? 18 : 48)
-                : (interactingLabels ? 18 : 56);
+            const placedLabels = (root._lastGuidePillBoxes && root._lastGuidePillBoxes.length > 0)
+                ? root._lastGuidePillBoxes.slice()
+                : [];
+            const maxLabels = customLabelMode && modeAdaptiveLbl
+                ? (interactingLabels ? 16 : modeAdaptiveLbl.maxLabels)
+                : (mode3D
+                    ? (interactingLabels ? 18 : 48)
+                    : (interactingLabels ? 18 : 56));
             let drawnLabels = 0;
             let lastFontStr = "";
             const lwCache = root._labelWidthCache;
@@ -2708,7 +3796,7 @@ Item {
                 const isHovered = (i === activeIdx);
                 const isCurrent = (curNodeIdx >= 0 && i === curNodeIdx);
                 if (!isHovered && !isCurrent && drawnLabels >= maxLabels)
-                    break;
+                    continue;
                 const isTagHub = Boolean(n.isTagNode);
                 const depthScale = mode3D ? scBuf[i] : 1.0;
                 const depthFade = mode3D ? Math.max(0.38, Math.min(1.0, 0.78 + zdBuf[i] * 0.34)) : 1.0;
@@ -2766,8 +3854,8 @@ Item {
                     placedLabels.push({ "x0": lx - 4, "y0": ly - fontPx - 2, "x1": lx + textW + 4, "y1": ly + 4 });
                 }
 
-                if (isHovered || isTagHub) {
-                    ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, isHovered ? 0.92 : 0.76);
+                if (isHovered || isTagHub || customLabelMode) {
+                    ctx.fillStyle = Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, isHovered ? 0.92 : (customLabelMode ? 0.74 : 0.76));
                     ctx.fillRect(lx - 5, ly - fontPx, textW + 10, fontPx + 5);
                 }
 
@@ -3151,13 +4239,22 @@ Item {
                 root.scheduleMotionPaint();
             } else if (root.draggedIndex >= 0 && root.draggedIndex < root.nodePositions.length) {
                 const norm = root._normalizedFromScreen(mouse.x, mouse.y);
-                const prev = root.nodePositions[root.draggedIndex];
-                const ndx = norm.x - prev.x;
-                const ndy = norm.y - prev.y;
-                root.nodePositions[root.draggedIndex] = { "x": norm.x, "y": norm.y, "z": prev.z ?? 0.5 };
-                if (root._normXBuf && root.draggedIndex < root._normXBuf.length) {
-                    root._normXBuf[root.draggedIndex] = norm.x;
-                    root._normYBuf[root.draggedIndex] = norm.y;
+                const prevX = (root._active2DXBuf && root.draggedIndex < root._active2DXBuf.length)
+                    ? root._active2DXBuf[root.draggedIndex] : root.nodePositions[root.draggedIndex].x;
+                const prevY = (root._active2DYBuf && root.draggedIndex < root._active2DYBuf.length)
+                    ? root._active2DYBuf[root.draggedIndex] : root.nodePositions[root.draggedIndex].y;
+                const ndx = norm.x - prevX;
+                const ndy = norm.y - prevY;
+                if (root.layoutMode === "constellation") {
+                    root.nodePositions[root.draggedIndex] = { "x": norm.x, "y": norm.y, "z": root.nodePositions[root.draggedIndex].z ?? 0.5 };
+                    if (root._normXBuf && root.draggedIndex < root._normXBuf.length) {
+                        root._normXBuf[root.draggedIndex] = norm.x;
+                        root._normYBuf[root.draggedIndex] = norm.y;
+                    }
+                }
+                if (root._active2DXBuf && root.draggedIndex < root._active2DXBuf.length) {
+                    root._active2DXBuf[root.draggedIndex] = norm.x;
+                    root._active2DYBuf[root.draggedIndex] = norm.y;
                 }
 
                 const neighbors = root._neighborsFor(root.draggedIndex);
@@ -3166,13 +4263,22 @@ Item {
                     for (let k = 0; k < nKeys.length; ++k) {
                         const nIdx = Number(nKeys[k]);
                         if (nIdx >= 0 && nIdx < root.nodePositions.length && nIdx !== root.draggedIndex) {
-                            const np = root.nodePositions[nIdx];
-                            const nx = Math.max(0.03, Math.min(0.97, np.x + ndx * 0.22));
-                            const ny = Math.max(0.03, Math.min(0.97, np.y + ndy * 0.22));
-                            root.nodePositions[nIdx] = { "x": nx, "y": ny, "z": np.z ?? 0.5 };
-                            if (root._normXBuf && nIdx < root._normXBuf.length) {
-                                root._normXBuf[nIdx] = nx;
-                                root._normYBuf[nIdx] = ny;
+                            const npX = (root._active2DXBuf && nIdx < root._active2DXBuf.length)
+                                ? root._active2DXBuf[nIdx] : root.nodePositions[nIdx].x;
+                            const npY = (root._active2DYBuf && nIdx < root._active2DYBuf.length)
+                                ? root._active2DYBuf[nIdx] : root.nodePositions[nIdx].y;
+                            const nx = Math.max(0.03, Math.min(0.97, npX + ndx * 0.22));
+                            const ny = Math.max(0.03, Math.min(0.97, npY + ndy * 0.22));
+                            if (root.layoutMode === "constellation") {
+                                root.nodePositions[nIdx] = { "x": nx, "y": ny, "z": root.nodePositions[nIdx].z ?? 0.5 };
+                                if (root._normXBuf && nIdx < root._normXBuf.length) {
+                                    root._normXBuf[nIdx] = nx;
+                                    root._normYBuf[nIdx] = ny;
+                                }
+                            }
+                            if (root._active2DXBuf && nIdx < root._active2DXBuf.length) {
+                                root._active2DXBuf[nIdx] = nx;
+                                root._active2DYBuf[nIdx] = ny;
                             }
                         }
                     }
@@ -3245,6 +4351,90 @@ Item {
         }
     }
 
+    // Top-center 5-Mode Layout Switcher Bar (Expanded Main Workspace Vault Graph ONLY; leaves corner pan/orbit zones clear)
+    Rectangle {
+        id: nexusGraphLayoutModeBar
+        objectName: "nexusGraphLayoutModeBar"
+        readonly property real _rightLimit: graphFilterHud.visible
+            ? (graphFilterHud.x - 8)
+            : (root.width - 10)
+        visible: root.multiModeEnabled && root.width >= 380 && (!root._filterPanelOpen || root.width >= 560)
+        x: Math.max(84, Math.min(Math.round((root.width - width) * 0.5), Math.round(_rightLimit - width)))
+        y: 10
+        z: 20
+        readonly property bool showLabels: root.width >= 760
+        implicitWidth: modeBarRow.implicitWidth + 6
+        implicitHeight: 28
+        radius: 8
+        color: Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
+        border.width: 1
+        border.color: root.borderSubtle
+
+        RowLayout {
+            id: modeBarRow
+            anchors.centerIn: parent
+            spacing: 2
+
+            Repeater {
+                model: [
+                    { "id": "constellation", "label": "Constellation", "icon": "hub" },
+                    { "id": "cortex", "label": "Cortex", "icon": "psychology" },
+                    { "id": "radial", "label": "Radial", "icon": "donut_large" },
+                    { "id": "timeline", "label": "Timeline", "icon": "timeline" }
+                ]
+                delegate: Rectangle {
+                    id: layoutModePill
+                    required property var modelData
+                    readonly property bool active: root.layoutMode === modelData.id
+                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: nexusGraphLayoutModeBar.showLabels
+                        ? (layoutPillContent.implicitWidth + 14)
+                        : 26
+                    radius: 6
+                    color: active ? root.accentColor : "transparent"
+
+                    Row {
+                        id: layoutPillContent
+                        anchors.centerIn: parent
+                        spacing: 4
+                        MaterialSymbol {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: layoutModePill.modelData.icon
+                            iconSize: 13
+                            color: layoutModePill.active
+                                ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                                : root.subtextColor
+                        }
+                        StyledText {
+                            visible: nexusGraphLayoutModeBar.showLabels
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: layoutModePill.modelData.label
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: layoutModePill.active
+                                ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
+                                : root.subtextColor
+                        }
+                    }
+
+                    MouseArea {
+                        id: layoutModeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.setLayoutMode(layoutModePill.modelData.id)
+                    }
+
+                    StyledToolTip {
+                        useParentHover: false
+                        extraVisibleCondition: layoutModeMouse.containsMouse && !nexusGraphLayoutModeBar.showLabels
+                        text: layoutModePill.modelData.label
+                    }
+                }
+            }
+        }
+    }
+
     // Top-right collapsible Graph Filter / Search / Folder Color / Saved Presets HUD (expanded Vault Graph only)
     ColumnLayout {
         id: graphFilterHud
@@ -3297,33 +4487,6 @@ Item {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root._filterPanelOpen = !root._filterPanelOpen
-                }
-            }
-
-            Rectangle {
-                implicitWidth: colorModeTxt.implicitWidth + 12
-                implicitHeight: 26
-                radius: 6
-                color: root.colorByMode === "folder"
-                    ? root.accentColor
-                    : Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.90)
-                border.width: root.colorByMode === "folder" ? 0 : 1
-                border.color: root.borderSubtle
-
-                StyledText {
-                    id: colorModeTxt
-                    anchors.centerIn: parent
-                    text: root.colorByMode === "folder" ? "By Folder" : "By Cluster"
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    color: root.colorByMode === "folder"
-                        ? (Appearance.colors?.colOnPrimary ?? "#0b1114")
-                        : root.subtextColor
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.colorByMode = (root.colorByMode === "cluster" ? "folder" : "cluster")
                 }
             }
         }
@@ -3565,7 +4728,7 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: mouse => {
                                     if (mouse.button === Qt.RightButton && root.workspace?.nexus) {
-                                        root.workspace.nexus.deleteGraphPreset(index);
+                                        root.workspace.nexus.deleteGraphPreset(String(modelData?.name ?? ""));
                                     } else {
                                         root.applyFilterPreset(modelData);
                                     }
@@ -3597,6 +4760,7 @@ Item {
                                     nx.saveGraphPreset({
                                         "name": name,
                                         "renderMode": root.renderMode,
+                                        "layoutMode": root.layoutMode,
                                         "zoom": root.zoom,
                                         "panX": root.panX,
                                         "panY": root.panY,
@@ -3618,6 +4782,71 @@ Item {
         }
     }
 
+    // Bottom-left Compact Mode & Node Insight Pill (Expanded Main Workspace Vault Graph ONLY)
+    Rectangle {
+        id: nexusGraphInsightPill
+        objectName: "nexusGraphInsightPill"
+        visible: root.multiModeEnabled && root.width >= 420 && insightTxt.text.length > 0
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: 10
+        z: 20
+        readonly property int maxAllowedWidth: Math.max(120, Math.round(root.width - zoomControlsBar.width - 36))
+        implicitWidth: Math.min(maxAllowedWidth, insightRow.implicitWidth + 16)
+        implicitHeight: 24
+        radius: 6
+        color: Qt.rgba(root.bgSurface.r, root.bgSurface.g, root.bgSurface.b, 0.88)
+        border.width: 1
+        border.color: root.borderSubtle
+
+        RowLayout {
+            id: insightRow
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 14, implicitWidth)
+            spacing: 5
+            MaterialSymbol {
+                text: GraphLayouts.MODE_META[root.layoutMode]?.icon ?? "hub"
+                iconSize: 12
+                color: root.accentColor
+            }
+            StyledText {
+                id: insightTxt
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                elide: Text.ElideRight
+                text: {
+                    const g = root.graphData;
+                    const nodes = g?.nodes ?? [];
+                    const idx = root.hoveredIndex >= 0 ? root.hoveredIndex : root._focusedNodeIndex;
+                    if (idx >= 0 && idx < nodes.length) {
+                        const n = nodes[idx];
+                        const title = String(n?.title ?? "");
+                        const folder = String(n?.folder ?? n?.group ?? (n?.isTagNode ? "Tag" : "Root"));
+                        const inD = Number(n?.inDegree ?? 0);
+                        const outD = Number(n?.outDegree ?? 0);
+                        const deg = Number(n?.degree ?? (inD + outD));
+                        return (inD > 0 || outD > 0)
+                            ? `${title} · ${folder} · ${inD} in / ${outD} out`
+                            : `${title} · ${folder} · ${deg} links`;
+                    }
+                    const nCount = nodes.length;
+                    const eCount = root.resolvedEdges.length;
+                    const gd = root._layoutGuides;
+                    if (root.layoutMode === "cortex")
+                        return `Cortex · ${(gd?.lobes ?? []).length} lobes · ${nCount} notes`;
+                    if (root.layoutMode === "radial")
+                        return `Radial · ${(gd?.sectors ?? []).length} sectors · ${nCount} notes`;
+                    if (root.layoutMode === "timeline")
+                        return `Timeline · ${(gd?.lanes ?? []).length} lanes · ${nCount} notes`;
+                    return `Constellation · ${nCount} notes · ${eCount} links`;
+                }
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                color: root.textColor
+            }
+        }
+    }
+
     // Floating 2D/3D Switcher (Expanded Vault Graph) + Auto Orbit + Deep Zoom Controls
     RowLayout {
         id: zoomControlsBar
@@ -3626,17 +4855,47 @@ Item {
         anchors.margins: root.compact ? 4 : 10
         spacing: 4
         visible: root.width > 120 && root.height > 90
-        opacity: (!root.compact || root.canvasHovered || zoomOutMouse.containsMouse || zoomResetMouse.containsMouse || zoomInMouse.containsMouse) ? 1.0 : 0.0
+        readonly property bool _zoomDirectHovered: !root.compact
+            || root.canvasHovered
+            || zoomBarHover.hovered
+            || zoomOutMouse.containsMouse
+            || zoomResetMouse.containsMouse
+            || zoomInMouse.containsMouse
+        property bool _zoomGraceHold: false
+        readonly property bool _zoomRevealed: _zoomDirectHovered || _zoomGraceHold
+        opacity: _zoomRevealed ? 1.0 : 0.0
+
+        on_ZoomDirectHoveredChanged: {
+            if (_zoomDirectHovered) {
+                zoomControlsHideTimer.stop();
+                _zoomGraceHold = true;
+            } else {
+                zoomControlsHideTimer.restart();
+            }
+        }
+
+        Timer {
+            id: zoomControlsHideTimer
+            interval: 850
+            repeat: false
+            onTriggered: zoomControlsBar._zoomGraceHold = false
+        }
+
+        HoverHandler {
+            id: zoomBarHover
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.Stylus
+        }
+
         Behavior on opacity {
             enabled: root.hostOpen && root.hostSettled && Appearance.animationsEnabled
-            NumberAnimation { duration: 150 }
+            NumberAnimation { duration: 180 }
         }
 
         // Optional 3D slow auto-orbit pill
         Rectangle {
             id: autoOrbitToggle
             objectName: "nexusGraphAutoOrbitToggle"
-            visible: root.allow3D && root.is3D
+            visible: root.activeModeSupports3D && root.is3D
             implicitWidth: autoOrbitRow.implicitWidth + 12
             implicitHeight: 24
             radius: 6
@@ -3682,11 +4941,11 @@ Item {
             }
         }
 
-        // 2D | 3D Mode Switcher (only shown on expanded full-page Vault Graph)
+        // 2D | 3D Mode Switcher (shown only when active graph mode supports both 2D and 3D)
         Rectangle {
             id: renderModeSwitcher
             objectName: "nexusGraphRenderModeSwitcher"
-            visible: root.allow3D
+            visible: root.showRenderModeToggle
             implicitWidth: 66
             implicitHeight: 24
             radius: 6

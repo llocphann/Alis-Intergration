@@ -15,7 +15,7 @@ Item {
     property var workspace: null
     property var service: nexus
     property var doc: service ? service.currentDoc : null
-    property int plannerRevision: 0
+    property int plannerRevision: workspace?.plannerRevision ?? 0
     readonly property string noteKind: String(doc?.noteKind ?? "standard")
     readonly property var dossier: doc?.dossier ?? ({})
     readonly property var jView: doc?.journalView ?? ({})
@@ -32,13 +32,19 @@ Item {
         const _rev = root.plannerRevision;
         const targetDate = String(root.jView?.dateStr || root.service?.selectedDateStr || "");
         const localEvs = HostServices.Events?.list ?? [];
-        const extEvs = HostServices.CalendarSync?.events ?? [];
+        const extEvs = (root.workspace && typeof root.workspace.mergedPlannerExternalEvents === "function")
+            ? root.workspace.mergedPlannerExternalEvents()
+            : (HostServices.CalendarSync?.events ?? []);
         const projected = PlannerProjection.projectDay(localEvs, extEvs, targetDate, 1);
         const items = projected?.allItems ?? [];
         const rows = [];
         for (let i = 0; i < items.length; ++i) {
             const it = items[i];
-            rows.push([String(it.timeRange || it.time || "All day"), String(it.title || "Untitled"), String(it.color || (typeof it.swatch === "string" ? it.swatch : it.swatch?.accent) || "#648392")]);
+            rows.push({
+                "time": String(it.timeRange || it.time || "All day"),
+                "activity": String(it.title || "Untitled"),
+                "color": String(it.color || (typeof it.swatch === "string" ? it.swatch : it.swatch?.accent) || "#648392")
+            });
         }
         return rows;
     }
@@ -177,8 +183,9 @@ Item {
         const subHex = String(root.textSecondary);
         const markBgHex = String(Qt.tint(root.cardRaisedBg, Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.32)));
 
-        // Escape first, then replace inline tokens
-        let out = root.escapeHtmlText(s);
+        // Strip HTML comments before escaping inline tokens
+        const stripped = s.replace(/<!--[\s\S]*?-->/g, "").trim();
+        let out = root.escapeHtmlText(stripped);
         // Preserve <br>, <br/>, <br /> line breaks
         out = out.replace(/&lt;br\s*\/?&gt;/gi, "<br/>");
         // Inline code `code`
@@ -240,7 +247,7 @@ Item {
     }
 
     function renderMarkdownBlocksHtml(rawMd): string {
-        const raw = String(rawMd ?? "").trim();
+        const raw = String(rawMd ?? "").replace(/<!--[\s\S]*?-->/g, "").trim();
         if (!raw)
             return "";
         const accHex = String(root.accentColor);
@@ -373,7 +380,7 @@ Item {
     readonly property string cleanNoteBodyMarkdown: {
         const _docRef = root.doc;
         void(_docRef);
-        const raw = root.service ? String(root.service.getNoteBodyMarkdown() ?? "") : "";
+        const raw = root.service ? String(root.service.getNoteBodyMarkdown() ?? "").replace(/<!--[\s\S]*?-->/g, "") : "";
         if (!raw)
             return "";
         const lines = raw.split(/\r?\n/);
@@ -404,10 +411,10 @@ Item {
     readonly property bool isDossierBannerNote: noteKind === "movie" || noteKind === "tvseries" || noteKind === "game"
                                                 || noteKind === "website" || noteKind === "place" || noteKind === "book"
                                                 || noteKind === "clipping" || noteKind === "settings"
-                                                || noteKind === "contact" || noteKind === "teaching" || noteKind === "vocabulary"
+                                                || noteKind === "contact" || noteKind === "teaching"
     readonly property bool isCustomViewNote: isDossierBannerNote || noteKind === "journal" || noteKind === "cornell"
                                              || noteKind === "zettelkasten" || noteKind === "recipe" || noteKind === "finance"
-                                             || noteKind === "exercise"
+                                             || noteKind === "exercise" || noteKind === "vocabulary"
 
     property string cornellTypeFilter: "ALL"
     property bool cornellStudyMode: false
@@ -1121,8 +1128,27 @@ Item {
         return out;
     }
 
+    implicitWidth: parent ? parent.width : 0
     implicitHeight: mainCol.implicitHeight
     visible: isCustomViewNote
+
+    readonly property bool activeViewReady: {
+        if (!root.isCustomViewNote && !root.isDossierBannerNote)
+            return true;
+        let ldr = null;
+        if (root.noteKind === "vocabulary") ldr = vocabUnitCustomViewLoader;
+        else if (root.noteKind === "journal") ldr = journalCustomViewLoader;
+        else if (root.noteKind === "exercise") ldr = exerciseCustomViewLoader;
+        else if (root.noteKind === "cornell") ldr = cornellCustomViewLoader;
+        else if (root.noteKind === "zettelkasten") ldr = zettelkastenCustomViewLoader;
+        else if (root.noteKind === "recipe") ldr = recipeCustomViewLoader;
+        else if (root.noteKind === "finance") ldr = financeCustomViewLoader;
+        else if (root.noteKind === "game") ldr = gameCustomViewLoader;
+        else if (root.noteKind === "settings") ldr = settingsCustomViewLoader;
+        else if (root.isDossierBannerNote) ldr = dossierCustomViewLoader;
+        else return true;
+        return Boolean(ldr && ldr.status === Loader.Ready && ldr.item && ldr.item.width > 120);
+    }
 
     property string _lastDocPath: ""
     onDocChanged: {
@@ -1159,7 +1185,7 @@ Item {
         target: root.service
         ignoreUnknownSignals: true
         function onFileRead(relPath) {
-            if (root.noteKind === "recipe" && String(relPath) === String(root.doc?.relPath ?? "")) {
+            if (root.noteKind === "recipe" && String(relPath || "") !== root._lastDocPath) {
                 root.recipeActiveSection = "overview";
                 root.recipeEditingField = "";
                 root.recipeEditingIndex = -1;
@@ -1200,8 +1226,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => gameCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1220,8 +1248,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => dossierCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1240,8 +1270,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => exerciseCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1260,8 +1292,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => settingsCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1280,8 +1314,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => journalCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1300,8 +1336,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => cornellCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1320,8 +1358,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => zettelkastenCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1340,8 +1380,10 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => recipeCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
@@ -1360,11 +1402,35 @@ Item {
             }
             on_WantActiveChanged: if (_wantActive) _ensureSource()
             Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => financeCustomViewLoader.width)
             active: _activated
             visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
             asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
             readonly property var activeCategories: item ? item.activeCategories : []
             readonly property var activeTransactions: item ? item.activeTransactions : []
+        }
+
+        Loader {
+            id: vocabUnitCustomViewLoader
+            objectName: "nexusVocabUnitCustomView"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: visible && item ? item.implicitHeight : 0
+            readonly property bool _wantActive: root.noteKind === "vocabulary"
+            property bool _activated: false
+            function _ensureSource() {
+                _activated = true;
+                if (status === Loader.Null)
+                    setSource("views/NexusVocabUnitView.qml", { hostRoot: root });
+            }
+            on_WantActiveChanged: if (_wantActive) _ensureSource()
+            Component.onCompleted: if (_wantActive) _ensureSource()
+            onLoaded: if (item) item.width = Qt.binding(() => vocabUnitCustomViewLoader.width)
+            active: _activated
+            visible: _wantActive
+            opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
+            asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         }
 
     }

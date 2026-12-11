@@ -446,6 +446,8 @@ impl AlisPalette {
         let rail_kbd_border = self.aside_card.mix(self.ink, 0.16).to_css();
         let glass_ring_bg = "rgba(0, 0, 0, 0.32)";
         let tooltip_border = self.accent.with_alpha(0.28).to_css();
+        let preview_pill_bg = self.rail.with_alpha(0.88).to_css();
+        let preview_pill_border = self.ink.with_alpha(0.16).to_css();
 
         format!(
             r#"
@@ -1038,7 +1040,57 @@ gridview.alis-file-grid > child:selected .alis-gallery-ring {{
 .alis-preview-card {{
     background-color: {card};
     border-radius: 12px;
-    padding: 10px;
+    padding: 8px;
+}}
+
+.alis-preview-card-overlay {{
+    border-radius: 10px;
+}}
+
+.alis-preview-page-btn {{
+    background-color: {preview_pill_bg};
+    color: {ink};
+    border: 1px solid {preview_pill_border};
+    border-radius: 999px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0px;
+    box-shadow: none;
+    opacity: 0.52;
+    transition: opacity 150ms ease, background-color 120ms ease;
+}}
+
+.alis-preview-card-overlay.hovered .alis-preview-page-btn {{
+    opacity: 0.96;
+}}
+
+.alis-preview-page-btn:hover {{
+    background-color: {accent};
+    color: {accent_ink};
+    border-color: transparent;
+    opacity: 1.0;
+}}
+
+.alis-preview-page-btn:disabled {{
+    opacity: 0.22;
+}}
+
+.alis-preview-page-pill {{
+    background-color: {preview_pill_bg};
+    color: {ink};
+    border: 1px solid {preview_pill_border};
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.alis-preview-text-snippet,
+.alis-preview-text-snippet text {{
+    background-color: {aside_card};
+    color: {ink2};
+    border-radius: 8px;
+    font-size: 10px;
 }}
 
 .alis-inspector-action-btn {{
@@ -1335,6 +1387,10 @@ popover contents {{
     opacity: 0.92;
 }}
 
+.alis-accent-btn:disabled {{
+    opacity: 0.42;
+}}
+
 .alis-flat-btn {{
     background-color: {fill};
     color: {ink};
@@ -1345,6 +1401,47 @@ popover contents {{
 }}
 
 .alis-flat-btn:hover {{
+    background-color: {fill_hover};
+}}
+
+.alis-picker-title-bar {{
+    padding: 10px 14px 8px 14px;
+    border-bottom: 1px solid {line};
+}}
+
+.alis-picker-title {{
+    color: {ink};
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+.alis-picker-subtitle {{
+    color: {ink3};
+    font-size: 11px;
+}}
+
+.alis-picker-save-bar,
+.alis-picker-choices-bar {{
+    padding: 8px 14px;
+    border-top: 1px solid {line};
+}}
+
+.alis-picker-footer {{
+    padding: 10px 14px 12px 14px;
+    border-top: 1px solid {line};
+}}
+
+dropdown.alis-picker-dropdown > button {{
+    background-color: {fill};
+    color: {ink};
+    border-radius: {radius}px;
+    border: 1px solid {line};
+    padding: 5px 10px;
+    min-height: 30px;
+    box-shadow: none;
+}}
+
+dropdown.alis-picker-dropdown > button:hover {{
     background-color: {fill_hover};
 }}
 
@@ -1419,6 +1516,8 @@ scrollbar slider:hover {{
             accent_plate = self.accent_plate.to_css(),
             secondary_container = self.secondary_container.to_css(),
             tooltip_border = tooltip_border,
+            preview_pill_bg = preview_pill_bg,
+            preview_pill_border = preview_pill_border,
             selection = self.selection.to_css(),
             selection_hover = self.selection_hover.to_css(),
             danger = self.danger.to_css(),

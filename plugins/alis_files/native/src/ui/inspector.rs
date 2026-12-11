@@ -17,7 +17,14 @@ pub struct InspectorPanel {
     props_outer: gtk4::Box,
     preview_scroll: gtk4::ScrolledWindow,
     props_scroll: gtk4::ScrolledWindow,
+    preview_stage_stack: gtk4::Stack,
     preview_pic: gtk4::Picture,
+    preview_text_view: gtk4::TextView,
+    prev_page_btn: gtk4::Button,
+    next_page_btn: gtk4::Button,
+    page_pill_box: gtk4::Box,
+    page_pill_spinner: gtk4::Spinner,
+    page_pill_lbl: gtk4::Label,
     title_label: gtk4::Label,
     kind_label: gtk4::Label,
     actions_box: gtk4::Box,
@@ -31,6 +38,11 @@ pub struct InspectorPanel {
     details_box: gtk4::Box,
     current_path: Rc<RefCell<Option<PathBuf>>>,
     generation: Rc<Cell<u64>>,
+    doc_seq: Rc<Cell<u64>>,
+    doc_page: Rc<Cell<u32>>,
+    doc_total_pages: Rc<Cell<u32>>,
+    doc_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    doc_debounce: Rc<RefCell<Option<glib::SourceId>>>,
     dir_size_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>>,
     ratio_milli: Rc<Cell<u16>>,
     suppress_ratio_save: Rc<Cell<bool>>,
@@ -84,21 +96,131 @@ impl InspectorPanel {
 
         let preview_top = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         preview_top.set_hexpand(true);
+        preview_top.set_vexpand(true);
 
         let preview_card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         preview_card.add_css_class("alis-preview-card");
-        preview_card.set_size_request(-1, 118);
+        preview_card.set_size_request(-1, 148);
         preview_card.set_hexpand(true);
-        preview_card.set_vexpand(false);
+        preview_card.set_vexpand(true);
         preview_card.set_halign(gtk4::Align::Fill);
 
+        let preview_overlay = gtk4::Overlay::new();
+        preview_overlay.add_css_class("alis-preview-card-overlay");
+        preview_overlay.set_hexpand(true);
+        preview_overlay.set_vexpand(true);
+
+        let preview_stage_stack = gtk4::Stack::new();
+        preview_stage_stack.set_hexpand(true);
+        preview_stage_stack.set_vexpand(true);
+
         let preview_pic = gtk4::Picture::new();
-        preview_pic.set_size_request(-1, 102);
         preview_pic.set_hexpand(true);
-        preview_pic.set_vexpand(false);
+        preview_pic.set_vexpand(true);
         preview_pic.set_can_shrink(true);
         preview_pic.set_content_fit(gtk4::ContentFit::Contain);
-        preview_card.append(&preview_pic);
+        preview_stage_stack.add_named(&preview_pic, Some("pic"));
+
+        let preview_text_scroll = gtk4::ScrolledWindow::new();
+        preview_text_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        preview_text_scroll.set_vscrollbar_policy(gtk4::PolicyType::Never);
+        preview_text_scroll.set_propagate_natural_width(false);
+        preview_text_scroll.set_propagate_natural_height(false);
+        preview_text_scroll.set_hexpand(true);
+        preview_text_scroll.set_vexpand(true);
+
+        let preview_text_view = gtk4::TextView::new();
+        preview_text_view.set_editable(false);
+        preview_text_view.set_cursor_visible(false);
+        preview_text_view.set_can_focus(false);
+        preview_text_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+        preview_text_view.add_css_class("alis-preview-text-snippet");
+        preview_text_view.set_top_margin(6);
+        preview_text_view.set_bottom_margin(6);
+        preview_text_view.set_left_margin(8);
+        preview_text_view.set_right_margin(8);
+        preview_text_scroll.set_child(Some(&preview_text_view));
+        preview_stage_stack.add_named(&preview_text_scroll, Some("text"));
+        preview_stage_stack.set_visible_child_name("pic");
+
+        preview_overlay.set_child(Some(&preview_stage_stack));
+
+        let prev_page_btn = gtk4::Button::from_icon_name("go-previous-symbolic");
+        prev_page_btn.add_css_class("alis-preview-page-btn");
+        prev_page_btn.set_halign(gtk4::Align::Start);
+        prev_page_btn.set_valign(gtk4::Align::Center);
+        prev_page_btn.set_margin_start(4);
+        prev_page_btn.set_focus_on_click(false);
+        prev_page_btn.set_tooltip_text(Some("Previous page"));
+        prev_page_btn.set_visible(false);
+        preview_overlay.add_overlay(&prev_page_btn);
+
+        let next_page_btn = gtk4::Button::from_icon_name("go-next-symbolic");
+        next_page_btn.add_css_class("alis-preview-page-btn");
+        next_page_btn.set_halign(gtk4::Align::End);
+        next_page_btn.set_valign(gtk4::Align::Center);
+        next_page_btn.set_margin_end(4);
+        next_page_btn.set_focus_on_click(false);
+        next_page_btn.set_tooltip_text(Some("Next page"));
+        next_page_btn.set_visible(false);
+        preview_overlay.add_overlay(&next_page_btn);
+
+        let page_pill_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        page_pill_box.add_css_class("alis-preview-page-pill");
+        page_pill_box.set_halign(gtk4::Align::Center);
+        page_pill_box.set_valign(gtk4::Align::End);
+        page_pill_box.set_margin_bottom(4);
+        page_pill_box.set_can_target(false);
+        page_pill_box.set_visible(false);
+
+        let page_pill_spinner = gtk4::Spinner::new();
+        page_pill_spinner.set_size_request(12, 12);
+        page_pill_spinner.set_visible(false);
+        let page_pill_lbl = gtk4::Label::new(None);
+        page_pill_lbl.set_width_chars(1);
+        page_pill_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        page_pill_box.append(&page_pill_spinner);
+        page_pill_box.append(&page_pill_lbl);
+        preview_overlay.add_overlay(&page_pill_box);
+
+        {
+            let hover_ctrl = gtk4::EventControllerMotion::new();
+            let leave_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            {
+                let ov = preview_overlay.clone();
+                let lt = leave_timer.clone();
+                hover_ctrl.connect_enter(move |_, _, _| {
+                    if let Some(prev) = lt.borrow_mut().take() {
+                        prev.remove();
+                    }
+                    ov.add_css_class("hovered");
+                });
+            }
+            {
+                let ov = preview_overlay.clone();
+                let lt = leave_timer.clone();
+                hover_ctrl.connect_leave(move |_| {
+                    if let Some(prev) = lt.borrow_mut().take() {
+                        prev.remove();
+                    }
+                    let ov_weak = ov.downgrade();
+                    let lt_inner = lt.clone();
+                    let sid = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(550),
+                        move || {
+                            *lt_inner.borrow_mut() = None;
+                            if let Some(live) = ov_weak.upgrade() {
+                                live.remove_css_class("hovered");
+                            }
+                        },
+                    );
+                    *lt.borrow_mut() = Some(sid);
+                });
+            }
+            preview_overlay.add_controller(hover_ctrl);
+        }
+
+        preview_card.append(&preview_overlay);
         preview_top.append(&preview_card);
 
         let title_label = gtk4::Label::new(Some("No selection"));
@@ -180,8 +302,8 @@ impl InspectorPanel {
 
         let general_tab_btn = make_tab_btn("General", "General information", None);
         general_tab_btn.set_active(true);
-        let perms_tab_btn = make_tab_btn("Permissions", "Permissions", Some(&general_tab_btn));
-        let hashes_tab_btn = make_tab_btn("Checksums", "Checksums", Some(&general_tab_btn));
+        let perms_tab_btn = make_tab_btn("Perms", "Permissions", Some(&general_tab_btn));
+        let hashes_tab_btn = make_tab_btn("Hash", "Checksums", Some(&general_tab_btn));
         let details_tab_btn = make_tab_btn("Details", "Details", Some(&general_tab_btn));
 
         for (btn, name) in [
@@ -306,14 +428,21 @@ impl InspectorPanel {
             });
         }
 
-        Self {
+        let panel = Self {
             root,
             paned,
             preview_card_wrap,
             props_outer,
             preview_scroll,
             props_scroll,
+            preview_stage_stack,
             preview_pic,
+            preview_text_view,
+            prev_page_btn,
+            next_page_btn,
+            page_pill_box,
+            page_pill_spinner,
+            page_pill_lbl,
             title_label,
             kind_label,
             actions_box,
@@ -327,6 +456,11 @@ impl InspectorPanel {
             details_box,
             current_path,
             generation: Rc::new(Cell::new(0)),
+            doc_seq: Rc::new(Cell::new(0)),
+            doc_page: Rc::new(Cell::new(1)),
+            doc_total_pages: Rc::new(Cell::new(1)),
+            doc_cancel: Rc::new(RefCell::new(None)),
+            doc_debounce: Rc::new(RefCell::new(None)),
             dir_size_cancel: Rc::new(RefCell::new(None)),
             ratio_milli,
             suppress_ratio_save,
@@ -334,7 +468,64 @@ impl InspectorPanel {
             on_quicklook,
             on_permissions_changed,
             on_toast,
+        };
+
+        {
+            let p = panel.clone();
+            panel.prev_page_btn.connect_clicked(move |_| p.step_doc_page(-1));
         }
+        {
+            let p = panel.clone();
+            panel.next_page_btn.connect_clicked(move |_| p.step_doc_page(1));
+        }
+        {
+            let dbl = gtk4::GestureClick::new();
+            dbl.set_button(1);
+            let p = panel.clone();
+            dbl.connect_released(move |gesture, n_press, _, _| {
+                if n_press == 2 {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    p.trigger_quicklook();
+                }
+            });
+            panel.preview_stage_stack.add_controller(dbl);
+        }
+        {
+            let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+            scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let p = panel.clone();
+            let accum = Rc::new(Cell::new(0.0f64));
+            scroll.connect_scroll(move |ctrl, dx, dy| {
+                if !p.has_multipage_doc() {
+                    accum.set(0.0);
+                    return glib::Propagation::Proceed;
+                }
+                let shift = ctrl
+                    .current_event_state()
+                    .contains(gtk4::gdk::ModifierType::SHIFT_MASK);
+                let delta = if dx.abs() > 0.05 {
+                    dx
+                } else if shift && dy.abs() > 0.05 {
+                    dy
+                } else {
+                    return glib::Propagation::Proceed;
+                };
+                let next_acc = accum.get() + delta;
+                if next_acc >= 0.75 {
+                    accum.set(0.0);
+                    p.step_doc_page(1);
+                } else if next_acc <= -0.75 {
+                    accum.set(0.0);
+                    p.step_doc_page(-1);
+                } else {
+                    accum.set(next_acc);
+                }
+                glib::Propagation::Stop
+            });
+            preview_overlay.add_controller(scroll);
+        }
+
+        panel
     }
 
     pub fn set_focused_card(&self, card: Option<&str>) {
@@ -440,6 +631,170 @@ impl InspectorPanel {
         }
     }
 
+    pub fn current_doc_page(&self) -> u32 {
+        self.doc_page.get().max(1)
+    }
+
+    pub fn current_path_matches(&self, path: &Path) -> bool {
+        self.current_path.borrow().as_deref() == Some(path)
+    }
+
+    pub fn has_multipage_doc(&self) -> bool {
+        self.doc_total_pages.get() > 1
+    }
+
+    pub fn step_doc_page(&self, delta: i32) {
+        let total = self.doc_total_pages.get();
+        if total <= 1 {
+            return;
+        }
+        let next = (self.doc_page.get() as i32 + delta).clamp(1, total as i32) as u32;
+        if next != self.doc_page.get() {
+            self.go_to_doc_page(next);
+        }
+    }
+
+    pub fn go_to_doc_page(&self, page: u32) {
+        let Some(path) = self.current_path.borrow().clone() else {
+            return;
+        };
+        if !crate::doc_preview::supports_document_preview(&path) {
+            return;
+        }
+        let seq = self.generation.get();
+        let max_p = self.doc_total_pages.get().max(1);
+        self.start_doc_preview_load(path, page.clamp(1, max_p), seq, false);
+    }
+
+    fn cancel_doc_preview(&self) {
+        if let Some(prev) = self.doc_debounce.borrow_mut().take() {
+            prev.remove();
+        }
+        if let Some(prev) = self.doc_cancel.borrow_mut().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn reset_preview_overlays(&self) {
+        self.cancel_doc_preview();
+        self.doc_seq.set(self.doc_seq.get().wrapping_add(1));
+        self.doc_page.set(1);
+        self.doc_total_pages.set(1);
+        self.prev_page_btn.set_visible(false);
+        self.next_page_btn.set_visible(false);
+        self.page_pill_spinner.stop();
+        self.page_pill_spinner.set_visible(false);
+        self.page_pill_box.set_visible(false);
+        self.preview_stage_stack.set_visible_child_name("pic");
+    }
+
+    fn update_doc_controls(&self, loading: bool, status_override: Option<&str>) {
+        let cur = self.doc_page.get().max(1);
+        let total = self.doc_total_pages.get().max(1);
+        let multipage = total > 1;
+        self.prev_page_btn.set_visible(multipage);
+        self.next_page_btn.set_visible(multipage);
+        self.prev_page_btn.set_sensitive(cur > 1);
+        self.next_page_btn.set_sensitive(cur < total);
+
+        if loading {
+            self.page_pill_box.set_visible(true);
+            self.page_pill_spinner.set_visible(true);
+            self.page_pill_spinner.start();
+            let text = if multipage {
+                format!("{cur} / {total}")
+            } else {
+                status_override.unwrap_or("Loading…").to_string()
+            };
+            self.page_pill_lbl.set_text(&text);
+        } else {
+            self.page_pill_spinner.stop();
+            self.page_pill_spinner.set_visible(false);
+            if multipage {
+                self.page_pill_lbl.set_text(&format!("{cur} / {total}"));
+                self.page_pill_box.set_visible(true);
+            } else {
+                self.page_pill_box.set_visible(false);
+            }
+        }
+    }
+
+    fn start_doc_preview_load(&self, path: PathBuf, page: u32, seq: u64, debounce_office: bool) {
+        self.cancel_doc_preview();
+        let dseq = self.doc_seq.get().wrapping_add(1);
+        self.doc_seq.set(dseq);
+        self.doc_page.set(page);
+
+        if debounce_office {
+            self.update_doc_controls(true, Some("Converting…"));
+            let panel = self.clone();
+            let gen_cell = self.generation.clone();
+            let doc_seq_cell = self.doc_seq.clone();
+            let deb_slot = self.doc_debounce.clone();
+            let p_delayed = path;
+            let sid = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(140),
+                move || {
+                    *deb_slot.borrow_mut() = None;
+                    if gen_cell.get() != seq || doc_seq_cell.get() != dseq {
+                        return;
+                    }
+                    panel.spawn_doc_render(p_delayed, page, seq, dseq, Some("Converting…"));
+                },
+            );
+            *self.doc_debounce.borrow_mut() = Some(sid);
+        } else {
+            self.spawn_doc_render(path, page, seq, dseq, Some("Loading…"));
+        }
+    }
+
+    fn spawn_doc_render(
+        &self,
+        path: PathBuf,
+        page: u32,
+        seq: u64,
+        dseq: u64,
+        status_text: Option<&str>,
+    ) {
+        self.update_doc_controls(true, status_text);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.doc_cancel.borrow_mut() = Some(cancel.clone());
+        let cancel_bg = cancel.clone();
+        let path_bg = path;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = crate::doc_preview::render_document_page(&path_bg, page, 768, Some(&cancel_bg));
+            let _ = tx.send(res);
+        });
+
+        let panel = self.clone();
+        let gen_cell = self.generation.clone();
+        let doc_seq_cell = self.doc_seq.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+            if gen_cell.get() != seq || doc_seq_cell.get() != dseq {
+                cancel.store(true, Ordering::Relaxed);
+                return glib::ControlFlow::Break;
+            }
+            match rx.try_recv() {
+                Ok(Ok(res)) => {
+                    panel.doc_total_pages.set(res.total_pages.max(1));
+                    panel.doc_page.set(res.page.clamp(1, res.total_pages.max(1)));
+                    if let Some(tex) = crate::thumbnails::load_texture_from_path(&res.image_path) {
+                        panel.preview_pic.set_paintable(Some(&tex));
+                        panel.preview_stage_stack.set_visible_child_name("pic");
+                    }
+                    panel.update_doc_controls(false, None);
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panel.update_doc_controls(false, None);
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            }
+        });
+    }
+
     fn cancel_dir_size(&self) {
         if let Some(prev) = self.dir_size_cancel.borrow_mut().take() {
             prev.store(true, Ordering::Relaxed);
@@ -459,6 +814,7 @@ impl InspectorPanel {
         self.cancel_dir_size();
         *self.current_path.borrow_mut() = None;
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.reset_preview_overlays();
         self.preview_pic.set_paintable(None::<&gtk4::gdk::Paintable>);
         self.title_label.set_text("Folder");
         self.kind_label.set_text(&format!("{item_count} items"));
@@ -473,6 +829,7 @@ impl InspectorPanel {
         self.cancel_dir_size();
         *self.current_path.borrow_mut() = None;
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.reset_preview_overlays();
         if let Some(first) = entries.first()
             && let Some(art) = crate::ui::file_art::texture_for_entry(first, 384)
         {
@@ -529,11 +886,7 @@ impl InspectorPanel {
         } else {
             self.preview_pic.set_paintable(None::<&gtk4::gdk::Paintable>);
         }
-        let exec_ready = entry.is_executable()
-            && !entry
-                .path
-                .parent()
-                .is_some_and(crate::model::is_trash_dir);
+        let exec_ready = entry.is_executable() && !crate::model::is_in_any_trash(&entry.path);
         self.open_btn
             .set_label(if exec_ready { "Execute" } else { "Open" });
         self.open_btn.set_tooltip_text(Some(if exec_ready {
@@ -574,8 +927,46 @@ impl InspectorPanel {
             });
         }
 
-        if thumbnails_enabled && matches!(entry.kind, FileKind::Image | FileKind::Pdf | FileKind::Video)
+        if !entry.is_dir
+            && !entry.is_broken_symlink
+            && crate::doc_preview::supports_document_preview(&entry.path)
         {
+            self.reset_preview_overlays();
+            let is_office = crate::doc_preview::preview_kind_for_path(&entry.path)
+                == Some(crate::doc_preview::DocPreviewKind::OfficeConvertible);
+            self.start_doc_preview_load(entry.path.clone(), 1, seq, is_office);
+        } else if !entry.is_dir
+            && !entry.is_broken_symlink
+            && crate::doc_preview::is_text_snippet_path(&entry.path)
+        {
+            self.reset_preview_overlays();
+            let path = entry.path.clone();
+            let stack = self.preview_stage_stack.clone();
+            let tv = self.preview_text_view.clone();
+            let gen_cell = self.generation.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let snippet = crate::doc_preview::read_text_snippet(&path, 3072);
+                let _ = tx.send(snippet);
+            });
+            glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+                if gen_cell.get() != seq {
+                    return glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(Some(snippet)) => {
+                        tv.buffer().set_text(&snippet);
+                        stack.set_visible_child_name("text");
+                        glib::ControlFlow::Break
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                }
+            });
+        } else if thumbnails_enabled && matches!(entry.kind, FileKind::Image | FileKind::Video) {
+            self.reset_preview_overlays();
             let path = entry.path.clone();
             let kind = entry.kind;
             let pic = self.preview_pic.clone();
@@ -602,6 +993,8 @@ impl InspectorPanel {
                     Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                 }
             });
+        } else {
+            self.reset_preview_overlays();
         }
     }
 
@@ -683,54 +1076,92 @@ impl InspectorPanel {
         loc_row.append(&copy_loc);
         add_meta_widget_row(&self.general_box, "Location", &loc_row);
 
-        // Size & Size on disk
+        // Size & Size on disk (skip auto recursive du on huge root/home trees until requested)
+        let is_heavy_dir = entry.is_dir && is_heavy_root_dir(&entry.path);
         let size_lbl = make_value_label(&if entry.is_dir {
-            "Calculating…".to_string()
+            if is_heavy_dir {
+                "On demand".to_string()
+            } else {
+                "Calculating…".to_string()
+            }
         } else {
             format!("{} ({} B)", format_size(entry.size), entry.size)
         });
         let disk_lbl = make_value_label(&if entry.is_dir {
-            "Calculating…".to_string()
+            if is_heavy_dir {
+                "—".to_string()
+            } else {
+                "Calculating…".to_string()
+            }
         } else if let Some(p) = props_opt {
             format!("{} ({} B)", p.size_on_disk_label, p.size_on_disk)
         } else {
             "—".to_string()
         });
-        add_meta_widget_row(&self.general_box, "Size", &size_lbl);
-        add_meta_widget_row(&self.general_box, "On disk", &disk_lbl);
 
-        if entry.is_dir && props_opt.is_some() {
-            self.cancel_dir_size();
-            let p = entry.path.clone();
-            let cancel = Arc::new(AtomicBool::new(false));
-            *self.dir_size_cancel.borrow_mut() = Some(cancel.clone());
-            let cancel_bg = cancel.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let res = crate::disk_usage::dir_size_and_disk_recursive(&p, &cancel_bg);
-                let _ = tx.send(res);
-            });
+        let start_dir_size_scan = {
+            let dir_size_cancel = self.dir_size_cancel.clone();
             let gen_cell = self.generation.clone();
+            let p_dir = entry.path.clone();
             let sl = size_lbl.clone();
             let dl = disk_lbl.clone();
-            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                if gen_cell.get() != seq {
-                    cancel.store(true, Ordering::Relaxed);
-                    return glib::ControlFlow::Break;
+            move || {
+                if let Some(prev) = dir_size_cancel.borrow_mut().take() {
+                    prev.store(true, Ordering::Relaxed);
                 }
-                match rx.try_recv() {
-                    Ok((bytes, disk_bytes, count)) => {
-                        if cancel.load(Ordering::Relaxed) {
-                            return glib::ControlFlow::Break;
-                        }
-                        sl.set_text(&format!("{} ({count} items)", format_size(bytes)));
-                        dl.set_text(&format!("{} ({disk_bytes} B)", format_size(disk_bytes)));
-                        glib::ControlFlow::Break
+                sl.set_text("Calculating…");
+                dl.set_text("Calculating…");
+                let cancel = Arc::new(AtomicBool::new(false));
+                *dir_size_cancel.borrow_mut() = Some(cancel.clone());
+                let cancel_bg = cancel.clone();
+                let p = p_dir.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let res = crate::disk_usage::dir_size_and_disk_recursive(&p, &cancel_bg);
+                    let _ = tx.send(res);
+                });
+                let gen_c = gen_cell.clone();
+                let sl_c = sl.clone();
+                let dl_c = dl.clone();
+                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                    if gen_c.get() != seq {
+                        cancel.store(true, Ordering::Relaxed);
+                        return glib::ControlFlow::Break;
                     }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                }
+                    match rx.try_recv() {
+                        Ok((bytes, disk_bytes, count)) => {
+                            if cancel.load(Ordering::Relaxed) {
+                                return glib::ControlFlow::Break;
+                            }
+                            sl_c.set_text(&format!("{} ({count} items)", format_size(bytes)));
+                            dl_c.set_text(&format!("{} ({disk_bytes} B)", format_size(disk_bytes)));
+                            glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    }
+                });
+            }
+        };
+
+        if is_heavy_dir && props_opt.is_some() {
+            let size_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            size_row.append(&size_lbl);
+            let calc_btn = make_action_btn("Calculate", "Calculate recursive folder size");
+            let calc_btn_c = calc_btn.clone();
+            calc_btn.connect_clicked(move |_| {
+                calc_btn_c.set_visible(false);
+                start_dir_size_scan();
             });
+            size_row.append(&calc_btn);
+            add_meta_widget_row(&self.general_box, "Size", &size_row);
+            add_meta_widget_row(&self.general_box, "On disk", &disk_lbl);
+        } else {
+            add_meta_widget_row(&self.general_box, "Size", &size_lbl);
+            add_meta_widget_row(&self.general_box, "On disk", &disk_lbl);
+            if entry.is_dir && props_opt.is_some() {
+                start_dir_size_scan();
+            }
         }
 
         if let Some(p) = props_opt {
@@ -901,10 +1332,14 @@ impl InspectorPanel {
                 if sup.get() {
                     return;
                 }
+                let cur = cm.get();
                 let next = if chk.is_active() {
-                    cm.get() | 0o111
+                    let x_bits = (if (cur & 0o400) != 0 { 0o100 } else { 0 })
+                        | (if (cur & 0o040) != 0 { 0o010 } else { 0 })
+                        | (if (cur & 0o004) != 0 { 0o001 } else { 0 });
+                    cur | if x_bits != 0 { x_bits } else { 0o100 }
                 } else {
-                    cm.get() & !0o111
+                    cur & !0o111
                 };
                 apply(next);
             });
@@ -1153,6 +1588,29 @@ fn add_muted_note(container: &gtk4::Box, text: &str) {
     container.append(&lbl);
 }
 
+fn is_heavy_root_dir(path: &std::path::Path) -> bool {
+    let trimmed = path.to_string_lossy();
+    let norm = if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed.as_ref()
+    };
+    if matches!(
+        norm,
+        "/" | "/usr" | "/var" | "/opt" | "/srv" | "/proc" | "/sys" | "/dev" | "/run" | "/mnt" | "/media"
+    ) {
+        return true;
+    }
+    let home = crate::config::home_dir();
+    let home_s = home.to_string_lossy();
+    let home_norm = if home_s.len() > 1 {
+        home_s.trim_end_matches('/')
+    } else {
+        home_s.as_ref()
+    };
+    !home_norm.is_empty() && norm == home_norm
+}
+
 fn make_tab_btn(label: &str, tooltip: &str, group: Option<&gtk4::ToggleButton>) -> gtk4::ToggleButton {
     let lbl = gtk4::Label::new(Some(label));
     lbl.set_xalign(0.5);
@@ -1276,6 +1734,29 @@ mod tests {
         if let Ok(entry) = FileEntry::from_path(long_file) {
             inspector.inspect_entry(&entry, false);
         }
+
+        // Verify visible multi-page controls and text snippet never force Inspector min width above 200px.
+        inspector.doc_total_pages.set(24);
+        inspector.doc_page.set(12);
+        inspector.update_doc_controls(true, None);
+        let (doc_min_req, _) = inspector.root.child().expect("inspector inner content").preferred_size();
+        assert!(
+            doc_min_req.width() <= 200,
+            "Inspector with multi-page doc controls min width {}px exceeds 200px pane minimum",
+            doc_min_req.width()
+        );
+        inspector
+            .preview_text_view
+            .buffer()
+            .set_text("VeryLongUnbrokenTextSnippetLineExceedingContainerWidthWithoutSpaces_1234567890_ABCDEF");
+        inspector.preview_stage_stack.set_visible_child_name("text");
+        let (txt_min_req, _) = inspector.root.child().expect("inspector inner content").preferred_size();
+        assert!(
+            txt_min_req.width() <= 200,
+            "Inspector with text snippet min width {}px exceeds 200px pane minimum",
+            txt_min_req.width()
+        );
+        inspector.reset_preview_overlays();
 
         let content = inspector.root.child().expect("inspector inner content");
         let (min_req, _) = content.preferred_size();

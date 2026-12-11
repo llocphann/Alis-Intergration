@@ -14,9 +14,13 @@ import "SpacedRepetitionPrompts.js" as Prompts
 Item {
     id: root
 
-    property string filePath: Directories.spacedRepetitionPath
+    property string filePath: Directories.nexusSpacedRepetitionPath
+    readonly property string legacyFilePath: Directories.spacedRepetitionPath
+    property bool _usingCustomPath: false
+    property bool _legacyMigrationChecked: false
     property string lookupScriptPath: (HostServices.AlisIntergration?.spacedRepetitionLookupScriptPath?.() ?? "")
         || decodeURIComponent(String(Qt.resolvedUrl("../scripts/integrations/lookup_word_level.py")).replace(/^file:\/\//, ""))
+    property string vocabSyncScriptPath: decodeURIComponent(String(Qt.resolvedUrl("../scripts/integrations/nexus_vocab_sync.py")).replace(/^file:\/\//, ""))
     property var cards: []
     property var historyByDay: ({})
     property var retainedStorageFields: ({})
@@ -531,8 +535,13 @@ Item {
             root.rollNextStudyMode()
         }
         root.scheduleSave()
+        root._queueVaultCardSync(scheduled.card)
         root.cardReviewed(scheduled.card, rating, scheduled.label)
         return true
+    }
+
+    function reviewCard(cardId: string, rating: string): bool {
+        return root.rateCardById(cardId, rating, true)
     }
 
     function rateCurrentCard(rating: string): bool {
@@ -554,6 +563,7 @@ Item {
         root.cardRevealed = false
         root._sessionClockMs = Date.now()
         root.scheduleSave()
+        root._queueVaultCardSync(last.card, true)
         return true
     }
 
@@ -577,7 +587,7 @@ Item {
         root._lastClockRefreshMs = now
         root._sessionClockMs = now
         const allocatedId = `sr-card-${root.nextId++}`
-        const normalized = Engine.normalizeCard(
+        let normalized = Engine.normalizeCard(
             Object.assign({}, payload ?? {}, { id: allocatedId, createdAt: now, dueAt: now - 1000 }),
             root.nextId,
             now,
@@ -586,8 +596,11 @@ Item {
         )
         if (!normalized.term && !normalized.clozeText)
             return null
+        if (normalized.category === "vocabulary" && !normalized.sourceRelPath && root._resolveVaultDir().length > 0)
+            normalized = Object.assign({}, normalized, { sourceRelPath: root._defaultPersonalLexiconPath(normalized.language) })
         root.cards = [normalized].concat(root.cards)
         root.scheduleSave()
+        root._queueVaultCardSync(normalized)
         if (root.options.autoLookupOnline
                 && normalized.category === "vocabulary"
                 && (!normalized.phonetics || !normalized.synonyms?.length || !normalized.antonyms?.length)) {
@@ -599,12 +612,12 @@ Item {
         return normalized
     }
 
-    function updateCard(id: string, patch: var): bool {
+    function updateCard(id: string, patch: var, forceSchedule = false): bool {
         const index = root.cards.findIndex(item => item.id === id)
         if (index < 0) return false
         const current = root.cards[index]
         const merged = Object.assign({}, current, patch ?? {}, { id: current.id })
-        const normalized = Engine.normalizeCard(
+        let normalized = Engine.normalizeCard(
             merged,
             index + 1,
             Date.now(),
@@ -615,6 +628,7 @@ Item {
         copy[index] = normalized
         root.cards = copy
         root.scheduleSave()
+        root._queueVaultCardSync(normalized, forceSchedule === true)
         return true
     }
 
@@ -639,7 +653,7 @@ Item {
             dueAt: now,
             dueDate: Engine.civilDayKey(now),
             lastReviewedAt: 0
-        })
+        }, true)
     }
 
     function buryCard(id: string): bool {
@@ -744,6 +758,7 @@ Item {
         root._lastClockRefreshMs = now
         root._sessionClockMs = now
         const created = []
+        const hasVaultDir = root._resolveVaultDir().length > 0
         for (let i = 0; i < parsed.length; i++) {
             const candidate = extra ? Object.assign({}, parsed[i], extra) : parsed[i]
             const key = root._cardDedupKey(candidate)
@@ -751,9 +766,13 @@ Item {
                 continue
             if (key.length > 0)
                 seen[key] = true
+            const defaultRel = (candidate.category === "vocabulary" && !candidate.sourceRelPath && hasVaultDir)
+                ? root._defaultPersonalLexiconPath(candidate.language)
+                : String(candidate.sourceRelPath ?? "")
             const item = Object.assign({}, candidate, {
                 id: `sr-card-${root.nextId++}`,
-                createdAt: now - created.length
+                createdAt: now - created.length,
+                sourceRelPath: defaultRel
             })
             created.push(item)
         }
@@ -761,6 +780,8 @@ Item {
             return 0
         root.cards = created.concat(root.cards)
         root.scheduleSave()
+        for (let i = 0; i < created.length; i++)
+            root._queueVaultCardSync(created[i])
         if (root.options.autoLookupOnline) {
             Qt.callLater(() => {
                 if (root._destroyed)
@@ -1001,10 +1022,12 @@ Item {
     property string _pendingSavedJson: ""
     property bool _loadError: false
     property bool _destroyed: false
+    property bool _vaultImportPending: false
+    property bool _reloadingAfterVaultImport: false
     readonly property bool persistenceBusy: root._saving || root._saveQueued || root._savePending
 
     function scheduleSave(): void {
-        if (root._saving || initDirProc.running) {
+        if (root._saving || initDirProc.running || nexusVocabImportProc.running) {
             root._saveQueued = true
             return
         }
@@ -1044,7 +1067,7 @@ Item {
         if (root._loadError) {
             return
         }
-        if (root._saving || initDirProc.running) {
+        if (root._saving || initDirProc.running || nexusVocabImportProc.running) {
             root._saveQueued = true
             return
         }
@@ -1094,16 +1117,37 @@ Item {
         lookupFlushTimer.stop()
         lookupProc.running = false
         initDirProc.running = false
+        nexusVocabSyncProc.running = false
+        nexusVocabImportProc.running = false
         root.stopPronouncing()
+    }
+
+    onFilePathChanged: {
+        if (root.filePath !== Directories.nexusSpacedRepetitionPath)
+            root._usingCustomPath = true
+        root._legacyMigrationChecked = false
+        initDirProc.attempted = false
+        if (root._loadStarted)
+            srFileView.reload()
+    }
+
+    Connections {
+        target: Config
+        function onReadyChanged(): void {
+            if (Config.ready && root._loadStarted && !root.ready && !root._usingCustomPath)
+                srFileView.reload()
+        }
     }
 
     FileView {
         id: srFileView
-        path: root._loadStarted ? Qt.resolvedUrl(root.filePath) : ""
+        path: (root._loadStarted && (root._usingCustomPath || Config.ready)) ? Qt.resolvedUrl(root.filePath) : ""
         watchChanges: true
         printErrors: false
         onLoaded: {
-            if (root._saving || root._saveQueued || root._savePending) return
+            const fromImport = root._reloadingAfterVaultImport
+            root._reloadingAfterVaultImport = false
+            if (root._saving || (!fromImport && (root._saveQueued || root._savePending))) return
             const rawText = srFileView.text()
             if (!rawText || rawText.trim() === "") {
                 if (root.ready && root.cards.length > 0) {
@@ -1123,8 +1167,13 @@ Item {
                 return
             }
             const trimmedRaw = rawText.trim()
-            if ((rawText === root._lastSavedJson || (root._lastSavedJson && trimmedRaw === root._lastSavedJson.trim())) && root.ready)
+            if ((rawText === root._lastSavedJson || (root._lastSavedJson && trimmedRaw === root._lastSavedJson.trim())) && root.ready) {
+                if (fromImport && root._saveQueued) {
+                    root._saveQueued = false
+                    root.scheduleSave()
+                }
                 return
+            }
             try {
                 const parsed = JSON.parse(rawText)
                 // File watcher echoes and formatting-only saves must not restart
@@ -1133,6 +1182,10 @@ Item {
                         && JSON.stringify(parsed) === root._lastSavedJson.trim()) {
                     root._lastSavedJson = rawText
                     root.errorMessage = ""
+                    if (fromImport && root._saveQueued) {
+                        root._saveQueued = false
+                        root.scheduleSave()
+                    }
                     return
                 }
                 const migrated = Engine.migrateStorage(parsed, Date.now(), root.options, Lexicon.analyzeTerm)
@@ -1147,7 +1200,32 @@ Item {
                         const dr = Number(migrated.cards[j]?.lastReviewedAt) || 0
                         if (dr > maxDiskRev) maxDiskRev = dr
                     }
-                    if (maxMemRev > maxDiskRev) {
+                    if (maxMemRev > maxDiskRev || (fromImport && (root._saveQueued || root._savePending))) {
+                        const seenIds = Object.create(null)
+                        const seenKeys = Object.create(null)
+                        for (let i = 0; i < root.cards.length; i++) {
+                            const c = root.cards[i]
+                            if (c?.id) seenIds[String(c.id)] = true
+                            const dk = root._cardDedupKey(c)
+                            if (dk.length > 0) seenKeys[dk] = true
+                        }
+                        const diskAdditions = []
+                        for (let j = 0; j < migrated.cards.length; j++) {
+                            const dc = migrated.cards[j]
+                            if (!dc) continue
+                            const idStr = dc.id ? String(dc.id) : ""
+                            const dk = root._cardDedupKey(dc)
+                            if ((idStr && seenIds[idStr]) || (dk.length > 0 && seenKeys[dk]))
+                                continue
+                            if (idStr) seenIds[idStr] = true
+                            if (dk.length > 0) seenKeys[dk] = true
+                            diskAdditions.push(dc)
+                        }
+                        if (diskAdditions.length > 0) {
+                            root.nextId = Math.max(root.nextId, Number(migrated.nextId) || root.nextId)
+                            root._applyDataState(root.cards.concat(diskAdditions), root.historyByDay)
+                        }
+                        root._saveQueued = false
                         root.scheduleSave()
                         return
                     }
@@ -1196,8 +1274,11 @@ Item {
             }
         }
         onLoadFailed: (error) => {
+            const fromImport = root._reloadingAfterVaultImport
+            root._reloadingAfterVaultImport = false
             if (root.ready && root.cards.length > 0) {
-                if (error === FileViewError.FileNotFound) {
+                if (error === FileViewError.FileNotFound || (fromImport && root._saveQueued)) {
+                    root._saveQueued = false
                     root.scheduleSave()
                 } else {
                     root.errorMessage = Translation.tr("Could not reload Spaced Repetition storage file.")
@@ -1205,6 +1286,16 @@ Item {
                 return
             }
             if (error === FileViewError.FileNotFound) {
+                if (!root._usingCustomPath && !root._legacyMigrationChecked
+                        && root.legacyFilePath.length > 0 && root.legacyFilePath !== root.filePath) {
+                    root._legacyMigrationChecked = true
+                    const legacyUrl = Qt.resolvedUrl(root.legacyFilePath)
+                    if (legacySrFileView.path === legacyUrl)
+                        legacySrFileView.reload()
+                    else
+                        legacySrFileView.path = legacyUrl
+                    return
+                }
                 root._loadError = false
                 const seeded = Engine.migrateStorage(null, Date.now(), root.options, Lexicon.analyzeTerm)
                 root.retainedStorageFields = seeded.retainedStorageFields
@@ -1233,7 +1324,9 @@ Item {
             if (root._saveQueued) {
                 root._saveQueued = false
                 root.saveToFile()
+                return
             }
+            root._maybeStartPendingVaultImport()
         }
         onSaveFailed: (error) => {
             root._saving = false
@@ -1242,7 +1335,64 @@ Item {
             if (root._saveQueued) {
                 root._saveQueued = false
                 root.scheduleSave()
+            } else {
+                root._vaultImportPending = false
             }
+        }
+    }
+
+    // One-time read-only migration from legacy ~/.local/state/quickshell/user/spaced-repetition.json
+    // into Nexus database (<nexusVault>/.nexus/db/spaced-repetition.json).
+    FileView {
+        id: legacySrFileView
+        printErrors: false
+        onLoaded: {
+            const rawText = legacySrFileView.text()
+            if (rawText && rawText.trim().length > 0) {
+                try {
+                    const parsed = JSON.parse(rawText)
+                    const migrated = Engine.migrateStorage(parsed, Date.now(), root.options, Lexicon.analyzeTerm)
+                    root.retainedStorageFields = migrated.retainedStorageFields
+                    root.nextId = migrated.nextId
+                    root._applyDataState(migrated.cards, migrated.historyByDay)
+                    root._lastSavedJson = ""
+                    root._loadError = false
+                    root.errorMessage = ""
+                    root.syncConfiguredStudyDirection(false)
+                    if (root.smartMixEnabled)
+                        root.rollNextStudyMode()
+                    root.ready = true
+                    root._flushPendingAddCards()
+                    root.scheduleSave()
+                    return
+                } catch (e) {
+                    console.warn("[SpacedRepetition] Failed to parse legacy store during Nexus DB migration:", e)
+                }
+            }
+            root._loadError = false
+            const seeded = Engine.migrateStorage(null, Date.now(), root.options, Lexicon.analyzeTerm)
+            root.retainedStorageFields = seeded.retainedStorageFields
+            root.nextId = seeded.nextId
+            root._applyDataState(seeded.cards, seeded.historyByDay)
+            root.syncConfiguredStudyDirection(false)
+            if (root.smartMixEnabled)
+                root.rollNextStudyMode()
+            root.ready = true
+            root._flushPendingAddCards()
+            root.scheduleSave()
+        }
+        onLoadFailed: {
+            root._loadError = false
+            const seeded = Engine.migrateStorage(null, Date.now(), root.options, Lexicon.analyzeTerm)
+            root.retainedStorageFields = seeded.retainedStorageFields
+            root.nextId = seeded.nextId
+            root._applyDataState(seeded.cards, seeded.historyByDay)
+            root.syncConfiguredStudyDirection(false)
+            if (root.smartMixEnabled)
+                root.rollNextStudyMode()
+            root.ready = true
+            root._flushPendingAddCards()
+            root.scheduleSave()
         }
     }
 
@@ -1326,6 +1476,136 @@ Item {
             return
         }
         root._launchPronounce(cleaned, resolvedLang)
+    }
+
+    property var _vaultSyncQueue: []
+
+    function _resolveVaultDir(): string {
+        if (root._usingCustomPath)
+            return ""
+        const raw = String(
+            HostServices.Todo?.sharedVaultPath
+            || Config.options?.todo?.nexus?.vaultPath
+            || Directories.nexusVaultPath
+            || ""
+        ).trim().replace(/^file:\/\//, "")
+        return raw.length > 0 ? raw : ""
+    }
+
+    function _defaultPersonalLexiconPath(language: string): string {
+        const lang = String(language ?? "").trim().toLowerCase().split(/[-_]/)[0]
+        if (lang === "de")
+            return "40_Academics/05_Language_Learning/German/Core_Vocabulary/Unit_01_Personal_Lexicon.md"
+        return "40_Academics/05_Language_Learning/English/Core_Vocabulary/Unit_01_Personal_Lexicon.md"
+    }
+
+    function _queueVaultCardSync(card, forceSchedule = false): void {
+        if (root._destroyed || root._usingCustomPath || !card)
+            return
+        if (String(card.category ?? "") !== "vocabulary")
+            return
+        const vaultDir = root._resolveVaultDir()
+        if (!vaultDir.length || !root.vocabSyncScriptPath.length)
+            return
+        const rel = String(card.sourceRelPath ?? "").trim()
+        root._vaultSyncQueue = root._vaultSyncQueue.concat([{
+            vault: vaultDir,
+            relPath: rel,
+            cardJson: JSON.stringify(card),
+            forceSchedule: forceSchedule === true
+        }])
+        root._startNextVaultSync()
+    }
+
+    function _startNextVaultSync(): void {
+        if (root._destroyed || nexusVocabSyncProc.running || root._vaultSyncQueue.length === 0)
+            return
+        const job = root._vaultSyncQueue[0]
+        root._vaultSyncQueue = root._vaultSyncQueue.slice(1)
+        if (!job || !job.cardJson) {
+            root._startNextVaultSync()
+            return
+        }
+        const cmd = [
+            "/usr/bin/python3",
+            root.vocabSyncScriptPath,
+            "sync-card",
+            "--vault", job.vault,
+            "--rel-path", job.relPath,
+            "--card-json", job.cardJson
+        ]
+        if (job.forceSchedule)
+            cmd.push("--force-schedule")
+        nexusVocabSyncProc.command = cmd
+        nexusVocabSyncProc.running = true
+    }
+
+    function _maybeStartPendingVaultImport(): void {
+        if (!root._vaultImportPending || root._destroyed)
+            return
+        if (root._saving || initDirProc.running || saveTimer.running || root._savePending || root._saveQueued
+                || nexusVocabSyncProc.running || root._vaultSyncQueue.length > 0 || nexusVocabImportProc.running)
+            return
+        root._vaultImportPending = false
+        root.syncVaultUnits()
+    }
+
+    function syncVaultUnits(): bool {
+        if (root._destroyed || root._usingCustomPath || !root.ready || nexusVocabImportProc.running)
+            return false
+        const vaultDir = root._resolveVaultDir()
+        if (!vaultDir.length || !root.vocabSyncScriptPath.length)
+            return false
+        const dbPath = String(root.filePath ?? "").replace(/^file:\/\//, "")
+        if (!dbPath.length)
+            return false
+        if (saveTimer.running || root._savePending || root._saveQueued) {
+            saveTimer.stop()
+            root.saveToFile()
+        }
+        if (root._saving || initDirProc.running || nexusVocabSyncProc.running || root._vaultSyncQueue.length > 0) {
+            root._vaultImportPending = true
+            return true
+        }
+        root._vaultImportPending = false
+        nexusVocabImportProc.command = [
+            "/usr/bin/python3",
+            root.vocabSyncScriptPath,
+            "import-from-vault",
+            "--vault", vaultDir,
+            "--db", dbPath
+        ]
+        nexusVocabImportProc.running = true
+        return true
+    }
+
+    Process {
+        id: nexusVocabSyncProc
+        onExited: {
+            if (root._destroyed)
+                return
+            if (root._vaultSyncQueue.length > 0)
+                Qt.callLater(() => root._startNextVaultSync())
+            else
+                Qt.callLater(() => root._maybeStartPendingVaultImport())
+        }
+    }
+
+    Process {
+        id: nexusVocabImportProc
+        onExited: (exitCode) => {
+            if (root._destroyed)
+                return
+            if (exitCode === 0 && !root._saving) {
+                root._reloadingAfterVaultImport = true
+                srFileView.reload()
+                return
+            }
+            if (root._saveQueued) {
+                root._saveQueued = false
+                root.scheduleSave()
+            }
+        }
     }
 
     Process {

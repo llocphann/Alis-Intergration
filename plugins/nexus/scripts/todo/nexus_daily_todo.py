@@ -71,12 +71,13 @@ def _render_daily_path(folder: str, fmt: str, day: Date) -> str:
         "dddd": _EN_WEEKDAYS_FULL[day.weekday()],
         "ddd": _EN_WEEKDAYS_ABBR[day.weekday()],
     }
-    rendered = _DAILY_TOKEN_RE.sub(lambda m: tokens[m.group(0)], raw_format)
+    combined = f"{raw_folder}/{raw_format}" if raw_folder else raw_format
+    rendered = _DAILY_TOKEN_RE.sub(lambda m: tokens[m.group(0)], combined)
     if "%" in rendered:
         raise core.TodoError("invalid_daily_format", "strftime-style '%' tokens are not supported")
     if not rendered.lower().endswith(".md"):
         rendered += ".md"
-    joined = PurePosixPath(raw_folder, rendered).as_posix() if raw_folder else PurePosixPath(rendered).as_posix()
+    joined = PurePosixPath(rendered).as_posix()
     core._normalize_note_path(joined)
     return joined
 

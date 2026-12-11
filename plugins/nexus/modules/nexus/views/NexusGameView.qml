@@ -25,12 +25,13 @@ border.color: root.borderSubtle
 clip: true
 
 Image {
+    readonly property string rawUrl: String(root.dossier.backdropUrl || root.dossier.posterUrl || "")
     anchors.fill: parent
-    source: visible ? String(root.dossier.backdropUrl || root.dossier.posterUrl || "") : ""
+    visible: rawUrl.length > 0
+    source: parent.visible ? rawUrl : ""
     sourceSize: Qt.size(960, 540)
     fillMode: Image.PreserveAspectCrop
     opacity: status === Image.Ready ? 0.30 : 0.0
-    visible: String(source).length > 0
     asynchronous: true
     cache: false
 }
@@ -115,6 +116,8 @@ GridLayout {
             }
             Item { Layout.fillWidth: true }
             Rectangle {
+                objectName: "nexusGameSyncApiButton"
+                visible: Boolean(root.service?.metadataSyncFailedByPath?.[String(root.doc?.relPath ?? "")])
                 radius: 4
                 color: gameSyncHover.containsMouse ? root.cardHoverBg : root.cardRaisedBg
                 border.width: 1

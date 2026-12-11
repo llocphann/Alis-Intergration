@@ -465,7 +465,11 @@ struct Request {
 type Record = BTreeMap<String, Vec<String>>;
 
 fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    let sanitized: String = value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect();
+    format!("\"{}\"", sanitized.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn command_line<I, S>(name: &str, args: I) -> String
@@ -568,7 +572,7 @@ fn probe_local_audio_duration(path_text: &str) -> f64 {
     if path_text.is_empty() || path_text.contains("://") || !Path::new(path_text).is_file() {
         return 0.0;
     }
-    let Ok(output) = std::process::Command::new("ffprobe")
+    let Ok(mut child) = std::process::Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -579,17 +583,40 @@ fn probe_local_audio_duration(path_text: &str) -> f64 {
             "--",
             path_text,
         ])
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
     else {
         return 0.0;
     };
-    if !output.status.success() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return 0.0;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return 0.0;
+            }
+        }
+    };
+    if !status.success() {
         return 0.0;
     }
-    let parsed = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<f64>()
-        .unwrap_or(0.0);
+    let mut stdout_buf = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut stdout_buf);
+    }
+    let parsed = stdout_buf.trim().parse::<f64>().unwrap_or(0.0);
     if parsed.is_finite() && parsed > 0.0 && parsed <= 86400.0 {
         (parsed * 1000.0).round() / 1000.0
     } else {
@@ -2005,6 +2032,7 @@ fn status_payload_mode_with_art(
             }
         }
     }
+    resolve_current_mpd_art(client, &mut current, art_lookup);
 
     if status.get("duration").map(|v| number(v)).unwrap_or(0.0) <= 0.0 {
         let time_total = status
@@ -4123,5 +4151,11 @@ mod tests {
             lookup.probed_durations.get("/music/album/01.flac").copied(),
             Some(214.5)
         );
+    }
+
+    #[test]
+    fn quote_strips_crlf_and_nul_to_prevent_command_injection() {
+        assert_eq!(quote("safe\\path\"1"), "\"safe\\\\path\\\"1\"");
+        assert_eq!(quote("foo\r\nkill\nbar\0baz"), "\"fookillbarbaz\"");
     }
 }

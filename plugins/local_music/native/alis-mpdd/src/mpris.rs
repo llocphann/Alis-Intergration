@@ -618,11 +618,12 @@ fn handle_call(
     manager: &MpdManager,
     state: &mut MprisState,
     fetched_at: &mut Instant,
-) {
+) -> bool {
     let sender = msg.sender.as_deref();
     let iface = msg.interface.as_deref().unwrap_or("");
     let member = msg.member.as_deref().unwrap_or("");
     let path = msg.path.as_deref().unwrap_or(MPRIS_PATH);
+    let mut mutated = false;
 
     match (iface, member) {
         (IFACE_INTROSPECT | "", "Introspect") => {
@@ -691,11 +692,13 @@ fn handle_call(
                         if let Some(v) = val.as_f64() {
                             let pct = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
                             let _ = manager.with_client(|c, _, _| c.command("setvol", [pct.to_string()]));
+                            mutated = true;
                         }
                     }
                     "Shuffle" => {
                         if let Some(b) = val.as_bool() {
                             let _ = manager.with_client(|c, _, _| c.command("random", [if b { "1" } else { "0" }]));
+                            mutated = true;
                         }
                     }
                     "LoopStatus" => {
@@ -709,6 +712,7 @@ fn handle_call(
                                 let _ = c.command("repeat", [rep]);
                                 c.command("single", [sin])
                             });
+                            mutated = true;
                         }
                     }
                     _ => {}
@@ -722,10 +726,12 @@ fn handle_call(
         (IFACE_PLAYER | "", "Play") => {
             let _ = manager.with_client(|c, _, _| c.command("play", std::iter::empty::<&str>()));
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "Pause") => {
             let _ = manager.with_client(|c, _, _| c.command("pause", ["1"]));
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "PlayPause") => {
             let next_cmd = if state.playback_status == "Playing" {
@@ -743,18 +749,22 @@ fn handle_call(
                 }
             });
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "Stop") => {
             let _ = manager.with_client(|c, _, _| c.command("stop", std::iter::empty::<&str>()));
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "Next") => {
             let _ = manager.with_client(|c, _, _| c.command("next", std::iter::empty::<&str>()));
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "Previous") => {
             let _ = manager.with_client(|c, _, _| c.command("previous", std::iter::empty::<&str>()));
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
+            mutated = true;
         }
         (IFACE_PLAYER | "", "Seek") => {
             if let Some(offset_us) = msg.body.first().and_then(DBusValue::as_i64) {
@@ -776,6 +786,7 @@ fn handle_call(
                     *state = refreshed;
                     *fetched_at = Instant::now();
                 }
+                mutated = true;
             }
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
         }
@@ -807,6 +818,7 @@ fn handle_call(
                     "x",
                     &[DBusValue::Int64(emitted_pos)],
                 );
+                mutated = true;
             }
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
         }
@@ -833,6 +845,7 @@ fn handle_call(
                         c.command("play", std::iter::empty::<&str>())
                     }
                 });
+                mutated = true;
             }
             let _ = conn.send_reply(msg.serial, sender, "", &[]);
         }
@@ -845,6 +858,7 @@ fn handle_call(
             );
         }
     }
+    mutated
 }
 
 pub(crate) fn decode_open_uri_file_path(uri: &str) -> Option<String> {
@@ -941,14 +955,15 @@ pub(crate) fn run_mpris_bridge(manager: Arc<MpdManager>, preferred_name: Option<
     const SAFETY_RESYNC: Duration = Duration::from_secs(10);
 
     loop {
-        let mut handled_call = false;
+        let mut mutated = false;
         while let Some(msg) = conn.read_message_timeout(0)? {
-            if msg.msg_type == MSG_METHOD_CALL {
-                handle_call(&mut conn, &msg, &manager, &mut state, &mut fetched_at);
-                handled_call = true;
+            if msg.msg_type == MSG_METHOD_CALL
+                && handle_call(&mut conn, &msg, &manager, &mut state, &mut fetched_at)
+            {
+                mutated = true;
             }
         }
-        if handled_call {
+        if mutated {
             manager.bump_state_generation();
             manager.drain_wake();
             last_gen = manager.state_generation();

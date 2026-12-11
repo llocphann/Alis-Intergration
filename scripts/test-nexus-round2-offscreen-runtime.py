@@ -33,6 +33,7 @@ import QtQuick.Layouts
 import QtTest
 import Quickshell
 import qs.modules.common
+import "RICH_RENDERERS_JS" as RichRenderers
 
 ShellRoot {
     id: root
@@ -330,13 +331,19 @@ ShellRoot {
                 root.check(cvLegacyHr.indexOf("<hr") < 0 && cvLegacyHr.indexOf("background-color:") > 0,
                     "CustomViews themeRichHtml must auto-theme legacy & attributed <hr>")
 
-                // Move pointer to neutral center away from window edges so offscreen default (0,0) cursor does not keep edge rails hovered
-                // Wait past 150ms grace timer + 180ms OutCubic slide animation
+                // Move pointer to neutral center away from window edges so offscreen default (0,0) cursor does not keep edge rails hovered.
+                // Hover one WorkspaceHoverTabBar first to verify the 850ms grace delay before slide-out, then verify clean collapse after 1200ms.
+                const localCard = root.findByObjectName(ws, "nexusLocalGraphCard") || ws
+                const localBar = root.findByObjectName(ws, "nexusLocalGraphStatusBar")
+                tc.mouseMove(localBar ? localBar.parent : ws, 10, 4)
+                wait(80)
                 tc.mouseMove(ws, 600, 400)
-                wait(450)
+                wait(250)
+                root.check(localBar !== null && localBar.y > -28 && localBar.opacity > 0.1,
+                    "WorkspaceHoverTabBar must remain open during unhover hide delay (250ms), got y=" + (localBar ? localBar.y : null) + " op=" + (localBar ? localBar.opacity : null))
+                wait(1050)
 
                 // Verify genuine top-edge slide-down WorkspaceHoverTabBar (full 28px height, slides via y = -28)
-                const localBar = root.findByObjectName(ws, "nexusLocalGraphStatusBar")
                 const calBar = root.findByObjectName(ws, "nexusCalendarHoverTabBar")
                 const vgBar = root.findByObjectName(ws, "nexusVaultGraphHoverTabBar")
                 const mainHoverBar = root.findByObjectName(ws, "nexusMainHoverTabBar")
@@ -346,6 +353,20 @@ ShellRoot {
                 root.check(localBar !== null && calBar !== null && vgBar !== null, "Missing WorkspaceHoverTabBar instances")
                 root.check(localBar.height === 28 && localBar.y === -28 && localBar.opacity <= 0.01,
                     "WorkspaceHoverTabBar should hold full height=28 and slide from y=-28 when hidden, got h=" + localBar.height + " y=" + localBar.y)
+                function hasTextNode(node, txt) {
+                    if (!node) return false
+                    if (String(node.text || "") === txt) return true
+                    const kids = node.children || []
+                    for (let i = 0; i < kids.length; ++i) {
+                        if (hasTextNode(kids[i], txt)) return true
+                    }
+                    return false
+                }
+                root.check(!hasTextNode(localBar, "filter_1") && !hasTextNode(localBar, "filter_2") && !hasTextNode(localBar, "filter_3") && !hasTextNode(localBar, "center_focus_strong"),
+                    "nexusLocalGraphStatusBar must not display top-right action buttons")
+                const explorerList = root.findByObjectName(ws, "nexusFileTreeList")
+                root.check(explorerList !== null && !hasTextNode(explorerList.parent, String(mockNexus.vaultName)),
+                    "Left Workspace Explorer must not display redundant root Vault header above treeListView")
                 root.check(mainHoverBar !== null && openTabsStrip !== null && mainCard !== null,
                     "Missing nexusMainHoverTabBar, nexusOpenTabsStrip, or nexusMainCard")
                 root.check(root.findByObjectName(mainCard, "nexusOpenTabsStrip") === null,
@@ -410,11 +431,24 @@ ShellRoot {
                 tc.mouseMove(propsTestCol, 120, 4)
                 tryVerify(() => propsPanel.revealed === true && propsCard.opacity >= 0.98 && Math.abs(propsCard.y) <= 1, 1500)
                 tc.mouseMove(win, 600, 400)
-                tryVerify(() => propsPanel.revealed === false && propsCard.opacity <= 0.01, 1500)
+                wait(250)
+                root.check(propsPanel.revealed === true && propsCard.opacity >= 0.98,
+                    "NexusPropertiesPanel must remain revealed during 850ms unhover grace delay")
+                tryVerify(() => propsPanel.revealed === false && propsCard.opacity <= 0.01, 2000)
                 mockPropsNexus.propertiesPanelExpanded = true
                 tryVerify(() => propsPanel.revealed === true && Math.abs(propsCard.y) <= 1, 1500)
                 mockPropsNexus.propertiesPanelExpanded = false
                 tryVerify(() => propsPanel.revealed === false, 1500)
+
+                // ── 4. NexusRichRenderers: inline code protection before $...$ math & chained Mermaid edges ──
+                const htmlCodeMath = RichRenderers.renderInlineMarkdownToHtml("Run `$HOME` and `$PATH` with $x^2$", "#fff", "#0af", "#888")
+                root.check(htmlCodeMath.includes("&nbsp;$HOME&nbsp;") && htmlCodeMath.includes("&nbsp;$PATH&nbsp;") && htmlCodeMath.includes("x<sup>2</sup>"),
+                    "Inline code with $ must not be corrupted by math substitution: " + htmlCodeMath)
+                const chainedMermaid = RichRenderers.parseMermaid("flowchart LR\n  A[Start] --> B[Mid] -->|done| C[End]")
+                root.check(chainedMermaid.supported === true && chainedMermaid.nodes.length === 3 && chainedMermaid.edges.length === 2
+                    && chainedMermaid.edges[0].from === "A" && chainedMermaid.edges[0].to === "B"
+                    && chainedMermaid.edges[1].from === "B" && chainedMermaid.edges[1].to === "C" && chainedMermaid.edges[1].label === "done",
+                    "Chained Mermaid A --> B -->|done| C must parse 3 nodes and 2 edges, got: " + JSON.stringify(chainedMermaid))
 
                 console.info("NEXUS_ROUND2_PASS", "checks=" + root.checks)
             } catch (err) {
@@ -450,6 +484,7 @@ def main() -> None:
             .replace("CUSTOM_VIEWS_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusCustomViews.qml"))
             .replace("WORKSPACE_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusWorkspace.qml"))
             .replace("PROPS_QML", str(ROOT / "plugins/nexus/modules/nexus/NexusPropertiesPanel.qml"))
+            .replace("RICH_RENDERERS_JS", str(ROOT / "plugins/nexus/modules/nexus/NexusRichRenderers.js"))
         )
         (root / "shell.qml").write_text(qml, encoding="utf-8")
 

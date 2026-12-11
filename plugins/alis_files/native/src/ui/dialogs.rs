@@ -29,6 +29,86 @@ fn attach_escape_close(win: &gtk4::Window) {
     win.add_controller(key_ctrl);
 }
 
+/// Masked password prompt dialog (for encrypted archive extraction).
+pub fn open_password_prompt<F>(
+    parent: &gtk4::ApplicationWindow,
+    title: &str,
+    label: &str,
+    confirm_label: &str,
+    on_submit: F,
+) where
+    F: FnOnce(String) + 'static,
+{
+    let win = gtk4::Window::builder()
+        .title(title)
+        .transient_for(parent)
+        .modal(true)
+        .default_width(420)
+        .resizable(false)
+        .build();
+    win.add_css_class("alis-files-window");
+    win.add_css_class("alis-dialog-surface");
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    vbox.set_margin_top(16);
+    vbox.set_margin_bottom(16);
+    vbox.set_margin_start(16);
+    vbox.set_margin_end(16);
+
+    let lbl = gtk4::Label::new(Some(label));
+    lbl.set_xalign(0.0);
+    lbl.set_wrap(true);
+    vbox.append(&lbl);
+
+    let entry = gtk4::PasswordEntry::new();
+    entry.set_show_peek_icon(true);
+    entry.set_placeholder_text(Some("Archive password"));
+    entry.add_css_class("alis-path-entry");
+    vbox.append(&entry);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    cancel_btn.add_css_class("alis-flat-btn");
+    let ok_btn = gtk4::Button::with_label(confirm_label);
+    ok_btn.add_css_class("alis-accent-btn");
+    actions.append(&cancel_btn);
+    actions.append(&ok_btn);
+    vbox.append(&actions);
+
+    let cb_cell = Rc::new(RefCell::new(Some(on_submit)));
+    let submit = {
+        let cb = cb_cell.clone();
+        let e = entry.clone();
+        let w = win.clone();
+        Rc::new(move || {
+            let val = e.text().to_string();
+            w.close();
+            if let Some(f) = cb.borrow_mut().take() {
+                f(val);
+            }
+        })
+    };
+
+    {
+        let s = submit.clone();
+        ok_btn.connect_clicked(move |_| s());
+    }
+    {
+        let s = submit.clone();
+        entry.connect_activate(move |_| s());
+    }
+    {
+        let w = win.clone();
+        cancel_btn.connect_clicked(move |_| w.close());
+    }
+
+    attach_escape_close(&win);
+    win.set_child(Some(&vbox));
+    win.present();
+    entry.grab_focus();
+}
+
 /// Simple single-line text input dialog (New Folder, New File, Rename).
 pub fn open_name_prompt<F>(
     parent: &gtk4::ApplicationWindow,
@@ -913,7 +993,8 @@ pub fn open_conflict_dialog<F>(
         .default_width(480)
         .resizable(false)
         .build();
-    win.add_css_class("alis-dialog");
+    win.add_css_class("alis-files-window");
+    win.add_css_class("alis-dialog-surface");
     attach_escape_close(&win);
 
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -923,13 +1004,13 @@ pub fn open_conflict_dialog<F>(
     vbox.set_margin_end(18);
 
     let heading = gtk4::Label::new(None);
-    heading.add_css_class("alis-dialog-title");
+    heading.add_css_class("alis-picker-title");
     heading.set_xalign(0.0);
     heading.set_wrap(true);
     vbox.append(&heading);
 
     let detail = gtk4::Label::new(None);
-    detail.add_css_class("alis-muted");
+    detail.add_css_class("alis-subtext");
     detail.set_xalign(0.0);
     detail.set_wrap(true);
     vbox.append(&detail);
@@ -944,15 +1025,15 @@ pub fn open_conflict_dialog<F>(
     let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     actions.set_halign(gtk4::Align::End);
     let cancel_btn = gtk4::Button::with_label("Cancel");
-    cancel_btn.add_css_class("alis-btn-ghost");
+    cancel_btn.add_css_class("alis-flat-btn");
     let skip_btn = gtk4::Button::with_label("Skip");
-    skip_btn.add_css_class("alis-btn-ghost");
+    skip_btn.add_css_class("alis-flat-btn");
     let keep_btn = gtk4::Button::with_label("Keep Both");
-    keep_btn.add_css_class("alis-btn-ghost");
+    keep_btn.add_css_class("alis-flat-btn");
     let merge_btn = gtk4::Button::with_label("Merge");
-    merge_btn.add_css_class("alis-btn-primary");
+    merge_btn.add_css_class("alis-accent-btn");
     let replace_btn = gtk4::Button::with_label("Replace");
-    replace_btn.add_css_class("alis-btn-danger");
+    replace_btn.add_css_class("alis-danger-btn");
 
     actions.append(&cancel_btn);
     actions.append(&skip_btn);
@@ -1094,7 +1175,8 @@ pub fn open_duplicate_finder_dialog(
         .default_width(680)
         .default_height(500)
         .build();
-    win.add_css_class("alis-dialog");
+    win.add_css_class("alis-files-window");
+    win.add_css_class("alis-dialog-surface");
     attach_escape_close(&win);
 
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -1105,11 +1187,11 @@ pub fn open_duplicate_finder_dialog(
 
     let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let summary = gtk4::Label::new(Some("Scanning for exact duplicate files…"));
-    summary.add_css_class("alis-dialog-title");
+    summary.add_css_class("alis-picker-title");
     summary.set_xalign(0.0);
     summary.set_hexpand(true);
     let cancel_scan_btn = gtk4::Button::with_label("Cancel Scan");
-    cancel_scan_btn.add_css_class("alis-btn-ghost");
+    cancel_scan_btn.add_css_class("alis-flat-btn");
     header.append(&summary);
     header.append(&cancel_scan_btn);
     vbox.append(&header);
@@ -1123,7 +1205,7 @@ pub fn open_duplicate_finder_dialog(
     let close_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     close_row.set_halign(gtk4::Align::End);
     let close_btn = gtk4::Button::with_label("Close");
-    close_btn.add_css_class("alis-btn-ghost");
+    close_btn.add_css_class("alis-flat-btn");
     {
         let w = win.clone();
         close_btn.connect_clicked(move |_| w.close());
@@ -1187,7 +1269,7 @@ pub fn open_duplicate_finder_dialog(
                 ));
                 for group in report.groups {
                     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-                    card.add_css_class("alis-aside-card");
+                    card.add_css_class("alis-card");
                     card.set_margin_bottom(4);
 
                     let g_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -1197,7 +1279,7 @@ pub fn open_duplicate_finder_dialog(
                         format_size(group.size_bytes),
                         format_size(group.wasted_bytes)
                     )));
-                    g_lbl.add_css_class("alis-dialog-subtitle");
+                    g_lbl.add_css_class("alis-picker-subtitle");
                     g_lbl.set_xalign(0.0);
                     g_lbl.set_hexpand(true);
                     g_hdr.append(&g_lbl);
@@ -1205,7 +1287,7 @@ pub fn open_duplicate_finder_dialog(
                     if group.files.len() > 1 {
                         let extras: Vec<PathBuf> = group.files[1..].to_vec();
                         let trash_extras_btn = gtk4::Button::with_label("Trash Extras (Keep 1st)");
-                        trash_extras_btn.add_css_class("alis-btn-danger");
+                        trash_extras_btn.add_css_class("alis-danger-btn");
                         let cb_trash = on_trash.clone();
                         let card_hide = card.clone();
                         trash_extras_btn.connect_clicked(move |b| {
@@ -1230,7 +1312,7 @@ pub fn open_duplicate_finder_dialog(
                         row.append(&p_lbl);
 
                         let rev_btn = gtk4::Button::with_label("Reveal");
-                        rev_btn.add_css_class("alis-btn-ghost");
+                        rev_btn.add_css_class("alis-flat-btn");
                         let cb_rev = on_reveal.clone();
                         let p_rev = p.clone();
                         let w_rev = win_ui.clone();
@@ -1241,7 +1323,7 @@ pub fn open_duplicate_finder_dialog(
                         row.append(&rev_btn);
 
                         let tr_btn = gtk4::Button::with_label("Trash");
-                        tr_btn.add_css_class("alis-btn-ghost");
+                        tr_btn.add_css_class("alis-flat-btn");
                         let cb_tr = on_trash.clone();
                         let p_tr = p.clone();
                         let row_fade = row.clone();

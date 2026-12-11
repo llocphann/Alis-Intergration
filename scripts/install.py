@@ -14,6 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASE_PAYLOAD = ("AlisSession.qml", "LICENSE")
 _FALLBACK_PLUGIN_IDS = ("tlp", "thinkfan", "nexus", "spaced_repetition", "exercises_tracker", "alis_files", "local_music")
+NON_REMOVABLE_PLUGIN_IDS = ("nexus",)
 
 
 def _load_manifest_plugin_ids() -> tuple[str, ...]:
@@ -347,38 +348,105 @@ def _write_previous_sha(data_root, previous_sha):
         raise
 
 
+def _dirty_base_sha(head_sha, files, manifest_bytes):
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    return hashlib.sha1(
+        (head_sha + ":" + manifest_digest + ":" + json.dumps(files, sort_keys=True)).encode("utf-8")
+    ).hexdigest()
+
+
+def _replace_dir_atomically(staged_payload, target_dir, stage_parent):
+    staged_payload = Path(staged_payload)
+    target_dir = Path(target_dir)
+    stage_parent = Path(stage_parent)
+    if target_dir.exists():
+        backup = stage_parent / "old"
+        os.replace(target_dir, backup)
+        try:
+            os.replace(staged_payload, target_dir)
+        except BaseException:
+            if not target_dir.exists() and backup.exists():
+                os.replace(backup, target_dir)
+            raise
+    else:
+        os.replace(staged_payload, target_dir)
+
+
+def _write_plugin_manifest_atomic(plugin_dir, plugin_id, source_sha, files):
+    manifest = {
+        "schemaVersion": 1,
+        "id": plugin_id,
+        "hostApi": 1,
+        "sourceSha": source_sha,
+        "files": files,
+    }
+    payload = json.dumps(manifest, indent=2) + "\n"
+    target = Path(plugin_dir) / "plugin-manifest.json"
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlinked plugin-manifest.json: {plugin_id}")
+    fd, tmp_path = tempfile.mkstemp(prefix=".plugin-manifest-", suffix=".tmp", dir=plugin_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, target)
+    except Exception:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+    return manifest
+
+
 def _migrate_split_v2_plugins(data_root, old_release, valid_ids=None):
     data_root = Path(data_root)
-    if not old_release:
-        return
-    old_release = Path(old_release)
-    old_plugins_dir = old_release / "plugins"
-    if not old_plugins_dir.is_dir() or old_plugins_dir.is_symlink():
-        return
     plugins_dir = data_root / "plugins"
     if plugins_dir.is_symlink():
         return
-    plugins_dir.mkdir(parents=True, exist_ok=True)
-    existing, explicit = load_installed_plugins(data_root, valid_ids)
-    updated = list(existing) if explicit else []
-    migrated = False
-    for child in sorted(old_plugins_dir.iterdir()):
-        if not child.is_dir() or child.is_symlink():
-            continue
-        pid = child.name
-        if valid_ids is not None and pid not in valid_ids:
-            continue
-        dest = plugins_dir / pid
-        if not dest.exists() and not dest.is_symlink():
-            with tempfile.TemporaryDirectory(prefix=f".migrate-{pid}-", dir=plugins_dir) as stage:
-                staged = Path(stage) / pid
-                shutil.copytree(child, staged)
-                os.replace(staged, dest)
-        if pid not in updated:
-            updated.append(pid)
-            migrated = True
-    if migrated or (not explicit and updated):
-        save_installed_plugins(data_root, updated)
+    old_release = Path(old_release) if old_release else None
+    old_plugins_dir = (old_release / "plugins") if old_release else None
+    has_old_plugins = bool(old_plugins_dir and old_plugins_dir.is_dir() and not old_plugins_dir.is_symlink())
+    if not has_old_plugins and not plugins_dir.is_dir():
+        return
+    source_sha = old_release.name if old_release else "migrated"
+    if has_old_plugins:
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        existing, explicit = load_installed_plugins(data_root, valid_ids)
+        updated = list(existing) if explicit else []
+        migrated = False
+        for child in sorted(old_plugins_dir.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            pid = child.name
+            if valid_ids is not None and pid not in valid_ids:
+                continue
+            dest = plugins_dir / pid
+            if not dest.exists() and not dest.is_symlink():
+                with tempfile.TemporaryDirectory(prefix=f".migrate-{pid}-", dir=plugins_dir) as stage:
+                    staged = Path(stage) / pid
+                    _copy_safe_tree(child, staged)
+                    files = payload_inventory(staged, ignore_names=("plugin-manifest.json",))
+                    if not files:
+                        continue
+                    _write_plugin_manifest_atomic(staged, pid, source_sha, files)
+                    os.replace(staged, dest)
+            if pid not in updated:
+                updated.append(pid)
+                migrated = True
+        if migrated or (not explicit and updated):
+            save_installed_plugins(data_root, updated)
+    # Backfill missing plugin-manifest.json on already-migrated non-symlink plugin dirs.
+    if plugins_dir.is_dir() and not plugins_dir.is_symlink():
+        for child in sorted(plugins_dir.iterdir()):
+            if not child.is_dir() or child.is_symlink() or child.name.startswith("."):
+                continue
+            pid = child.name
+            if valid_ids is not None and pid not in valid_ids:
+                continue
+            manifest_path = child / "plugin-manifest.json"
+            if manifest_path.exists() or manifest_path.is_symlink():
+                continue
+            files = payload_inventory(child, ignore_names=("plugin-manifest.json",))
+            if files:
+                _write_plugin_manifest_atomic(child, pid, source_sha, files)
 
 
 def prune_old_releases(data_root, keep=3):
@@ -440,18 +508,14 @@ def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
             payload = Path(stage) / "payload"
             assemble_base(source, payload, head_sha)
             manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
-            sha = hashlib.sha1(
-                (head_sha + ":" + json.dumps(manifest["files"], sort_keys=True)).encode("utf-8")
-            ).hexdigest()
+            sha = _dirty_base_sha(head_sha, manifest["files"], (source / "manifest.json").read_bytes())
             manifest["sourceSha"] = sha
             (payload / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             release = releases / sha
             if release.is_symlink():
                 raise ValueError("Existing release is a symlink; preserve it unchanged")
             _migrate_split_v2_plugins(data_root, old_release, valid_ids)
-            if release.exists():
-                shutil.rmtree(release)
-            os.replace(payload, release)
+            _replace_dir_atomically(payload, release, stage)
     else:
         sha = head_sha
         release = releases / sha
@@ -465,9 +529,7 @@ def install_base(data_root, source=ROOT, *, allow_dirty=False, force=False):
                 payload = Path(stage) / "payload"
                 assemble_base(source, payload, sha)
                 _migrate_split_v2_plugins(data_root, old_release, valid_ids)
-                if release.exists():
-                    shutil.rmtree(release)
-                os.replace(payload, release)
+                _replace_dir_atomically(payload, release, stage)
     temporary = data_root / (".current-" + str(os.getpid()))
     try:
         temporary.symlink_to(release.relative_to(data_root))
@@ -503,17 +565,13 @@ def install(data_root, source=ROOT, *, allow_dirty=False, force=False, include_a
             payload = Path(stage) / "payload"
             assemble(source, payload, head_sha, plugins=PLUGIN_IDS)
             manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
-            sha = hashlib.sha1(
-                (head_sha + ":" + json.dumps(manifest["files"], sort_keys=True)).encode("utf-8")
-            ).hexdigest()
+            sha = _dirty_base_sha(head_sha, manifest["files"], (source / "manifest.json").read_bytes())
             manifest["sourceSha"] = sha
             (payload / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             release = releases / sha
             if release.is_symlink():
                 raise ValueError("Existing release is a symlink; preserve it unchanged")
-            if release.exists():
-                shutil.rmtree(release)
-            os.replace(payload, release)
+            _replace_dir_atomically(payload, release, stage)
     else:
         sha = head_sha
         release = releases / sha
@@ -530,9 +588,7 @@ def install(data_root, source=ROOT, *, allow_dirty=False, force=False, include_a
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as stage:
                 payload = Path(stage) / "payload"
                 assemble(source, payload, sha, plugins=PLUGIN_IDS)
-                if release.exists():
-                    shutil.rmtree(release)
-                os.replace(payload, release)
+                _replace_dir_atomically(payload, release, stage)
     temporary = data_root / (".current-" + str(os.getpid()))
     try:
         temporary.symlink_to(release.relative_to(data_root))
@@ -623,10 +679,16 @@ def install_plugin(data_root, plugin_id, source=ROOT, *, allow_dirty=False, forc
             release,
             json.loads((release / "manifest.json").read_text(encoding="utf-8")).get("sourceSha"),
         )
-        source_manifest = json.loads((source_path / "manifest.json").read_text(encoding="utf-8"))
+        source_manifest_bytes = (source_path / "manifest.json").read_bytes()
+        source_manifest = json.loads(source_manifest_bytes.decode("utf-8"))
+        expected_base_sha = sha
+        if dirty:
+            base_files = {name: digest(source_path / name) for name in BASE_PAYLOAD}
+            expected_base_sha = _dirty_base_sha(sha, base_files, source_manifest_bytes)
         base_outdated = (
-            (release / "AlisSession.qml").read_bytes() != (source_path / "AlisSession.qml").read_bytes()
-            or installed_manifest.get("sourceSha") != sha
+            installed_manifest.get("layout") != "base-v2"
+            or (release / "AlisSession.qml").read_bytes() != (source_path / "AlisSession.qml").read_bytes()
+            or installed_manifest.get("sourceSha") != expected_base_sha
             or any(
                 installed_manifest.get(k) != source_manifest.get(k)
                 for k in ("integrations", "plugins", "settings", "views", "backends", "scripts")
@@ -650,17 +712,7 @@ def install_plugin(data_root, plugin_id, source=ROOT, *, allow_dirty=False, forc
             ).hexdigest()
             plugin_manifest["sourceSha"] = dirty_sha
             (staged / "plugin-manifest.json").write_text(json.dumps(plugin_manifest, indent=2) + "\n", encoding="utf-8")
-        if plugin_dest.exists():
-            backup = Path(stage) / "old"
-            os.replace(plugin_dest, backup)
-            try:
-                os.replace(staged, plugin_dest)
-            except BaseException:
-                if not plugin_dest.exists() and backup.exists():
-                    os.replace(backup, plugin_dest)
-                raise
-        else:
-            os.replace(staged, plugin_dest)
+        _replace_dir_atomically(staged, plugin_dest, stage)
 
     current_ids, explicit = load_installed_plugins(data_root, valid_ids)
     updated = list(current_ids) if explicit else []
@@ -676,6 +728,8 @@ def remove_plugin(data_root, plugin_id):
     valid_ids = _manifest_plugin_ids(data_root)
     if plugin_id not in valid_ids:
         raise ValueError(f"Unknown plugin id: {plugin_id}")
+    if plugin_id in NON_REMOVABLE_PLUGIN_IDS:
+        raise ValueError(f"Built-in plugin {plugin_id} cannot be uninstalled; disable it instead")
     plugin_dest = data_root / "plugins" / plugin_id
     if plugin_dest.is_symlink():
         raise ValueError(f"Refusing symlinked plugin directory: {plugin_id}")

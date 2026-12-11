@@ -145,8 +145,9 @@ impl VimKeyState {
                     gdk::Key::x | gdk::Key::X => return Some(KeyCommand::Cut),
                     gdk::Key::v | gdk::Key::V if shift => return Some(KeyCommand::PasteAsFile),
                     gdk::Key::v | gdk::Key::V => return Some(KeyCommand::Paste),
-                    gdk::Key::z if !shift => return Some(KeyCommand::Undo),
-                    gdk::Key::Z | gdk::Key::y | gdk::Key::Y => return Some(KeyCommand::Redo),
+                    gdk::Key::z | gdk::Key::Z if shift => return Some(KeyCommand::Redo),
+                    gdk::Key::z | gdk::Key::Z => return Some(KeyCommand::Undo),
+                    gdk::Key::y | gdk::Key::Y => return Some(KeyCommand::Redo),
                     gdk::Key::d | gdk::Key::D if vim_enabled => {
                         return Some(KeyCommand::MoveHalfPageDown);
                     }

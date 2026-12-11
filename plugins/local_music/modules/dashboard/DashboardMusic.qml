@@ -256,6 +256,7 @@ FocusScope {
     readonly property var activeQueue: root.backend?.activeQueue ?? []
     readonly property int currentQueueIndex: Number(root.backend?.currentIndex ?? -1)
     readonly property int nextQueueIndex: Number(root.backend?.nextQueueIndex ?? -1)
+    readonly property string currentTrackUri: String(root.backend?.currentUri ?? "")
     readonly property string currentTrackTitle: String(root.backend?.currentTitle ?? "")
     readonly property string currentTrackArtist: String(root.backend?.currentArtist ?? "")
     readonly property string currentTrackAlbum: String(root.backend?.currentAlbum ?? "")
@@ -2054,10 +2055,14 @@ FocusScope {
                                     readonly property bool isFolder: modelData?.kind === "folder"
                                     readonly property string entryKey: Library.key(modelData)
                                     readonly property bool isSelected: root.selectedKeys.includes(entryKey)
-                                    readonly property bool isCurrentPlaying: !isFolder
-                                        && root.currentTrackTitle.length > 0
-                                        && String(modelData?.track?.title ?? "") === root.currentTrackTitle
-                                        && String(modelData?.track?.artist ?? "") === root.currentTrackArtist
+                                    readonly property string entryUri: String(modelData?.track?.uri ?? "")
+                                    readonly property bool isCurrentPlaying: !isFolder && (
+                                        (root.currentTrackUri.length > 0 && entryUri.length > 0)
+                                            ? (entryUri === root.currentTrackUri)
+                                            : (root.currentTrackTitle.length > 0
+                                                && String(modelData?.track?.title ?? "") === root.currentTrackTitle
+                                                && String(modelData?.track?.artist ?? "") === root.currentTrackArtist)
+                                    )
                                     width: resultList.width - (root.showMusicScrollbars ? 8 : 0)
                                     height: 40
 
@@ -2489,10 +2494,17 @@ FocusScope {
                                                 id: lyrMa
                                                 anchors.fill: parent
                                                 hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
+                                                readonly property var rawLyricTime: lyrDelegate.modelData?.time
+                                                readonly property bool canSeek: rawLyricTime !== null
+                                                    && rawLyricTime !== undefined
+                                                    && rawLyricTime !== ""
+                                                    && typeof rawLyricTime !== "boolean"
+                                                    && Number.isFinite(Number(rawLyricTime))
+                                                    && Number(rawLyricTime) >= 0
+                                                cursorShape: canSeek ? Qt.PointingHandCursor : Qt.ArrowCursor
                                                 onClicked: {
-                                                    if (lyrDelegate.modelData?.time !== undefined)
-                                                        root._safeSeek(Number(lyrDelegate.modelData.time));
+                                                    if (canSeek)
+                                                        root._safeSeek(Number(rawLyricTime));
                                                 }
                                             }
                                         }
@@ -2536,7 +2548,7 @@ FocusScope {
                                     target: root.backend
                                     property: "lyricsUiVisible"
                                     value: root.presentationActive && (root.ambientOpen || (root.rightDrawerOpen && root.lyricsEqTabActive))
-                                    when: root.backend !== null
+                                    when: root.backend !== null && root.backend.lyricsUiVisible !== undefined
                                     restoreMode: Binding.RestoreBindingOrValue
                                 }
                             }

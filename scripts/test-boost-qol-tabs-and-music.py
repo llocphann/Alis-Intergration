@@ -29,7 +29,7 @@ def test_source_contracts() -> None:
     assert '"resolve_reopen_tab"' in svc
     assert "next.length > 20" in svc
     ws = (ROOT / "plugins/alis_files/modules/files/AlisFilesOverlayWorkspace.qml").read_text(encoding="utf-8")
-    assert "if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }" in ws
+    assert "if (key === Qt.Key_T && shift) { if (root.portalActive) return true; root.files.reopenClosedTab(); return true; }" in ws
     assert "Reopen Closed Tab (Ctrl+Shift+T)" in ws
 
     win_rs = (ROOT / "plugins/alis_files/native/src/ui/window.rs").read_text(encoding="utf-8")
@@ -166,9 +166,24 @@ ShellRoot {
                     filesSvc.closeTab(1);
                     if (filesSvc.closedTabs.length !== 2 || filesSvc.closedTabs[1] !== "/tmp/dir1")
                         root.fail("AlisFilesService closedTabs did not record closed tabs in LIFO order: " + JSON.stringify(filesSvc.closedTabs));
+                    filesSvc.portalActive = true;
+                    if (!filesWs.portalActive)
+                        root.fail("AlisFilesOverlayWorkspace did not reflect filesSvc.portalActive=true");
+                    const tabsLenBeforePortal = filesSvc.tabs.length;
+                    const activePathBeforePortal = filesSvc.tabs[filesSvc.activeTab].path;
+                    if (!filesWs.forwardKeyEvent({ key: Qt.Key_T, modifiers: Qt.ControlModifier | Qt.ShiftModifier }))
+                        root.fail("Ctrl+Shift+T not consumed by AlisFilesOverlayWorkspace while portalActive=true");
+                    if (filesSvc.closedTabs.length !== 2 || filesSvc.closedTabs[0] !== "/tmp/dir2" || filesSvc.closedTabs[1] !== "/tmp/dir1"
+                        || filesSvc.tabs.length !== tabsLenBeforePortal
+                        || filesSvc.tabs[filesSvc.activeTab].path !== activePathBeforePortal)
+                        root.fail("Ctrl+Shift+T popped closedTabs or mutated tabs while portalActive=true: closedTabs="
+                            + JSON.stringify(filesSvc.closedTabs) + " tabs=" + filesSvc.tabs.length);
+                    filesSvc.portalActive = false;
+                    if (filesWs.portalActive)
+                        root.fail("AlisFilesOverlayWorkspace did not reflect filesSvc.portalActive=false");
                     if (!filesWs.forwardKeyEvent({ key: Qt.Key_T, modifiers: Qt.ControlModifier | Qt.ShiftModifier }))
                         root.fail("Ctrl+Shift+T not handled by AlisFilesOverlayWorkspace");
-                    if (filesSvc.tabs[filesSvc.activeTab].path !== "/tmp/dir1")
+                    if (filesSvc.tabs[filesSvc.activeTab].path !== "/tmp/dir1" || filesSvc.closedTabs.length !== 1)
                         root.fail("Ctrl+Shift+T did not reopen /tmp/dir1 first, got: " + filesSvc.tabs[filesSvc.activeTab].path);
                     if (!filesSvc.reopenClosedTab() || filesSvc.tabs[filesSvc.activeTab].path !== "/tmp/dir2")
                         root.fail("Second reopenClosedTab did not restore /tmp/dir2");

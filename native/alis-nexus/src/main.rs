@@ -504,6 +504,42 @@ struct UncachedMarkdownJob {
     size_bytes: u64,
 }
 
+fn strip_html_comments_line(line: &str, in_comment: &mut bool) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        if *in_comment {
+            if let Some(end_idx) = rest.find("-->") {
+                *in_comment = false;
+                rest = &rest[end_idx + 3..];
+            } else {
+                break;
+            }
+        } else if let Some(start_idx) = rest.find("<!--") {
+            out.push_str(&rest[..start_idx]);
+            *in_comment = true;
+            rest = &rest[start_idx + 4..];
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
+fn strip_html_comments_text(text: &str) -> String {
+    let mut in_comment = false;
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let cleaned = strip_html_comments_line(line, &mut in_comment);
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    parts.join(" ")
+}
+
 fn parse_markdown_note_file(
     full_path: &Path,
     rel_path: &str,
@@ -544,6 +580,7 @@ fn parse_markdown_note_file(
     let mut first_heading = String::new();
     let mut snippet = String::new();
     let mut in_fence = false;
+    let mut in_html_comment = false;
 
     for line in lines.iter().take(body_start) {
         let t = line.trim();
@@ -563,8 +600,13 @@ fn parse_markdown_note_file(
         if in_fence || t.is_empty() {
             continue;
         }
-        if first_heading.is_empty() && t.starts_with("# ") {
-            let candidate = t[2..].trim();
+        let cleaned_comment_free = strip_html_comments_line(t, &mut in_html_comment);
+        let t_clean = cleaned_comment_free.trim();
+        if t_clean.is_empty() {
+            continue;
+        }
+        if first_heading.is_empty() && t_clean.starts_with("# ") {
+            let candidate = t_clean[2..].trim();
             if !candidate.is_empty()
                 && !matches!(candidate, "Day Planner" | "Daily Schedule" | "Daily Log")
                 && !candidate.contains("<%")
@@ -573,12 +615,15 @@ fn parse_markdown_note_file(
                 first_heading = candidate.to_string();
             }
         } else if snippet.is_empty()
-            && !t.starts_with('#')
-            && !t.starts_with("---")
-            && !t.starts_with("> [!")
-            && !t.starts_with(">> [!")
+            && !t_clean.starts_with('#')
+            && !t_clean.starts_with("---")
+            && !t_clean.starts_with("> [!")
+            && !t_clean.starts_with(">> [!")
         {
-            snippet = t.trim_start_matches('>').trim().chars().take(140).collect();
+            let trimmed_snip = t_clean.trim_start_matches('>').trim();
+            if !trimmed_snip.is_empty() {
+                snippet = trimmed_snip.chars().take(140).collect();
+            }
         }
         if t.contains("[[") {
             for (target, _) in extract_wikilinks_from_line(t) {
@@ -1201,6 +1246,17 @@ fn resolve_vault_asset_url_with_index(
     if attach_candidate.is_file() {
         return format_file_url(&attach_candidate);
     }
+    let media_root = vault_canon.join("90_System/95_Media_Assets");
+    let media_direct = media_root.join(clean_rel);
+    if media_direct.is_file() {
+        return format_file_url(&media_direct);
+    }
+    for sub in MEDIA_ASSETS_SUBDIRS {
+        let cand = media_root.join(sub).join(clean_rel);
+        if cand.is_file() {
+            return format_file_url(&cand);
+        }
+    }
     let target_lower = clean_rel.to_ascii_lowercase();
     let target_fname = clean_rel.rsplit('/').next().unwrap_or(clean_rel).to_ascii_lowercase();
     let mut best: Option<&(usize, String)> = None;
@@ -1267,7 +1323,14 @@ fn classify_note_kind(
         .cloned()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let has_tag = |name: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(name));
+    let has_tag = |name: &str| {
+        let needle = name.trim().trim_start_matches('#').to_ascii_lowercase();
+        let prefix = format!("{}/", needle);
+        tags.iter().any(|t| {
+            let clean = t.trim().trim_start_matches('#').to_ascii_lowercase();
+            clean == needle || clean.starts_with(&prefix)
+        })
+    };
     let is_zettel_stem = stem.len() >= 14
         && stem.as_bytes()[..12].iter().all(|b| b.is_ascii_digit())
         && stem[12..].contains(" - ");
@@ -1349,6 +1412,7 @@ fn classify_note_kind(
         || cats_raw.contains("Exercises")
         || frontmatter.contains_key("primarymuscles")
         || has_tag("exercise")
+        || has_tag("calisthenics")
     {
         "exercise"
     } else if lower_path.contains("09_clippings")
@@ -1385,6 +1449,10 @@ fn classify_note_kind(
         "teaching"
     } else if has_tag("flashcards/english/vocabulary")
         || has_tag("review/english/vocabulary")
+        || tags.iter().any(|t| {
+            let clean = t.trim().trim_start_matches('#').to_ascii_lowercase();
+            clean == "english/vocabulary" || clean.starts_with("english/vocabulary/")
+        })
         || (frontmatter.contains_key("unit")
             && (frontmatter.contains_key("source") || type_raw.eq_ignore_ascii_case("literature")))
     {
@@ -1878,76 +1946,171 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
         }
     }
 
-    // 2. Virtual Tag Hub Nodes (Obsidian `showTags: true` parity):
-    // When >= 2 notes share a tag (e.g. `Books`), create a virtual tag hub node
-    // (`#Books`) as the true cluster center instead of elevating an arbitrary member note.
-    let mut tag_members: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
+    // 2. Hierarchical Virtual Tag Hub Nodes:
+    // Notes attach ONLY to their deepest leaf tag hub; parent tags chain hierarchically
+    // (`note -> #Stickman-History -> #project`, `unit -> #4000-Essential-Words-1 -> #Vocabulary -> #English`)
+    // instead of attaching every leaf note directly to ancestor tags.
+    let mut note_candidate_tags: Vec<Vec<(String, String)>> = vec![Vec::new(); real_n];
+    let mut direct_tag_members: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut subtree_tag_notes: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut tag_display_by_key: HashMap<String, String> = HashMap::new();
+
     for (idx, note) in graph_notes.iter().enumerate() {
         let mut seen_for_note: HashSet<String> = HashSet::new();
+        let mut raw_pairs: Vec<(String, String)> = Vec::new();
         for tag in &note.tags {
-            let trimmed = tag.trim().trim_start_matches('#');
-            let clean_key = trimmed.to_ascii_lowercase();
-            if clean_key.is_empty() || clean_key.contains("<%") || !seen_for_note.insert(clean_key.clone()) {
+            let trimmed = tag.trim().trim_start_matches('#').trim_matches('/');
+            if trimmed.is_empty() || trimmed.contains("<%") {
                 continue;
             }
-            let entry = tag_members
-                .entry(clean_key)
-                .or_insert_with(|| (trimmed.to_string(), Vec::new()));
-            entry.1.push(idx);
+            let segments: Vec<&str> = trimmed
+                .split('/')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if segments.is_empty() {
+                continue;
+            }
+            let full_key = segments.join("/").to_lowercase();
+            let full_disp = full_key.clone();
+            if !seen_for_note.insert(full_key.clone()) {
+                continue;
+            }
+            raw_pairs.push((full_key, full_disp));
         }
+
+        // Prune redundant ancestor tags on the same note (e.g. if both `English` and `English/Certificate` are present, keep only `English/Certificate`).
+        let mut pruned: Vec<(String, String)> = Vec::new();
+        for (k, d) in &raw_pairs {
+            let has_deeper = raw_pairs
+                .iter()
+                .any(|(other_k, _)| other_k.len() > k.len() && other_k.starts_with(&format!("{}/", k)));
+            if !has_deeper {
+                pruned.push((k.clone(), d.clone()));
+            }
+        }
+
+        for (full_key, full_disp) in &pruned {
+            direct_tag_members.entry(full_key.clone()).or_default().push(idx);
+            let disp_parts: Vec<&str> = full_disp.split('/').collect();
+            let key_parts: Vec<&str> = full_key.split('/').collect();
+            let mut pref_k = String::new();
+            let mut pref_d = String::new();
+            for depth_i in 0..key_parts.len() {
+                if depth_i > 0 {
+                    pref_k.push('/');
+                    pref_d.push('/');
+                }
+                pref_k.push_str(key_parts[depth_i]);
+                pref_d.push_str(disp_parts[depth_i]);
+                tag_display_by_key.entry(pref_k.clone()).or_insert_with(|| pref_d.clone());
+                subtree_tag_notes.entry(pref_k.clone()).or_default().insert(idx);
+            }
+        }
+        note_candidate_tags[idx] = pruned;
     }
 
-    // Assign each tagged note to its strongest shared tag hub (keeping clusters clean like Obsidian)
-    let mut virtual_hub_index_by_key: HashMap<String, usize> = HashMap::new();
-    let mut has_tag_hub = vec![false; real_n];
-    for (idx, note) in graph_notes.iter().enumerate() {
-        let mut best_key: Option<String> = None;
-        let mut best_len = 1usize;
-        for tag in &note.tags {
-            let clean_key = tag.trim().trim_start_matches('#').to_ascii_lowercase();
-            if let Some((_, members)) = tag_members.get(&clean_key)
-                && members.len() > best_len {
-                    best_len = members.len();
-                    best_key = Some(clean_key);
-                }
+    let is_tag_hub_eligible = |clean_key: &str| -> bool {
+        let direct_cnt = direct_tag_members.get(clean_key).map(|v| v.len()).unwrap_or(0);
+        if direct_cnt >= 2 {
+            return true;
         }
-        if let Some(chosen_key) = best_key {
-            has_tag_hub[idx] = true;
-            let hub_idx = if let Some(&existing) = graph_lookup.get(&chosen_key) {
-                existing
-            } else if let Some(&existing_v) = virtual_hub_index_by_key.get(&chosen_key) {
-                existing_v
-            } else {
-                let (display_tag, members) = &tag_members[&chosen_key];
-                // Derive top_folder from majority folder of its members
-                let mut f_counts: HashMap<&str, usize> = HashMap::new();
-                for &m in members {
-                    *f_counts.entry(graph_notes[m].top_folder.as_str()).or_insert(0) += 1;
-                }
-                let dom_folder = f_counts
-                    .into_iter()
-                    .max_by_key(|&(_, c)| c)
-                    .map(|(f, _)| f.to_string())
-                    .unwrap_or_default();
-                let new_idx = nodes.len();
-                nodes.push(GraphNodeSpec {
-                    id: format!("tag:{}", chosen_key),
-                    title: format!("#{}", display_tag),
-                    rel_path: String::new(),
-                    folder: String::new(),
-                    top_folder: dom_folder,
-                    is_journal: false,
-                    is_tag_node: true,
-                    is_virtual: true,
-                    tag_name: display_tag.clone(),
-                    tags: vec![display_tag.clone()],
-                });
-                in_deg.push(0);
-                out_deg.push(0);
-                virtual_hub_index_by_key.insert(chosen_key.clone(), new_idx);
-                new_idx
-            };
+        if let Some(slash_pos) = clean_key.rfind('/') {
+            let parent_key = &clean_key[..slash_pos];
+            let parent_sub_cnt = subtree_tag_notes.get(parent_key).map(|s| s.len()).unwrap_or(0);
+            return direct_cnt >= 1 && parent_sub_cnt >= 2;
+        }
+        false
+    };
 
+    let mut virtual_hub_index_by_key: HashMap<String, usize> = HashMap::new();
+    let mut created_tag_hub_keys: Vec<(String, usize)> = Vec::new();
+    let ensure_tag_hub = |key: &str,
+                              nodes: &mut Vec<GraphNodeSpec>,
+                              in_deg: &mut Vec<usize>,
+                              out_deg: &mut Vec<usize>,
+                              virtual_hub_index_by_key: &mut HashMap<String, usize>,
+                              created_tag_hub_keys: &mut Vec<(String, usize)>|
+     -> usize {
+        if let Some(&existing_v) = virtual_hub_index_by_key.get(key) {
+            return existing_v;
+        }
+        if let Some(&existing) = graph_lookup.get(key) {
+            virtual_hub_index_by_key.insert(key.to_string(), existing);
+            if nodes[existing].is_tag_node {
+                created_tag_hub_keys.push((key.to_string(), existing));
+            }
+            return existing;
+        }
+        let full_display = tag_display_by_key
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_string());
+        let leaf_display = full_display
+            .rsplit('/')
+            .next()
+            .unwrap_or(&full_display)
+            .to_string();
+        let mut f_counts: HashMap<&str, usize> = HashMap::new();
+        if let Some(members) = subtree_tag_notes.get(key) {
+            for &m in members {
+                *f_counts.entry(graph_notes[m].top_folder.as_str()).or_insert(0) += 1;
+            }
+        }
+        let dom_folder = f_counts
+            .into_iter()
+            .max_by_key(|&(_, c)| c)
+            .map(|(f, _)| f.to_string())
+            .unwrap_or_default();
+        let new_idx = nodes.len();
+        nodes.push(GraphNodeSpec {
+            id: format!("tag:{}", key),
+            title: format!("#{}", leaf_display),
+            rel_path: String::new(),
+            folder: String::new(),
+            top_folder: dom_folder,
+            is_journal: false,
+            is_tag_node: true,
+            is_virtual: true,
+            tag_name: full_display.clone(),
+            tags: vec![full_display],
+        });
+        in_deg.push(0);
+        out_deg.push(0);
+        virtual_hub_index_by_key.insert(key.to_string(), new_idx);
+        created_tag_hub_keys.push((key.to_string(), new_idx));
+        new_idx
+    };
+
+    // Assign each tagged note to its deepest / strongest shared leaf tag hub
+    let mut has_tag_hub = vec![false; real_n];
+    for idx in 0..real_n {
+        let mut best: Option<(usize, usize, String)> = None; // (depth, direct_cnt, key)
+        for (clean_key, _) in &note_candidate_tags[idx] {
+            if !is_tag_hub_eligible(clean_key) {
+                continue;
+            }
+            let direct_cnt = direct_tag_members.get(clean_key).map(|v| v.len()).unwrap_or(0);
+            let depth = clean_key.split('/').count();
+            let replace = match &best {
+                None => true,
+                Some((bd, bc, bk)) => (depth, direct_cnt, std::cmp::Reverse(clean_key.clone()))
+                    > (*bd, *bc, std::cmp::Reverse(bk.clone())),
+            };
+            if replace {
+                best = Some((depth, direct_cnt, clean_key.clone()));
+            }
+        }
+        if let Some((_, _, chosen_key)) = best {
+            has_tag_hub[idx] = true;
+            let hub_idx = ensure_tag_hub(
+                &chosen_key,
+                &mut nodes,
+                &mut in_deg,
+                &mut out_deg,
+                &mut virtual_hub_index_by_key,
+                &mut created_tag_hub_keys,
+            );
             if hub_idx != idx {
                 let pair = if hub_idx < idx { (hub_idx, idx) } else { (idx, hub_idx) };
                 if undirected_seen.insert(pair) && edges_set.insert((hub_idx, idx)) {
@@ -1955,6 +2118,37 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
                     in_deg[idx] += 1;
                 }
             }
+        }
+    }
+
+    // Chain nested virtual tag hubs UP to their parent tags (`a/b/c` -> `a/b` -> `a`)
+    let seed_tag_hubs = created_tag_hub_keys.clone();
+    for (start_key, start_idx) in seed_tag_hubs {
+        let mut child_key = start_key;
+        let mut child_idx = start_idx;
+        while let Some(slash_pos) = child_key.rfind('/') {
+            let parent_key = child_key[..slash_pos].to_string();
+            let parent_idx = ensure_tag_hub(
+                &parent_key,
+                &mut nodes,
+                &mut in_deg,
+                &mut out_deg,
+                &mut virtual_hub_index_by_key,
+                &mut created_tag_hub_keys,
+            );
+            if parent_idx != child_idx {
+                let pair = if parent_idx < child_idx {
+                    (parent_idx, child_idx)
+                } else {
+                    (child_idx, parent_idx)
+                };
+                if undirected_seen.insert(pair) && edges_set.insert((parent_idx, child_idx)) {
+                    out_deg[parent_idx] += 1;
+                    in_deg[child_idx] += 1;
+                }
+            }
+            child_key = parent_key;
+            child_idx = parent_idx;
         }
     }
 
@@ -2140,6 +2334,424 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
         let mut cluster_cy = vec![0.0f64; num_clusters];
         let mut cluster_cz = vec![0.0f64; num_clusters];
 
+        // Compute internal cluster geometry FIRST (including hierarchical multi-tag trees)
+        let mut local_x = vec![0.0f64; n];
+        let mut local_y = vec![0.0f64; n];
+        let mut local_z = vec![0.0f64; n];
+
+        for (c_idx, comp) in layout_comps.iter().enumerate() {
+            let m = comp.len() as f64;
+            if comp.len() == 1 {
+                local_x[comp[0]] = 0.0;
+                local_y[comp[0]] = 0.0;
+                local_z[comp[0]] = 0.0;
+                cluster_radii[c_idx] = 0.014;
+                continue;
+            }
+
+            let tag_hubs_in_comp: Vec<usize> = comp
+                .iter()
+                .copied()
+                .filter(|&u| nodes[u].is_tag_node)
+                .collect();
+
+            if tag_hubs_in_comp.len() >= 2 {
+                // Multi-hub hierarchical tag tree layout inside component
+                let hub_set: HashSet<usize> = tag_hubs_in_comp.iter().copied().collect();
+                let mut parent_tag: HashMap<usize, usize> = HashMap::new();
+                let mut child_tags: HashMap<usize, Vec<usize>> = HashMap::new();
+                for &(src, dst) in &edges_set {
+                    if hub_set.contains(&src) && hub_set.contains(&dst) {
+                        // Prefer directed tag parent (shorter tag_name path -> longer)
+                        let s_tag = nodes[src].tag_name.to_ascii_lowercase();
+                        let d_tag = nodes[dst].tag_name.to_ascii_lowercase();
+                        if d_tag.starts_with(&format!("{}/", s_tag)) {
+                            parent_tag.insert(dst, src);
+                            child_tags.entry(src).or_default().push(dst);
+                        } else if s_tag.starts_with(&format!("{}/", d_tag)) {
+                            parent_tag.insert(src, dst);
+                            child_tags.entry(dst).or_default().push(src);
+                        }
+                    }
+                }
+                for list in child_tags.values_mut() {
+                    list.sort_by(|&a, &b| adj[b].len().cmp(&adj[a].len()).then_with(|| a.cmp(&b)));
+                }
+
+                // Assign every non-tag note in comp to its immediate tag hub
+                let mut direct_notes: HashMap<usize, Vec<usize>> = HashMap::new();
+                let mut assigned_note: HashSet<usize> = HashSet::new();
+                for &u in comp {
+                    if hub_set.contains(&u) {
+                        continue;
+                    }
+                    let mut chosen_h: Option<usize> = None;
+                    let mut best_depth = 0usize;
+                    for &nb in &adj[u] {
+                        if hub_set.contains(&nb) {
+                            let d = nodes[nb].tag_name.split('/').count();
+                            if chosen_h.is_none() || d > best_depth {
+                                chosen_h = Some(nb);
+                                best_depth = d;
+                            }
+                        }
+                    }
+                    if let Some(h) = chosen_h {
+                        direct_notes.entry(h).or_default().push(u);
+                        assigned_note.insert(u);
+                    }
+                }
+                // Fallback for any note only reachable by wikilinks inside the component
+                let fallback_root = *tag_hubs_in_comp
+                    .iter()
+                    .max_by_key(|&&h| adj[h].len())
+                    .unwrap_or(&comp[0]);
+                for &u in comp {
+                    if hub_set.contains(&u) || assigned_note.contains(&u) {
+                        continue;
+                    }
+                    let h = adj[u]
+                        .iter()
+                        .copied()
+                        .find(|&nb| hub_set.contains(&nb))
+                        .unwrap_or(fallback_root);
+                    direct_notes.entry(h).or_default().push(u);
+                }
+
+                let mut sub_weight: HashMap<usize, usize> = HashMap::new();
+                fn calc_sub_weight(
+                    h: usize,
+                    child_tags: &HashMap<usize, Vec<usize>>,
+                    direct_notes: &HashMap<usize, Vec<usize>>,
+                    sub_weight: &mut HashMap<usize, usize>,
+                    visiting: &mut HashSet<usize>,
+                ) -> usize {
+                    if let Some(&w) = sub_weight.get(&h) {
+                        return w;
+                    }
+                    if !visiting.insert(h) {
+                        return 1;
+                    }
+                    let mut w = direct_notes.get(&h).map(|v| v.len()).unwrap_or(0) + 1;
+                    if let Some(children) = child_tags.get(&h) {
+                        for &c in children {
+                            w += calc_sub_weight(c, child_tags, direct_notes, sub_weight, visiting);
+                        }
+                    }
+                    visiting.remove(&h);
+                    sub_weight.insert(h, w);
+                    w
+                }
+                let mut visiting = HashSet::new();
+                for &h in &tag_hubs_in_comp {
+                    calc_sub_weight(h, &child_tags, &direct_notes, &mut sub_weight, &mut visiting);
+                }
+
+                let leaf_radius_of = |h: usize| -> f64 {
+                    let cnt = direct_notes.get(&h).map(|v| v.len()).unwrap_or(0) as f64;
+                    if cnt <= 0.5 {
+                        0.015
+                    } else {
+                        0.017 + 0.0056 * cnt.sqrt()
+                    }
+                };
+                let subtree_radius_of = |h: usize| -> f64 {
+                    let w = *sub_weight.get(&h).unwrap_or(&1) as f64;
+                    0.020 + 0.0072 * w.sqrt()
+                };
+
+                let mut roots: Vec<usize> = tag_hubs_in_comp
+                    .iter()
+                    .copied()
+                    .filter(|h| !parent_tag.contains_key(h))
+                    .collect();
+                roots.sort_by(|&a, &b| {
+                    sub_weight
+                        .get(&b)
+                        .unwrap_or(&1)
+                        .cmp(sub_weight.get(&a).unwrap_or(&1))
+                        .then_with(|| a.cmp(&b))
+                });
+                if roots.is_empty() {
+                    roots.push(fallback_root);
+                }
+
+                #[allow(clippy::too_many_arguments)]
+                fn place_tag_tree(
+                    h: usize,
+                    hx: f64,
+                    hy: f64,
+                    hz: f64,
+                    base_angle: f64,
+                    arc_span: f64,
+                    depth: usize,
+                    child_tags: &HashMap<usize, Vec<usize>>,
+                    sub_weight: &HashMap<usize, usize>,
+                    leaf_r_fn: &dyn Fn(usize) -> f64,
+                    sub_r_fn: &dyn Fn(usize) -> f64,
+                    local_x: &mut [f64],
+                    local_y: &mut [f64],
+                    local_z: &mut [f64],
+                    placed: &mut HashSet<usize>,
+                ) {
+                    if !placed.insert(h) {
+                        return;
+                    }
+                    local_x[h] = hx;
+                    local_y[h] = hy;
+                    local_z[h] = hz;
+                    let Some(children) = child_tags.get(&h) else {
+                        return;
+                    };
+                    if children.is_empty() {
+                        return;
+                    }
+                    let leaf_h = leaf_r_fn(h);
+                    let total_sw: f64 = children
+                        .iter()
+                        .map(|&c| (*sub_weight.get(&c).unwrap_or(&1) as f64).sqrt().max(1.0))
+                        .sum::<f64>()
+                        .max(1.0);
+                    let mut cursor = base_angle - arc_span * 0.5;
+                    for (ci, &c) in children.iter().enumerate() {
+                        let cw = (*sub_weight.get(&c).unwrap_or(&1) as f64).sqrt().max(1.0);
+                        let c_span = if children.len() == 1 {
+                            arc_span.min(1.6)
+                        } else {
+                            (cw / total_sw) * arc_span
+                        };
+                        let ang = if children.len() == 1 {
+                            base_angle
+                        } else {
+                            cursor + c_span * 0.5
+                        };
+                        cursor += c_span;
+                        let child_sub_r = sub_r_fn(c);
+                        let orbit = leaf_h + child_sub_r + 0.018;
+                        let cx = hx + orbit * ang.cos();
+                        let cy = hy + orbit * ang.sin();
+                        let z_sign = if (ci + depth).is_multiple_of(2) { 1.0 } else { -1.0 };
+                        let cz = hz + z_sign * (0.016 + 0.14 * child_sub_r);
+                        let child_arc = (c_span * 1.15).clamp(0.85, std::f64::consts::PI * 1.65);
+                        place_tag_tree(
+                            c,
+                            cx,
+                            cy,
+                            cz,
+                            ang,
+                            child_arc,
+                            depth + 1,
+                            child_tags,
+                            sub_weight,
+                            leaf_r_fn,
+                            sub_r_fn,
+                            local_x,
+                            local_y,
+                            local_z,
+                            placed,
+                        );
+                    }
+                }
+
+                let mut placed_hubs = HashSet::new();
+                if roots.len() == 1 {
+                    let r0 = roots[0];
+                    place_tag_tree(
+                        r0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        -0.65,
+                        std::f64::consts::TAU,
+                        0,
+                        &child_tags,
+                        &sub_weight,
+                        &leaf_radius_of,
+                        &subtree_radius_of,
+                        &mut local_x,
+                        &mut local_y,
+                        &mut local_z,
+                        &mut placed_hubs,
+                    );
+                } else {
+                    for (ri, &r_node) in roots.iter().enumerate() {
+                        let ang = (ri as f64 / roots.len() as f64) * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
+                        let dist = subtree_radius_of(r_node) + 0.028;
+                        place_tag_tree(
+                            r_node,
+                            dist * ang.cos(),
+                            dist * ang.sin(),
+                            0.015 * ((ri as f64 * 1.7).sin()),
+                            ang,
+                            std::f64::consts::TAU / (roots.len() as f64).max(1.0),
+                            0,
+                            &child_tags,
+                            &sub_weight,
+                            &leaf_radius_of,
+                            &subtree_radius_of,
+                            &mut local_x,
+                            &mut local_y,
+                            &mut local_z,
+                            &mut placed_hubs,
+                        );
+                    }
+                }
+
+                // Repulsion passes between tag hubs inside this component so leaf flowers stay clearly separated
+                for _rep in 0..18 {
+                    for ai in 0..tag_hubs_in_comp.len() {
+                        for bi in (ai + 1)..tag_hubs_in_comp.len() {
+                            let ha = tag_hubs_in_comp[ai];
+                            let hb = tag_hubs_in_comp[bi];
+                            let vx = local_x[ha] - local_x[hb];
+                            let vy = local_y[ha] - local_y[hb];
+                            let dist = (vx * vx + vy * vy).sqrt().max(0.0001);
+                            let min_d = leaf_radius_of(ha) + leaf_radius_of(hb) + 0.022;
+                            if dist < min_d {
+                                let push = (min_d - dist) * 0.45;
+                                let nx = vx / dist;
+                                let ny = vy / dist;
+                                let root_a = !parent_tag.contains_key(&ha);
+                                let root_b = !parent_tag.contains_key(&hb);
+                                let wa = if root_a && !root_b { 0.15 } else if !root_a && root_b { 0.85 } else { 0.5 };
+                                let wb = 1.0 - wa;
+                                local_x[ha] += nx * push * wa;
+                                local_y[ha] += ny * push * wa;
+                                local_x[hb] -= nx * push * wb;
+                                local_y[hb] -= ny * push * wb;
+                            }
+                        }
+                    }
+                }
+
+                // Distribute direct leaf notes cleanly around their immediate parent tag hub
+                for &h in &tag_hubs_in_comp {
+                    let Some(members) = direct_notes.get(&h) else {
+                        continue;
+                    };
+                    let mut sorted_m = members.clone();
+                    sorted_m.sort_by(|&a, &b| {
+                        adj[b]
+                            .len()
+                            .cmp(&adj[a].len())
+                            .then_with(|| nodes[a].folder.cmp(&nodes[b].folder))
+                            .then_with(|| a.cmp(&b))
+                    });
+                    let m_cnt = sorted_m.len().max(1) as f64;
+                    let r_max = leaf_radius_of(h);
+                    let r_min = (r_max * 0.30).max(0.009);
+                    let hx = local_x[h];
+                    let hy = local_y[h];
+                    let hz = local_z[h];
+                    for (rank, &u) in sorted_m.iter().enumerate() {
+                        let k = rank as f64;
+                        let theta = k * golden + (h as f64) * 0.47;
+                        let u_norm = ((k + 0.5) / m_cnt).sqrt();
+                        let jitter = 1.0 + 0.045 * ((k * 1.618).sin());
+                        let r = (r_min + u_norm * (r_max - r_min)) * jitter;
+                        let z_norm = 1.0 - 2.0 * ((k + 0.5) / m_cnt);
+                        local_x[u] = hx + r * theta.cos();
+                        local_y[u] = hy + r * theta.sin();
+                        local_z[u] = hz + r_max * 0.90 * z_norm * (0.55 + 0.45 * u_norm);
+                    }
+                }
+
+                // Re-center component local coordinates & derive exact bounding radius
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                let mut sz = 0.0;
+                for &u in comp {
+                    sx += local_x[u];
+                    sy += local_y[u];
+                    sz += local_z[u];
+                }
+                let inv_len = 1.0 / (comp.len() as f64);
+                let mx = sx * inv_len;
+                let my = sy * inv_len;
+                let mz = sz * inv_len;
+                let mut max_r = 0.02f64;
+                for &u in comp {
+                    local_x[u] -= mx;
+                    local_y[u] -= my;
+                    local_z[u] -= mz;
+                    let d = (local_x[u] * local_x[u] + local_y[u] * local_y[u]).sqrt();
+                    if d > max_r {
+                        max_r = d;
+                    }
+                }
+                cluster_radii[c_idx] = max_r.max(0.024);
+            } else {
+                // Single-hub or flat cluster dandelion + 3D Fibonacci spherical distribution
+                let radius = 0.020 + 0.0074 * m.sqrt();
+                cluster_radii[c_idx] = radius;
+                let hub = *comp
+                    .iter()
+                    .max_by_key(|&&idx| {
+                        let tag_bonus = if nodes[idx].is_tag_node { 10000 } else { 0 };
+                        tag_bonus + adj[idx].len()
+                    })
+                    .unwrap_or(&comp[0]);
+                local_x[hub] = 0.0;
+                local_y[hub] = 0.0;
+                local_z[hub] = 0.0;
+
+                let mut satellites: Vec<usize> = comp.iter().copied().filter(|&idx| idx != hub).collect();
+                satellites.sort_by(|&a, &b| {
+                    adj[b]
+                        .len()
+                        .cmp(&adj[a].len())
+                        .then_with(|| nodes[a].folder.cmp(&nodes[b].folder))
+                        .then_with(|| a.cmp(&b))
+                });
+
+                let sat_count = satellites.len().max(1) as f64;
+                let r_min = (radius * 0.16).max(0.012);
+                for (rank, &u) in satellites.iter().enumerate() {
+                    let k = rank as f64;
+                    let theta = k * golden + (c_idx as f64) * 0.61 + 0.065 * ((k * 1.37).cos());
+                    let u_norm = ((k + 0.65) / sat_count).sqrt();
+                    #[allow(clippy::approx_constant)]
+                    let jitter = 1.0 + 0.055 * ((k * 1.618).sin()) + 0.035 * ((k * 2.718).cos());
+                    let r = if adj[u].len() >= 4 {
+                        radius * (0.26 + 0.36 * u_norm) * jitter
+                    } else {
+                        (r_min + u_norm * (radius - r_min)) * jitter
+                    };
+                    local_x[u] = r * theta.cos();
+                    local_y[u] = r * theta.sin();
+                    let z_norm = 1.0 - 2.0 * ((k + 0.5) / sat_count);
+                    local_z[u] = radius * 1.15 * z_norm * (0.55 + 0.45 * u_norm);
+                }
+
+                let has_sub_hubs = satellites.iter().any(|&u| adj[u].len() >= 3);
+                if has_sub_hubs && comp.len() >= 6 {
+                    for _step in 0..6 {
+                        for &u in &satellites {
+                            if adj[u].len() <= 3 {
+                                let mut sx = 0.0f64;
+                                let mut sy = 0.0f64;
+                                let mut sz = 0.0f64;
+                                let mut sc = 0usize;
+                                for &nb in &adj[u] {
+                                    if nb != hub && adj[nb].len() >= 3 {
+                                        sx += local_x[nb];
+                                        sy += local_y[nb];
+                                        sz += local_z[nb];
+                                        sc += 1;
+                                    }
+                                }
+                                if sc > 0 {
+                                    local_x[u] = local_x[u] * 0.86 + (sx / sc as f64) * 0.14;
+                                    local_y[u] = local_y[u] * 0.86 + (sy / sc as f64) * 0.14;
+                                    local_z[u] = local_z[u] * 0.86 + (sz / sc as f64) * 0.14;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let preset_anchors: [(f64, f64, f64); 8] = [
             (0.02, 0.20, 0.08),
             (0.28, -0.18, -0.16),
@@ -2151,13 +2763,7 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
             (0.35, 0.32, -0.18),
         ];
 
-        for (c_idx, comp) in layout_comps.iter().enumerate() {
-            let m = comp.len() as f64;
-            cluster_radii[c_idx] = if comp.len() == 1 {
-                0.014
-            } else {
-                0.020 + 0.0074 * m.sqrt()
-            };
+        for c_idx in 0..num_clusters {
             if c_idx < preset_anchors.len() {
                 cluster_cx[c_idx] = preset_anchors[c_idx].0;
                 cluster_cy[c_idx] = preset_anchors[c_idx].1;
@@ -2172,7 +2778,7 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
             }
         }
 
-        // Circle-packing relaxation between cluster centers
+        // Circle-packing relaxation between cluster centers using exact measured cluster_radii
         for _iter in 0..56 {
             for a in 0..num_clusters {
                 for b in (a + 1)..num_clusters {
@@ -2196,88 +2802,6 @@ fn compute_vault_graph(notes: &[ParsedNoteSummary], _lookup: &HashMap<String, us
             for c in 1..num_clusters {
                 cluster_cx[c] *= 0.992;
                 cluster_cy[c] *= 0.992;
-            }
-        }
-
-        // Radial dandelion + 3D Fibonacci spherical distribution inside each cluster
-        let mut local_x = vec![0.0f64; n];
-        let mut local_y = vec![0.0f64; n];
-        let mut local_z = vec![0.0f64; n];
-
-        for (c_idx, comp) in layout_comps.iter().enumerate() {
-            let radius = cluster_radii[c_idx];
-            if comp.len() == 1 {
-                local_x[comp[0]] = 0.0;
-                local_y[comp[0]] = 0.0;
-                local_z[comp[0]] = 0.0;
-                continue;
-            }
-            // Prefer virtual tag hub node (or highest-degree node) as exact cluster center!
-            let hub = *comp
-                .iter()
-                .max_by_key(|&&idx| {
-                    let tag_bonus = if nodes[idx].is_tag_node { 10000 } else { 0 };
-                    tag_bonus + adj[idx].len()
-                })
-                .unwrap_or(&comp[0]);
-            local_x[hub] = 0.0;
-            local_y[hub] = 0.0;
-            local_z[hub] = 0.0;
-
-            let mut satellites: Vec<usize> = comp.iter().copied().filter(|&idx| idx != hub).collect();
-            satellites.sort_by(|&a, &b| {
-                adj[b]
-                    .len()
-                    .cmp(&adj[a].len())
-                    .then_with(|| nodes[a].folder.cmp(&nodes[b].folder))
-                    .then_with(|| a.cmp(&b))
-            });
-
-            let sat_count = satellites.len().max(1) as f64;
-            let r_min = (radius * 0.16).max(0.012);
-            for (rank, &u) in satellites.iter().enumerate() {
-                let k = rank as f64;
-                let theta = k * golden + (c_idx as f64) * 0.61 + 0.065 * ((k * 1.37).cos());
-                let u_norm = ((k + 0.65) / sat_count).sqrt();
-                #[allow(clippy::approx_constant)]
-                let jitter = 1.0 + 0.055 * ((k * 1.618).sin()) + 0.035 * ((k * 2.718).cos());
-                let r = if adj[u].len() >= 4 {
-                    radius * (0.26 + 0.36 * u_norm) * jitter
-                } else {
-                    (r_min + u_norm * (radius - r_min)) * jitter
-                };
-                local_x[u] = r * theta.cos();
-                local_y[u] = r * theta.sin();
-                // Fibonacci sphere z elevation for rich 3D constellation volume
-                let z_norm = 1.0 - 2.0 * ((k + 0.5) / sat_count);
-                local_z[u] = radius * 1.15 * z_norm * (0.55 + 0.45 * u_norm);
-            }
-
-            let has_sub_hubs = satellites.iter().any(|&u| adj[u].len() >= 3);
-            if has_sub_hubs && comp.len() >= 6 {
-                for _step in 0..6 {
-                    for &u in &satellites {
-                        if adj[u].len() <= 3 {
-                            let mut sx = 0.0f64;
-                            let mut sy = 0.0f64;
-                            let mut sz = 0.0f64;
-                            let mut sc = 0usize;
-                            for &nb in &adj[u] {
-                                if nb != hub && adj[nb].len() >= 3 {
-                                    sx += local_x[nb];
-                                    sy += local_y[nb];
-                                    sz += local_z[nb];
-                                    sc += 1;
-                                }
-                            }
-                            if sc > 0 {
-                                local_x[u] = local_x[u] * 0.86 + (sx / sc as f64) * 0.14;
-                                local_y[u] = local_y[u] * 0.86 + (sy / sc as f64) * 0.14;
-                                local_z[u] = local_z[u] * 0.86 + (sz / sc as f64) * 0.14;
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -4060,7 +4584,17 @@ fn nearest_heading_and_context(lines: &[String], line_1based: usize) -> (String,
     (heading, ctx_before, ctx_after)
 }
 
+pub(crate) type ReadSnapshotRef<'a> = (&'a [FlatFileEntry], &'a [ParsedNoteSummary], &'a HashMap<String, usize>);
+
 pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
+    cmd_read_with_snapshot(vault_str, rel_str, None)
+}
+
+pub(crate) fn cmd_read_with_snapshot(
+    vault_str: &str,
+    rel_str: &str,
+    snapshot: Option<ReadSnapshotRef<'_>>,
+) -> Result<Value, String> {
     let vault_canon = resolve_vault_root(vault_str)?;
     let (target_path, rel_norm) = resolve_inside_vault(&vault_canon, rel_str, true)?;
     let meta = fs::metadata(&target_path).map_err(|e| format!("Cannot stat '{}': {}", rel_norm, e))?;
@@ -4092,7 +4626,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
             "language": "pdf",
             "relPath": rel_norm,
             "absPath": abs_str,
-            "fileUrl": format!("file://{}", abs_str),
+            "fileUrl": format_file_url(&target_path),
             "title": stem,
             "ext": ext,
             "sizeBytes": size_bytes,
@@ -4155,7 +4689,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
             "language": "image",
             "relPath": rel_norm,
             "absPath": abs_str,
-            "fileUrl": format!("file://{}", abs_str),
+            "fileUrl": format_file_url(&target_path),
             "title": stem,
             "ext": ext,
             "sizeBytes": size_bytes,
@@ -4217,14 +4751,21 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 })
                 .unwrap_or_else(|| stem.clone());
 
-            // Scan vault notes to compute Local Graph, Linked Backlinks, Unlinked Mentions, and Asset URLs
-            let mut flat_files = Vec::new();
-            let mut notes = Vec::new();
-            let _ = scan_directory_recursive(&vault_canon, &vault_canon, &mut flat_files, &mut notes);
-            let lookup = build_note_lookup(&notes);
+            // Scan vault notes (or reuse caller snapshot) to compute Local Graph, Linked Backlinks, Unlinked Mentions, and Asset URLs
+            let mut owned_flat = Vec::new();
+            let mut owned_notes = Vec::new();
+            let owned_lookup;
+            let (flat_files, notes, lookup): (&[FlatFileEntry], &[ParsedNoteSummary], &HashMap<String, usize>) =
+                if let Some(snap) = snapshot {
+                    snap
+                } else {
+                    let _ = scan_directory_recursive(&vault_canon, &vault_canon, &mut owned_flat, &mut owned_notes);
+                    owned_lookup = build_note_lookup(&owned_notes);
+                    (&owned_flat, &owned_notes, &owned_lookup)
+                };
 
             // Resolve inline image blocks, markdown embeds, and dossier assets via O(1) AssetLookupIndex
-            let asset_index = AssetLookupIndex::from_flat_files(&flat_files);
+            let asset_index = AssetLookupIndex::from_flat_files(flat_files);
             let current_lookup_key = rel_norm.trim().trim_end_matches(".md").to_ascii_lowercase();
             let current_idx_for_embed = lookup.get(&current_lookup_key).copied();
             for b in &mut blocks {
@@ -4244,11 +4785,13 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 }
             }
 
-            let first_snippet = blocks
+            let first_snippet_owned = blocks
                 .iter()
-                .find(|b| b.kind == "paragraph" || b.kind == "callout")
-                .map(|b| b.text.as_str())
-                .unwrap_or("");
+                .filter(|b| b.kind == "paragraph" || b.kind == "callout")
+                .map(|b| strip_html_comments_text(&b.text))
+                .find(|cleaned| !cleaned.is_empty())
+                .unwrap_or_default();
+            let first_snippet = first_snippet_owned.as_str();
             let note_kind = classify_note_kind(&rel_norm, &stem, &title, &frontmatter, &tags).to_string();
             let dossier = build_note_dossier_with_index(
                 &vault_canon,
@@ -4400,7 +4943,8 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                             let t = l.trim();
                             let is_redundant_heading = t.starts_with('#') && is_daily_log_heading(t);
                             !is_redundant_heading
-                                && t != "#Daily-notes"
+                                && !t.eq_ignore_ascii_case("#daily-notes")
+                                && !t.to_ascii_lowercase().starts_with("#daily-notes/")
                                 && t != "---"
                                 && !t.starts_with("![[90_System/93_Configuration/Custom_Views/Journal/")
                         })
@@ -5678,7 +6222,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
             };
 
             let finance_view = if note_kind == "finance" || rel_norm.to_ascii_lowercase().contains("finance") {
-                let mut base = compute_vault_finance_summary(&notes);
+                let mut base = compute_vault_finance_summary(notes);
                 if let Some(obj) = base.as_object_mut() {
                     let currency = frontmatter
                         .get("currency")
@@ -5772,6 +6316,7 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                     .collect()
             };
 
+            let rel_no_ext_lower = rel_norm.strip_suffix(".md").unwrap_or(&rel_norm).to_ascii_lowercase();
             for (idx, other) in notes.iter().enumerate() {
                 if Some(idx) == current_idx || other.rel_path == rel_norm || is_template_note_summary(other) {
                     continue;
@@ -5780,9 +6325,15 @@ pub fn cmd_read(vault_str: &str, rel_str: &str) -> Result<Value, String> {
                 for (target_raw, line_no, snippet) in &other.outgoing_links {
                     let key = target_raw.trim().trim_end_matches(".md").to_ascii_lowercase();
                     let matches_self = Some(idx) != current_idx
-                        && (lookup.get(&key).copied() == current_idx
-                            || key == stem_lower
-                            || key == title_lower);
+                        && if key.contains('/') {
+                            lookup.get(&key).copied() == current_idx
+                                || rel_no_ext_lower == key
+                                || rel_no_ext_lower.ends_with(&format!("/{}", key))
+                        } else {
+                            lookup.get(&key).copied() == current_idx
+                                || key == stem_lower
+                                || key == title_lower
+                        };
                     if matches_self {
                         neighbors_1hop.insert(idx);
                         linked_lines.insert(*line_no);
@@ -6302,11 +6853,11 @@ pub fn cmd_create_with_candidate(
             title
         ),
         "game" => format!(
-            "---\ntitle: \"{}\"\ncover: \"\"\nbackdrop: \"\"\ndeveloper: \"\"\npublisher: \"\"\nrelease_year: 2026\nstatus: \"Backlog\"\nrating: 0\nhours_played: 0\nplatform:\n  - PC\ngenre:\n  - Action\nfavorite: false\ntags:\n  - Game\n---\n\n## Thoughts & Review\n\n- \n\n## Memorable Moments\n\n- \n",
+            "---\ntitle: \"{}\"\ncover: \"\"\nbackdrop: \"\"\ndeveloper: \"\"\npublisher: \"\"\nrelease_year: 2026\nstatus: \"Backlog\"\nrating: 0\nhours_played: 0\nplatform:\n  - PC\ngenre:\n  - Action\nfavorite: false\ntags:\n  - game\n---\n\n## Thoughts & Review\n\n- \n\n## Memorable Moments\n\n- \n",
             title
         ),
         "website" => format!(
-            "---\ntitle: \"{}\"\nurl: \"http://example.onion\"\nstatus: ONLINE\nlanguage: en\ncreated: {}\ntags:\n  - OnionSite\n---\n\n> [!multi-column]\n>\n>> [!blank-container]\n>> ### Description\n>> **{}** description.\n",
+            "---\ntitle: \"{}\"\nurl: \"http://example.onion\"\nstatus: ONLINE\nlanguage: en\ncreated: {}\ntags:\n  - onionsite\n---\n\n> [!multi-column]\n>\n>> [!blank-container]\n>> ### Description\n>> **{}** description.\n",
             title, date_str, title
         ),
         "place" => format!(
@@ -6314,7 +6865,7 @@ pub fn cmd_create_with_candidate(
             title, date_str
         ),
         "book" => format!(
-            "---\nTitle: \"{}\"\nAuthor: \"\"\nCover: \"\"\nGenre:\n  - \"[[Non-Fiction]]\"\nStatus: \"Haven't started\"\nCurrentPage: 0\nTotalPages: 0\nRating: \"\"\nDateStarted: \"\"\nDateFinished: \"\"\ntags:\n  - \"#Book\"\n---\n\n## Synopsis\n\n## Notes & Takeaways\n- \n",
+            "---\nTitle: \"{}\"\nAuthor: \"\"\nCover: \"\"\nGenre:\n  - \"[[Non-Fiction]]\"\nStatus: \"Haven't started\"\nCurrentPage: 0\nTotalPages: 0\nRating: \"\"\nDateStarted: \"\"\nDateFinished: \"\"\ntags:\n  - book\n---\n\n## Synopsis\n\n## Notes & Takeaways\n- \n",
             title
         ),
         "recipe" => format!(
@@ -6330,7 +6881,7 @@ pub fn cmd_create_with_candidate(
             title, date_str, date_str, title
         ),
         "contact" => format!(
-            "---\nFull Name: \"{}\"\nBirthday: \"\"\nPhone: \"\"\nAddress: \"\"\nCompany: \"\"\nEmail: \"\"\ncreated:\n  - \"{}\"\ntags:\n  - \"#Contact\"\n---\n",
+            "---\nFull Name: \"{}\"\nBirthday: \"\"\nPhone: \"\"\nAddress: \"\"\nCompany: \"\"\nEmail: \"\"\ncreated:\n  - \"{}\"\ntags:\n  - contact\n---\n",
             title, date_str
         ),
         "teaching" => format!(
@@ -6338,11 +6889,11 @@ pub fn cmd_create_with_candidate(
             title, date_str, title
         ),
         "vocabulary" => format!(
-            "---\nType: literature\nSource: \"\"\nUnit: \"[[{}]]\"\nDateCreated: {}\ntags:\n  - flashcards/english/vocabulary\n  - review/english/vocabulary\n---\n\n📝 Danh sách từ vựng: [[{}]]\n",
+            "---\nType: literature\nSource: \"\"\nUnit: \"{}\"\nDateCreated: {}\ntags:\n  - english/vocabulary/core-vocabulary\n---\n\n📝 Danh sách từ vựng: {}\n",
             title, date_str, title
         ),
         "daily" => format!(
-            "---\ntitle: \"{}\"\ntype: Journal\ncreated: {}\ntags: [journal, daily, Daily-notes]\n---\n\n## Day Planner\n- [ ] 08:00 - 09:00 Deep Work\n\n---\n\n## Notes & Log\n- \n",
+            "---\ntitle: \"{}\"\ntype: Journal\ncreated: {}\ntags:\n  - daily-notes\n---\n\n## Day Planner\n- [ ] 08:00 - 09:00 Deep Work\n\n---\n\n## Notes & Log\n- \n",
             title, date_str
         ),
         "finance" => format!(
@@ -6356,34 +6907,46 @@ pub fn cmd_create_with_candidate(
         }
     };
 
-    if let Some(cand_str) = candidate_json_opt.filter(|s| !s.trim().is_empty())
-        && let Ok(cand_val) = serde_json::from_str::<Value>(cand_str) {
-            if let Some(fm_obj) = cand_val.get("frontmatter").and_then(|v| v.as_object()) {
-                initial_content = apply_frontmatter_updates_to_content(&initial_content, fm_obj);
-            }
-            if tpl_norm == "recipe" {
-                let ing_list: Vec<String> = cand_val["body_sections"]["ingredients"]
-                    .as_array()
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-                    .unwrap_or_default();
-                let ins_list: Vec<String> = cand_val["body_sections"]["instructions"]
-                    .as_array()
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-                    .unwrap_or_default();
-                initial_content = inject_recipe_markdown_sections_if_missing(&initial_content, &ing_list, &ins_list);
-            } else if tpl_norm == "book"
-                && let Some(syn) = cand_val["body_sections"]["synopsis"]
-                    .as_str()
-                    .or_else(|| cand_val["overview"].as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    && initial_content.contains("## Synopsis\n\n##") {
-                        initial_content = initial_content.replacen(
-                            "## Synopsis\n\n##",
-                            &format!("## Synopsis\n{}\n\n##", syn.trim()),
-                            1,
-                        );
-                    }
+    let mut cand_val_mut = candidate_json_opt
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    if let Some(ref mut cand_val) = cand_val_mut {
+        if let Some(fm_obj) = cand_val.get_mut("frontmatter").and_then(|v| v.as_object_mut()) {
+            localize_frontmatter_map_media(
+                &vault_canon,
+                &rel_norm,
+                tpl_norm,
+                title,
+                Some(&initial_content),
+                None,
+                fm_obj,
+            );
+            initial_content = apply_frontmatter_updates_to_content(&initial_content, fm_obj);
         }
+        if tpl_norm == "recipe" {
+            let ing_list: Vec<String> = cand_val["body_sections"]["ingredients"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let ins_list: Vec<String> = cand_val["body_sections"]["instructions"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            initial_content = inject_recipe_markdown_sections_if_missing(&initial_content, &ing_list, &ins_list);
+        } else if tpl_norm == "book"
+            && let Some(syn) = cand_val["body_sections"]["synopsis"]
+                .as_str()
+                .or_else(|| cand_val["overview"].as_str())
+                .filter(|s| !s.trim().is_empty())
+            && initial_content.contains("## Synopsis\n\n##")
+        {
+            initial_content = initial_content.replacen(
+                "## Synopsis\n\n##",
+                &format!("## Synopsis\n{}\n\n##", syn.trim()),
+                1,
+            );
+        }
+    }
 
     let (_, saved_rel) = atomic_write_inside_vault(&vault_canon, &rel_norm, &initial_content)?;
     cmd_read(vault_str, &saved_rel)
@@ -6457,7 +7020,12 @@ fn apply_check_in_updates(raw: &str, updates: &serde_json::Map<String, Value>) -
 pub fn cmd_journal_weather(vault_str: &str, rel_str: &str, summary: &str, replace_existing: bool) -> Result<Value, String> {
     let vault = resolve_vault_root(vault_str)?;
     let (target, rel) = resolve_inside_vault(&vault, rel_str, true)?;
-    let mut document = cmd_read(vault_str, &rel)?;
+    let mut flat_files = Vec::new();
+    let mut notes = Vec::new();
+    let _ = scan_directory_recursive(&vault, &vault, &mut flat_files, &mut notes);
+    let lookup = build_note_lookup(&notes);
+    let snap = (flat_files.as_slice(), notes.as_slice(), &lookup);
+    let mut document = cmd_read_with_snapshot(vault_str, &rel, Some(snap))?;
     if document["noteKind"].as_str() != Some("journal") {
         return Err("Weather synchronization requires a Journal note".to_string());
     }
@@ -6471,7 +7039,7 @@ pub fn cmd_journal_weather(vault_str: &str, rel_str: &str, summary: &str, replac
     let updated = apply_check_in_updates(&raw, updates.as_object().unwrap());
     let changed = updated != raw;
     if changed { atomic_write_inside_vault(&vault, &rel, &updated)?; }
-    let mut document = cmd_read(vault_str, &rel)?;
+    let mut document = cmd_read_with_snapshot(vault_str, &rel, Some(snap))?;
     document["weatherWriteApplied"] = json!(changed);
     Ok(document)
 }
@@ -6513,6 +7081,7 @@ pub fn cmd_daily_with_check_in(
     let mut flat_files = Vec::new();
     let mut notes = Vec::new();
     let _ = scan_directory_recursive(&vault_canon, &vault_canon, &mut flat_files, &mut notes);
+    let mut created_new = false;
     let target_rel_path = if let Some(existing) = notes.iter().find(|n| n.journal_date.as_deref() == Some(target_iso.as_str())) {
         existing.rel_path.clone()
     } else {
@@ -6528,6 +7097,7 @@ pub fn cmd_daily_with_check_in(
         let created = cmd_create(vault_str, &rel_path, Some(&nice_title), "daily")?;
         let created_rel = created["relPath"].as_str().unwrap_or(&rel_path).to_string();
         let _ = cmd_set_frontmatter(vault_str, &created_rel, &json!({ "created": target_iso }).to_string());
+        created_new = true;
         created_rel
     };
 
@@ -6549,7 +7119,16 @@ pub fn cmd_daily_with_check_in(
             atomic_write_inside_vault(&vault_canon, &rel, &updated)?;
         }
     }
-    cmd_read(vault_str, &target_rel_path)
+    if created_new {
+        cmd_read(vault_str, &target_rel_path)
+    } else {
+        let lookup = build_note_lookup(&notes);
+        cmd_read_with_snapshot(
+            vault_str,
+            &target_rel_path,
+            Some((flat_files.as_slice(), notes.as_slice(), &lookup)),
+        )
+    }
 }
 
 pub fn cmd_daily(
@@ -7731,6 +8310,32 @@ fn append_yaml_entry(out: &mut Vec<String>, key: &str, val: &Value, indent: usiz
     }
 }
 
+fn normalize_fm_tags_value(val: &Value) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let push_norm = |raw: &str, out: &mut Vec<Value>, seen: &mut HashSet<String>| {
+        let cleaned = raw.trim().trim_start_matches('#').trim_matches('/').trim().to_lowercase();
+        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
+            out.push(Value::String(cleaned));
+        }
+    };
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push_norm(s, &mut out, &mut seen);
+                }
+            }
+            Value::Array(out)
+        }
+        Value::String(s) => {
+            let cleaned = s.trim().trim_start_matches('#').trim_matches('/').trim().to_lowercase();
+            Value::String(cleaned)
+        }
+        _ => val.clone(),
+    }
+}
+
 pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map<String, Value>) -> String {
     let (bom, body_raw) = if let Some(rest) = raw.strip_prefix('\u{feff}') {
         ("\u{feff}", rest)
@@ -7772,7 +8377,12 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
                                     break;
                                 }
                             }
-                            append_yaml_entry(&mut new_fm, k_clean, u_val, 0);
+                            if u_key.eq_ignore_ascii_case("tags") || u_key.eq_ignore_ascii_case("tag") {
+                                let norm = normalize_fm_tags_value(u_val);
+                                append_yaml_entry(&mut new_fm, k_clean, &norm, 0);
+                            } else {
+                                append_yaml_entry(&mut new_fm, k_clean, u_val, 0);
+                            }
                             i = next_i;
                             continue;
                         }
@@ -7782,7 +8392,12 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
             }
             for (u_key, u_val) in updates {
                 if !updated_keys.contains(&u_key.to_ascii_lowercase()) {
-                    append_yaml_entry(&mut new_fm, u_key, u_val, 0);
+                    if u_key.eq_ignore_ascii_case("tags") || u_key.eq_ignore_ascii_case("tag") {
+                        let norm = normalize_fm_tags_value(u_val);
+                        append_yaml_entry(&mut new_fm, u_key, &norm, 0);
+                    } else {
+                        append_yaml_entry(&mut new_fm, u_key, u_val, 0);
+                    }
                 }
             }
             new_fm.push("---".to_string());
@@ -7800,7 +8415,12 @@ pub fn apply_frontmatter_updates_to_content(raw: &str, updates: &serde_json::Map
     let mut new_lines: Vec<String> = Vec::new();
     new_lines.push("---".to_string());
     for (u_key, u_val) in updates {
-        append_yaml_entry(&mut new_lines, u_key, u_val, 0);
+        if u_key.eq_ignore_ascii_case("tags") || u_key.eq_ignore_ascii_case("tag") {
+            let norm = normalize_fm_tags_value(u_val);
+            append_yaml_entry(&mut new_lines, u_key, &norm, 0);
+        } else {
+            append_yaml_entry(&mut new_lines, u_key, u_val, 0);
+        }
     }
     new_lines.push("---".to_string());
     if !lines.is_empty() {
@@ -7837,6 +8457,811 @@ pub fn cmd_set_frontmatter(vault_str: &str, rel_str: &str, updates_json_str: &st
     };
     atomic_write_inside_vault(&vault_canon, &rel_norm, &updated)?;
     cmd_read(vault_str, &rel_norm)
+}
+
+const MEDIA_ASSETS_SUBDIRS: &[&str] = &[
+    "Books",
+    "Movies",
+    "TV_Series",
+    "Games",
+    "Recipes",
+    "Places",
+    "Avatar",
+    "Cafeteria",
+    "Images",
+];
+
+fn media_subdir_for_note(rel_norm: &str, kind_hint: &str) -> &'static str {
+    let rp = rel_norm.to_ascii_lowercase();
+    let kh = kind_hint.trim().to_ascii_lowercase();
+    if kh == "book" || kh == "books" || rp.contains("24_book_tracker") || rp.contains("/books/") {
+        return "Books";
+    }
+    if kh == "tv" || kh == "tvseries" || kh == "tv_series" || rp.contains("tv_series") || rp.contains("/tv/") {
+        return "TV_Series";
+    }
+    if kh == "movie" || kh == "movies" || kh == "tmdb" || rp.contains("25_media_tracker") || rp.contains("/movies/") {
+        return "Movies";
+    }
+    if kh == "game" || kh == "games" || kh == "steam" || rp.contains("27_game_tracker") || rp.contains("/games/") {
+        return "Games";
+    }
+    if kh == "recipe" || kh == "recipes" || rp.contains("/recipes/") {
+        return "Recipes";
+    }
+    if kh == "place"
+        || kh == "places"
+        || rp.contains("23_places")
+        || rp.contains("26_food_&_drinks")
+        || rp.contains("/restaurants/")
+        || rp.contains("/cafes/")
+        || rp.contains("/bars/")
+    {
+        return "Places";
+    }
+    if kh == "contact" || rp.contains("29_contact") {
+        return "Avatar";
+    }
+    "Images"
+}
+
+fn image_key_group(key_lower: &str) -> Option<&'static str> {
+    match key_lower {
+        "cover" | "poster" | "thumbnail" | "image" | "featured_image" | "preview_image" => Some("cover"),
+        "backdrop" => Some("backdrop"),
+        "avatar" => Some("avatar"),
+        _ => None,
+    }
+}
+
+fn is_remote_http_url(raw: &str) -> bool {
+    let t = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    t.starts_with("http://") || t.starts_with("https://")
+}
+
+fn strip_asset_wikilink(raw: &str) -> String {
+    let t = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    let no_bang = t.strip_prefix('!').unwrap_or(t).trim();
+    let inner = no_bang
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .unwrap_or(no_bang)
+        .trim();
+    inner.split_once('|').map(|(a, _)| a.trim()).unwrap_or(inner).to_string()
+}
+
+fn find_asset_file_recursive(dir: &Path, target_lower: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 6 {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if should_skip_entry(&name) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let p = entry.path();
+        if ft.is_dir() {
+            if let Some(hit) = find_asset_file_recursive(&p, target_lower, depth + 1) {
+                return Some(hit);
+            }
+        } else if ft.is_file() && name.to_ascii_lowercase() == target_lower {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn resolve_local_asset_file(vault_canon: &Path, note_rel: &str, raw_val: &str) -> Option<PathBuf> {
+    let cleaned = strip_asset_wikilink(raw_val);
+    if cleaned.is_empty() || is_remote_http_url(&cleaned) || cleaned.starts_with("file://") {
+        return None;
+    }
+    let clean_rel = cleaned.trim_start_matches('/');
+    let candidates = [
+        vault_canon.join(clean_rel),
+        Path::new(note_rel)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| vault_canon.join(p).join(clean_rel))
+            .unwrap_or_else(|| vault_canon.join(clean_rel)),
+        vault_canon.join("90_System/95_Media_Assets").join(clean_rel),
+        vault_canon.join("90_System/95_Attachments").join(clean_rel),
+        vault_canon.join("90_System/96_Auto_Attachments").join(clean_rel),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    for sub in MEDIA_ASSETS_SUBDIRS {
+        let c = vault_canon.join("90_System/95_Media_Assets").join(sub).join(clean_rel);
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    let fname_lower = clean_rel.rsplit('/').next().unwrap_or(clean_rel).to_ascii_lowercase();
+    if fname_lower.is_empty() {
+        return None;
+    }
+    find_asset_file_recursive(vault_canon, &fname_lower, 0)
+}
+
+fn has_valid_local_image_for_group(
+    vault_canon: &Path,
+    note_rel: &str,
+    fm: &BTreeMap<String, String>,
+    group: &str,
+) -> bool {
+    let keys: &[&str] = match group {
+        "cover" => &["cover", "poster", "thumbnail", "image", "featured_image", "preview_image"],
+        "backdrop" => &["backdrop"],
+        "avatar" => &["avatar"],
+        _ => &[],
+    };
+    for k in keys {
+        if let Some(val) = fm.get(*k)
+            && resolve_local_asset_file(vault_canon, note_rel, val).is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_raw_fm_key_preserving_case(raw_content: &str, group: &str) -> Option<String> {
+    let keys: &[&str] = match group {
+        "cover" => &["cover", "poster", "thumbnail", "image", "featured_image", "preview_image"],
+        "backdrop" => &["backdrop"],
+        "avatar" => &["avatar"],
+        _ => return None,
+    };
+    let mut lines = raw_content.lines();
+    if lines.next().map(|l| l.trim()) != Some("---") {
+        return None;
+    }
+    for line in lines {
+        let tr = line.trim();
+        if tr == "---" || tr == "..." {
+            break;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') && !tr.starts_with('-')
+            && let Some((k_raw, _)) = tr.split_once(':')
+        {
+            let k_clean = k_raw.trim();
+            let kl = k_clean.to_ascii_lowercase();
+            if keys.contains(&kl.as_str()) {
+                return Some(k_clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    let head = &bytes[..bytes.len().min(64)];
+    if head.starts_with(b"<") {
+        let lower: String = head.iter().map(|b| (*b as char).to_ascii_lowercase()).collect();
+        if lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<head") || lower.contains("<svg") {
+            return None;
+        }
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" || brand == b"heic" || brand == b"mif1" {
+            return Some("avif");
+        }
+    }
+    None
+}
+
+fn sanitize_media_filename_stem(raw: &str) -> String {
+    let mut out = String::with_capacity(64);
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if out.chars().count() >= 56 {
+            break;
+        }
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_sep = false;
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !out.is_empty() && !prev_sep {
+            out.push(if ch == '-' { '-' } else { '_' });
+            prev_sep = true;
+        }
+    }
+    out.trim_matches(|c| c == '_' || c == '-').to_string()
+}
+
+fn collect_vault_image_basenames_lower(vault_canon: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    fn walk(dir: &Path, depth: usize, out: &mut HashSet<String>) {
+        if depth > 7 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if should_skip_entry(&name) {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            if ft.is_dir() {
+                walk(&p, depth + 1, out);
+            } else if ft.is_file() {
+                let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp") {
+                    out.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    walk(vault_canon, 0, &mut out);
+    out
+}
+
+fn download_image_bytes(url: &str, role: &str) -> Option<Vec<u8>> {
+    let clean_url = url.trim();
+    if let Ok(mock_dir) = env::var("ALIS_NEXUS_MOCK_API_DIR") {
+        let trimmed = mock_dir.trim();
+        if !trimmed.is_empty() {
+            let mock_base = Path::new(trimmed);
+            if let Some(file_tail) = clean_url.strip_prefix("file://")
+                && let Ok(canon_base) = mock_base.canonicalize()
+                && let Ok(canon_file) = Path::new(file_tail).canonicalize()
+                && canon_file.starts_with(&canon_base)
+                && let Ok(bytes) = fs::read(&canon_file)
+            {
+                return Some(bytes);
+            }
+            let url_tail = clean_url
+                .split('?')
+                .next()
+                .unwrap_or("")
+                .rsplit('/')
+                .next()
+                .unwrap_or("");
+            let candidates = [
+                if !url_tail.is_empty() { mock_base.join(url_tail) } else { mock_base.join("__missing__") },
+                mock_base.join(format!("media_{}.png", role)),
+                mock_base.join(format!("media_{}.jpg", role)),
+                mock_base.join(format!("media_{}.webp", role)),
+                mock_base.join("media.png"),
+                mock_base.join("media.jpg"),
+                mock_base.join("media.webp"),
+            ];
+            for cand in candidates {
+                if cand.is_file()
+                    && let Ok(bytes) = fs::read(&cand)
+                {
+                    return Some(bytes);
+                }
+            }
+            return None;
+        }
+    }
+    if !(clean_url.starts_with("https://") || clean_url.starts_with("http://")) {
+        return None;
+    }
+    let out = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https,http",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "15728640",
+            "-A",
+            "AlisNexus/1.0 (Linux; Quickshell)",
+            "--",
+            clean_url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    Some(out.stdout)
+}
+
+fn download_image_to_vault_media(
+    vault_canon: &Path,
+    subdir: &str,
+    stem_hint: &str,
+    role: &str,
+    url: &str,
+    existing_names_lower: &mut HashSet<String>,
+) -> Option<String> {
+    let bytes = download_image_bytes(url, role)?;
+    let ext = detect_image_ext(&bytes)?;
+    let target_dir = vault_canon.join("90_System/95_Media_Assets").join(subdir);
+    fs::create_dir_all(&target_dir).ok()?;
+
+    let clean_stem = sanitize_media_filename_stem(stem_hint);
+    let prefix = if clean_stem.is_empty() { "media" } else { &clean_stem };
+    let mut suffix_num = 1usize;
+    let chosen_name = loop {
+        let cand_name = if suffix_num == 1 {
+            format!("{}-{}.{}", prefix, role, ext)
+        } else {
+            format!("{}-{}-{}.{}", prefix, role, suffix_num, ext)
+        };
+        let cand_lower = cand_name.to_ascii_lowercase();
+        let target_path = target_dir.join(&cand_name);
+        if target_path.is_file() {
+            if let Ok(existing_bytes) = fs::read(&target_path)
+                && existing_bytes == bytes
+            {
+                existing_names_lower.insert(cand_lower);
+                return Some(format!("[[{}]]", cand_name));
+            }
+            suffix_num += 1;
+            continue;
+        }
+        if existing_names_lower.contains(&cand_lower) {
+            suffix_num += 1;
+            continue;
+        }
+        break cand_name;
+    };
+
+    let dest_path = target_dir.join(&chosen_name);
+    let tmp_path = target_dir.join(format!(".{}.tmp.{}", chosen_name, std::process::id()));
+    fs::write(&tmp_path, &bytes).ok()?;
+    if fs::rename(&tmp_path, &dest_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    existing_names_lower.insert(chosen_name.to_ascii_lowercase());
+    Some(format!("[[{}]]", chosen_name))
+}
+
+fn localize_frontmatter_map_media(
+    vault_canon: &Path,
+    rel_norm: &str,
+    api_kind: &str,
+    stem_hint: &str,
+    existing_raw_opt: Option<&str>,
+    existing_fm_opt: Option<&BTreeMap<String, String>>,
+    updates: &mut serde_json::Map<String, Value>,
+) -> usize {
+    let subdir = media_subdir_for_note(rel_norm, api_kind);
+    let mut existing_names = collect_vault_image_basenames_lower(vault_canon);
+    let mut localized_count = 0usize;
+
+    let keys: Vec<String> = updates.keys().cloned().collect();
+    for k in keys {
+        let kl = k.to_ascii_lowercase();
+        let Some(group) = image_key_group(&kl) else { continue };
+        let Some(url_str) = updates.get(&k).and_then(|v| v.as_str()).map(|s| s.trim().to_string()) else {
+            continue;
+        };
+        if !is_remote_http_url(&url_str) {
+            continue;
+        }
+        if let Some(loc_link) = download_image_to_vault_media(
+            vault_canon,
+            subdir,
+            stem_hint,
+            group,
+            &url_str,
+            &mut existing_names,
+        ) {
+            let preferred_key = existing_raw_opt
+                .and_then(|r| find_raw_fm_key_preserving_case(r, group))
+                .unwrap_or_else(|| k.clone());
+            if preferred_key != k {
+                updates.remove(&k);
+            }
+            updates.insert(preferred_key, json!(loc_link));
+            localized_count += 1;
+        }
+    }
+
+    if let Some(efm) = existing_fm_opt {
+        for (ek, ev) in efm {
+            let ekl = ek.to_ascii_lowercase();
+            let Some(group) = image_key_group(&ekl) else { continue };
+            if !is_remote_http_url(ev) {
+                continue;
+            }
+            let already_updated = updates
+                .keys()
+                .any(|uk| image_key_group(&uk.to_ascii_lowercase()) == Some(group));
+            if already_updated {
+                continue;
+            }
+            if let Some(loc_link) = download_image_to_vault_media(
+                vault_canon,
+                subdir,
+                stem_hint,
+                group,
+                ev,
+                &mut existing_names,
+            ) {
+                let preferred_key = existing_raw_opt
+                    .and_then(|r| find_raw_fm_key_preserving_case(r, group))
+                    .unwrap_or_else(|| ek.clone());
+                updates.insert(preferred_key, json!(loc_link));
+                localized_count += 1;
+            }
+        }
+    }
+    localized_count
+}
+
+fn collect_note_links_for_non_base_notes(vault_canon: &Path) -> HashSet<String> {
+    let mut linked = HashSet::new();
+    fn walk(vault_canon: &Path, dir: &Path, depth: usize, linked: &mut HashSet<String>) {
+        if depth > 7 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if should_skip_entry(&name) {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            if ft.is_dir() {
+                walk(vault_canon, &p, depth + 1, linked);
+            } else if ft.is_file() && p.extension().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("md") {
+                let rel = p.strip_prefix(vault_canon).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let rl = rel.to_ascii_lowercase();
+                let is_base_note = rl.starts_with("20_personal_life/23_places/")
+                    || rl.starts_with("20_personal_life/24_book_tracker/")
+                    || rl.starts_with("20_personal_life/25_media_tracker/")
+                    || rl.starts_with("20_personal_life/26_food_&_drinks/")
+                    || rl.starts_with("20_personal_life/27_game_tracker/")
+                    || rl.starts_with("20_personal_life/29_contact/");
+                if is_base_note {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    let record_target = |raw_tgt: &str, out_set: &mut HashSet<String>| {
+                        let clean = strip_asset_wikilink(raw_tgt);
+                        let trimmed = clean
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches(|c| c == '<' || c == '>' || c == '"' || c == '\'');
+                        if !trimmed.is_empty() && !is_remote_http_url(trimmed) {
+                            let decoded = trimmed.replace("%20", " ");
+                            let base = decoded.rsplit('/').next().unwrap_or(&decoded).to_ascii_lowercase();
+                            if !base.is_empty() {
+                                out_set.insert(base);
+                            }
+                        }
+                    };
+                    // 1. Scan all [[...]] and ![[...]] wikilinks/embeds directly (including image embeds)
+                    let bytes = raw.as_bytes();
+                    let mut idx = 0usize;
+                    while idx + 3 < bytes.len() {
+                        if bytes[idx] == b'[' && bytes[idx + 1] == b'[' {
+                            if let Some(end_off) = raw[idx + 2..].find("]]") {
+                                let inner = &raw[idx + 2..idx + 2 + end_off];
+                                let tgt = inner.split('|').next().unwrap_or(inner);
+                                record_target(tgt, linked);
+                                idx = idx + 2 + end_off + 2;
+                                continue;
+                            }
+                        } else if bytes[idx] == b'!' && bytes[idx + 1] == b'['
+                            && let Some(rb) = raw[idx + 2..].find("](")
+                        {
+                            let url_start = idx + 2 + rb + 2;
+                            if let Some(rp) = raw[url_start..].find(')') {
+                                let url_raw = raw[url_start..url_start + rp].trim();
+                                let url_tok = url_raw.split_whitespace().next().unwrap_or(url_raw);
+                                record_target(url_tok, linked);
+                                idx = url_start + rp + 1;
+                                continue;
+                            }
+                        }
+                        idx += 1;
+                    }
+                    // 2. Also include frontmatter image fields
+                    let lines: Vec<String> = raw.lines().map(|s| s.to_string()).collect();
+                    let (fm, _, _, _) = parse_frontmatter(&lines);
+                    for k in ["cover", "poster", "backdrop", "image", "thumbnail", "avatar"] {
+                        if let Some(v) = fm.get(k) {
+                            record_target(v, linked);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    walk(vault_canon, vault_canon, 0, &mut linked);
+    linked
+}
+
+pub fn cmd_localize_media(vault_str: &str, rel_opt: Option<&str>, organize: bool) -> Result<Value, String> {
+    let vault_canon = resolve_vault_root(vault_str)?;
+    let mut localized_notes = 0usize;
+    let mut localized_images = 0usize;
+    let mut organized_files = 0usize;
+    let mut modified_paths: Vec<String> = Vec::new();
+    let mut moved_assets: Vec<Value> = Vec::new();
+
+    if let Some(rel_raw) = rel_opt.filter(|s| !s.trim().is_empty()) {
+        let (abs_path, rel_norm) = resolve_inside_vault(&vault_canon, rel_raw, true)?;
+        let raw = fs::read_to_string(&abs_path)
+            .map_err(|e| format!("Cannot read '{}': {}", rel_norm, e))?;
+        let lines: Vec<String> = raw.lines().map(|s| s.to_string()).collect();
+        let (fm, _, _, _) = parse_frontmatter(&lines);
+        let stem = abs_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let title = fm.get("title").or_else(|| fm.get("name")).cloned().filter(|s| !s.is_empty()).unwrap_or(stem);
+        let mut updates = serde_json::Map::new();
+        let cnt = localize_frontmatter_map_media(&vault_canon, &rel_norm, "", &title, Some(&raw), Some(&fm), &mut updates);
+        if cnt > 0 && !updates.is_empty() {
+            let updated = apply_frontmatter_updates_to_content(&raw, &updates);
+            if updated != raw {
+                atomic_write_inside_vault(&vault_canon, &rel_norm, &updated)?;
+                localized_notes += 1;
+                localized_images += cnt;
+                modified_paths.push(rel_norm);
+            }
+        }
+    } else {
+        let base_dirs = [
+            "20_Personal_Life/23_Places",
+            "20_Personal_Life/24_Book_Tracker",
+            "20_Personal_Life/25_Media_Tracker",
+            "20_Personal_Life/26_Food_&_Drinks",
+            "20_Personal_Life/27_Game_Tracker",
+            "20_Personal_Life/29_Contact",
+        ];
+        fn gather_mds(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if should_skip_entry(&name) {
+                    continue;
+                }
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let p = entry.path();
+                if ft.is_dir() {
+                    gather_mds(&p, out);
+                } else if ft.is_file() && p.extension().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("md") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut md_paths = Vec::new();
+        for bd in base_dirs {
+            let dp = vault_canon.join(bd);
+            if dp.is_dir() {
+                gather_mds(&dp, &mut md_paths);
+            }
+        }
+        md_paths.sort();
+        for abs_path in md_paths {
+            let rel_norm = abs_path
+                .strip_prefix(&vault_canon)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let Ok(raw) = fs::read_to_string(&abs_path) else { continue };
+            let lines: Vec<String> = raw.lines().map(|s| s.to_string()).collect();
+            let (fm, _, _, _) = parse_frontmatter(&lines);
+            let stem = abs_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let title = fm.get("title").or_else(|| fm.get("name")).cloned().filter(|s| !s.is_empty()).unwrap_or(stem);
+            let mut updates = serde_json::Map::new();
+            let cnt = localize_frontmatter_map_media(&vault_canon, &rel_norm, "", &title, Some(&raw), Some(&fm), &mut updates);
+            if cnt > 0 && !updates.is_empty() {
+                let updated = apply_frontmatter_updates_to_content(&raw, &updates);
+                if updated != raw {
+                    atomic_write_inside_vault(&vault_canon, &rel_norm, &updated)?;
+                    localized_notes += 1;
+                    localized_images += cnt;
+                    modified_paths.push(rel_norm);
+                }
+            }
+        }
+
+        if organize {
+            let non_base_links = collect_note_links_for_non_base_notes(&vault_canon);
+            let mut base_img_refs: HashMap<String, (&'static str, Vec<PathBuf>)> = HashMap::new();
+            let mut loose_move_jobs: Vec<(PathBuf, &'static str)> = Vec::new();
+            for bd in base_dirs {
+                let dp = vault_canon.join(bd);
+                if !dp.is_dir() {
+                    continue;
+                }
+                let mut stack = vec![dp];
+                while let Some(cur) = stack.pop() {
+                    let Ok(entries) = fs::read_dir(&cur) else { continue };
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if should_skip_entry(&name) {
+                            continue;
+                        }
+                        let Ok(ft) = entry.file_type() else { continue };
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        let p = entry.path();
+                        if ft.is_dir() {
+                            stack.push(p);
+                            continue;
+                        }
+                        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                        let rel = p.strip_prefix(&vault_canon).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp") {
+                            let sub = media_subdir_for_note(&rel, "");
+                            loose_move_jobs.push((p, sub));
+                        } else if ext == "md" && let Ok(raw) = fs::read_to_string(&p) {
+                            let lines: Vec<String> = raw.lines().map(|s| s.to_string()).collect();
+                            let (fm, _, _, _) = parse_frontmatter(&lines);
+                            let sub = media_subdir_for_note(&rel, "");
+                            for k in ["cover", "poster", "backdrop", "image", "thumbnail", "avatar"] {
+                                if let Some(val) = fm.get(k) {
+                                    let target = strip_asset_wikilink(val);
+                                    if !target.is_empty() && !is_remote_http_url(&target) {
+                                        let base = target.rsplit('/').next().unwrap_or(&target).to_ascii_lowercase();
+                                        let entry_ref = base_img_refs.entry(base).or_insert((sub, Vec::new()));
+                                        entry_ref.1.push(p.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let auto_att = vault_canon.join("90_System/96_Auto_Attachments");
+            if auto_att.is_dir() && let Ok(entries) = fs::read_dir(&auto_att) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let fname_l = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                        if !non_base_links.contains(&fname_l)
+                            && let Some((sub, _)) = base_img_refs.get(&fname_l)
+                        {
+                            loose_move_jobs.push((p, *sub));
+                        }
+                    }
+                }
+            }
+            for (src_path, subdir) in loose_move_jobs {
+                let Some(fname) = src_path.file_name().map(|s| s.to_string_lossy().to_string()) else { continue };
+                let dest_dir = vault_canon.join("90_System/95_Media_Assets").join(subdir);
+                if src_path.parent() == Some(dest_dir.as_path()) {
+                    continue;
+                }
+                fs::create_dir_all(&dest_dir)
+                    .map_err(|e| format!("Cannot create '{}': {}", dest_dir.display(), e))?;
+                let mut dest_path = dest_dir.join(&fname);
+                if dest_path.is_file() {
+                    let same = fs::read(&src_path).ok() == fs::read(&dest_path).ok();
+                    if same {
+                        let _ = fs::remove_file(&src_path);
+                        organized_files += 1;
+                        moved_assets.push(json!({
+                            "from": src_path.strip_prefix(&vault_canon).unwrap_or(&src_path).to_string_lossy(),
+                            "to": dest_path.strip_prefix(&vault_canon).unwrap_or(&dest_path).to_string_lossy(),
+                            "deduplicated": true
+                        }));
+                        continue;
+                    }
+                    let stem = Path::new(&fname).file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
+                    let ext = Path::new(&fname).extension().and_then(|s| s.to_str()).unwrap_or("jpg");
+                    let mut n = 2usize;
+                    loop {
+                        let alt = dest_dir.join(format!("{}-{}.{}", stem, n, ext));
+                        if !alt.exists() {
+                            dest_path = alt;
+                            break;
+                        }
+                        n += 1;
+                    }
+                }
+                fs::rename(&src_path, &dest_path)
+                    .map_err(|e| format!("Cannot move '{}': {}", src_path.display(), e))?;
+                let final_fname = dest_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&fname)
+                    .to_string();
+                if final_fname != fname
+                    && let Some((_, ref_notes)) = base_img_refs.get(&fname.to_ascii_lowercase())
+                {
+                    let old_l = fname.to_ascii_lowercase();
+                    let src_rel_l = src_path
+                        .strip_prefix(&vault_canon)
+                        .map(|r| r.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+                        .unwrap_or_default();
+                    for note_p in ref_notes {
+                        let Ok(note_raw) = fs::read_to_string(note_p) else { continue };
+                        let note_lines: Vec<String> = note_raw.lines().map(|s| s.to_string()).collect();
+                        let (note_fm, _, _, _) = parse_frontmatter(&note_lines);
+                        let mut fm_updates = serde_json::Map::new();
+                        for k in ["cover", "poster", "backdrop", "image", "thumbnail", "avatar"] {
+                            if let Some(orig_val) = note_fm.get(k) {
+                                let stripped = strip_asset_wikilink(orig_val);
+                                let stripped_l = stripped.to_ascii_lowercase();
+                                let base = stripped.rsplit('/').next().unwrap_or(&stripped).to_ascii_lowercase();
+                                if base == old_l {
+                                    // Preserve notes that already explicitly point to an organized 95_Media_Assets path
+                                    // distinct from the colliding source file being moved.
+                                    if stripped_l.contains("95_media_assets/") && stripped_l != src_rel_l {
+                                        continue;
+                                    }
+                                    let is_wiki = orig_val.trim().starts_with("[[") || orig_val.trim().starts_with("![[");
+                                    let next_val = if is_wiki {
+                                        format!("[[{}]]", final_fname)
+                                    } else if let Some((prefix, _)) = stripped.rsplit_once('/') {
+                                        format!("{}/{}", prefix, final_fname)
+                                    } else {
+                                        final_fname.clone()
+                                    };
+                                    fm_updates.insert(k.to_string(), Value::String(next_val));
+                                }
+                            }
+                        }
+                        if !fm_updates.is_empty() {
+                            let updated_note = apply_frontmatter_updates_to_content(&note_raw, &fm_updates);
+                            if updated_note != note_raw
+                                && let Ok(rel_n) = note_p.strip_prefix(&vault_canon)
+                            {
+                                let rel_s = rel_n.to_string_lossy().replace('\\', "/");
+                                if atomic_write_inside_vault(&vault_canon, &rel_s, &updated_note).is_ok()
+                                    && !modified_paths.contains(&rel_s)
+                                {
+                                    modified_paths.push(rel_s);
+                                }
+                            }
+                        }
+                    }
+                }
+                organized_files += 1;
+                moved_assets.push(json!({
+                    "from": src_path.strip_prefix(&vault_canon).unwrap_or(&src_path).to_string_lossy(),
+                    "to": dest_path.strip_prefix(&vault_canon).unwrap_or(&dest_path).to_string_lossy(),
+                    "deduplicated": false
+                }));
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "localizedNotes": localized_notes,
+        "localizedImages": localized_images,
+        "organizedFiles": organized_files,
+        "modifiedPaths": modified_paths,
+        "movedAssets": moved_assets,
+    }))
 }
 
 fn run_curl_json(url: &str) -> Option<Value> {
@@ -8503,7 +9928,7 @@ fn search_api_candidates_internal(
                         if !isbn.is_empty() { fm.insert("isbn".into(), json!(isbn)); }
                         if !genres.is_empty() { fm.insert("Genre".into(), json!(genres)); }
                         if !overview.is_empty() { fm.insert("description".into(), json!(overview)); }
-                        fm.insert("tags".into(), json!(["#Book"]));
+                        fm.insert("tags".into(), json!(["book"]));
                         let subtitle = [author.as_str(), year.as_str()]
                             .iter()
                             .filter(|s| !s.is_empty())
@@ -8612,7 +10037,7 @@ fn search_api_candidates_internal(
                             if !year.is_empty() { fm.insert("published".into(), json!(year)); }
                             if !genres.is_empty() { fm.insert("Genre".into(), json!(genres)); }
                             if !overview.is_empty() { fm.insert("description".into(), json!(overview)); }
-                            fm.insert("tags".into(), json!(["#Book"]));
+                            fm.insert("tags".into(), json!(["book"]));
                             let subtitle = [author.as_str(), year.as_str()]
                                 .iter()
                                 .filter(|s| !s.is_empty())
@@ -9092,6 +10517,9 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
         "steps_progress",
     ];
 
+    let has_valid_local_cover = has_valid_local_image_for_group(&vault_canon, &rel_norm, &frontmatter, "cover");
+    let has_valid_local_backdrop = has_valid_local_image_for_group(&vault_canon, &rel_norm, &frontmatter, "backdrop");
+
     let merge_candidate_into_updates = |cand: &Value, dst: &mut serde_json::Map<String, Value>| {
         if let Some(fm_obj) = cand.get("frontmatter").and_then(|v| v.as_object()) {
             for (k, v) in fm_obj {
@@ -9103,6 +10531,12 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                     continue;
                 }
                 if kl == "ingredients" || kl == "instructions" {
+                    continue;
+                }
+                if let Some(group) = image_key_group(&kl)
+                    && ((group == "cover" && has_valid_local_cover)
+                        || (group == "backdrop" && has_valid_local_backdrop))
+                {
                     continue;
                 }
                 if protected_user_keys.iter().any(|p| *p == kl) {
@@ -9118,7 +10552,12 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                     _ => false,
                 };
                 if !is_empty_val {
-                    dst.insert(k.clone(), v.clone());
+                    if let Some(group) = image_key_group(&kl) {
+                        let preferred = find_raw_fm_key_preserving_case(&raw, group).unwrap_or_else(|| k.clone());
+                        dst.insert(preferred, v.clone());
+                    } else {
+                        dst.insert(k.clone(), v.clone());
+                    }
                 }
             }
         }
@@ -9240,10 +10679,11 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
                         "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg",
                         app_id.trim()
                     );
-                    if frontmatter.get("cover").map(|s| s.trim().is_empty()).unwrap_or(true) {
-                        updates.insert("cover".to_string(), Value::String(cover));
+                    if !has_valid_local_cover {
+                        let key = find_raw_fm_key_preserving_case(&raw, "cover").unwrap_or_else(|| "cover".to_string());
+                        updates.insert(key, Value::String(cover));
                     }
-                    if frontmatter.get("backdrop").map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    if !has_valid_local_backdrop {
                         updates.insert("backdrop".to_string(), Value::String(backdrop));
                     }
                     if let Some(desc) = data["short_description"].as_str() {
@@ -9336,6 +10776,24 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
         _ => {}
     }
 
+    let localized_media_count = if kind_lower == "weather" || kind_lower == "quote" {
+        0
+    } else {
+        localize_frontmatter_map_media(
+            &vault_canon,
+            &rel_norm,
+            &kind_lower,
+            &title,
+            Some(&raw),
+            Some(&frontmatter),
+            &mut updates,
+        )
+    };
+    let recipe_has_content = recipe_sections
+        .as_ref()
+        .map(|(ings, ins)| !ings.is_empty() || !ins.is_empty())
+        .unwrap_or(false);
+    let sync_matched = !updates.is_empty() || recipe_has_content || localized_media_count > 0;
     let mut updated = if !updates.is_empty() {
         if kind_lower == "weather" {
             apply_check_in_updates(&raw, &updates)
@@ -9348,10 +10806,17 @@ pub fn cmd_sync_api(vault_str: &str, rel_str: &str, api_kind: &str) -> Result<Va
     if let Some((ings, ins)) = recipe_sections {
         updated = inject_recipe_markdown_sections_if_missing(&updated, &ings, &ins);
     }
-    if updated != raw {
+    let sync_changed = updated != raw;
+    if sync_changed {
         atomic_write_inside_vault(&vault_canon, &rel_norm, &updated)?;
     }
-    cmd_read(vault_str, &rel_norm)
+    let mut doc = cmd_read(vault_str, &rel_norm)?;
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("syncMatched".to_string(), json!(sync_matched));
+        obj.insert("syncChanged".to_string(), json!(sync_changed));
+        obj.insert("syncKind".to_string(), json!(kind_lower));
+    }
+    Ok(doc)
 }
 
 pub fn cmd_finance_add(
@@ -9637,6 +11102,11 @@ pub(crate) fn run_cli_args_inner(
                 .unwrap_or("quote");
             cmd_sync_api(vault, path, kind)
         }
+        "localize-media" => {
+            let path_opt = parse_flag(args, "--path");
+            let organize = args.iter().any(|arg| arg == "--organize");
+            cmd_localize_media(vault, path_opt, organize)
+        }
         "finance-add" => {
             let record_type = parse_flag(args, "--record-type").unwrap_or("transaction");
             let title = parse_flag(args, "--title")
@@ -9903,8 +11373,10 @@ fn history_load_index(hist_dir: &Path) -> Vec<Value> {
 }
 
 fn history_save_index(hist_dir: &Path, items: &[Value]) -> Result<(), String> {
+    static HISTORY_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let idx_file = hist_dir.join("index.json");
-    let tmp = hist_dir.join(format!(".index.{}.tmp", std::process::id()));
+    let seq = HISTORY_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = hist_dir.join(format!(".index.{}.{}.tmp", std::process::id(), seq));
     let body = serde_json::to_string_pretty(items)
         .map_err(|e| format!("Failed serializing history index: {}", e))?;
     fs::write(&tmp, body).map_err(|e| format!("Failed writing history index: {}", e))?;
@@ -9914,21 +11386,88 @@ fn history_save_index(hist_dir: &Path, items: &[Value]) -> Result<(), String> {
     })
 }
 
-fn history_git_log(vault_canon: &Path, norm_rel: &str, limit: usize) -> Vec<Value> {
-    let probe = std::process::Command::new("git")
+fn run_git_with_timeout(
+    vault_canon: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    let mut child = std::process::Command::new("git")
+        .arg("--no-optional-locks")
         .arg("-C")
         .arg(vault_canon)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output();
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git spawn failed: {}", e))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err("git command timed out".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(format!("git wait failed: {}", e));
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn history_git_log(vault_canon: &Path, norm_rel: &str, limit: usize) -> Vec<Value> {
+    let git_timeout = std::time::Duration::from_secs(5);
+    let probe = run_git_with_timeout(
+        vault_canon,
+        &["rev-parse", "--is-inside-work-tree"],
+        git_timeout,
+    );
     let Ok(p) = probe else { return Vec::new() };
     if !p.status.success() || String::from_utf8_lossy(&p.stdout).trim() != "true" {
         return Vec::new();
     }
-    let log_res = std::process::Command::new("git")
-        .arg("-C")
-        .arg(vault_canon)
-        .args(["log", &format!("-n{}", limit), "--format=%H%x1f%cI%x1f%s", "--", norm_rel])
-        .output();
+    let limit_arg = format!("-n{}", limit);
+    let log_res = run_git_with_timeout(
+        vault_canon,
+        &["log", &limit_arg, "--format=%H%x1f%cI%x1f%s", "--", norm_rel],
+        git_timeout,
+    );
     let Ok(out) = log_res else { return Vec::new() };
     if !out.status.success() {
         return Vec::new();
@@ -9974,12 +11513,13 @@ fn history_read_revision(vault_canon: &Path, norm_rel: &str, rev_id: &str) -> Re
         if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("Invalid git revision id".to_string());
         }
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(vault_canon)
-            .args(["show", &format!("{}:./{}", sha, norm_rel)])
-            .output()
-            .map_err(|e| format!("git show failed: {}", e))?;
+        let spec = format!("{}:./{}", sha, norm_rel);
+        let out = run_git_with_timeout(
+            vault_canon,
+            &["show", &spec],
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| format!("git show failed: {}", e))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(if err.is_empty() { "git show failed".to_string() } else { err });
@@ -10529,13 +12069,13 @@ pub(crate) fn cmd_query_with_notes(
                 "title" => Some(n.title.as_str()),
                 "folder" => Some(n.folder.as_str()),
                 "relPath" => Some(n.rel_path.as_str()),
-                _ => n.frontmatter.get(key).map(|s| s.as_str()),
+                _ => n.frontmatter.get(&key.to_ascii_lowercase()).map(|s| s.as_str()),
             };
             let raw_str = raw_opt.unwrap_or("").trim();
             let pass = match op.as_str() {
                 "exists" => raw_opt.is_some() && !raw_str.is_empty(),
                 "!exists" => raw_opt.is_none() || raw_str.is_empty(),
-                "contains" => contains_ascii_case_insensitive(raw_str, val),
+                "contains" => contains_ascii_case_insensitive(raw_str, &val.to_ascii_lowercase()),
                 "=" | "==" => raw_str.eq_ignore_ascii_case(val),
                 "!=" => !raw_str.eq_ignore_ascii_case(val),
                 ">" | ">=" | "<" | "<=" => {
@@ -10575,6 +12115,7 @@ pub(crate) fn cmd_query_with_notes(
             Some((k, dir)) => (k.trim(), dir.trim().eq_ignore_ascii_case("desc")),
             None => (sort_spec.trim(), false),
         };
+        let s_key_lower = s_key.to_ascii_lowercase();
         matched.sort_by(|a, b| {
             let get_val = |item: &ParsedNoteSummary| -> String {
                 match s_key {
@@ -10583,7 +12124,7 @@ pub(crate) fn cmd_query_with_notes(
                     "relPath" => item.rel_path.clone(),
                     "mtimeSecs" => item.mtime_secs.to_string(),
                     "openTasks" => item.open_tasks.to_string(),
-                    _ => item.frontmatter.get(s_key).cloned().unwrap_or_default(),
+                    _ => item.frontmatter.get(&s_key_lower).cloned().unwrap_or_default(),
                 }
             };
             let va = get_val(a);
@@ -10614,12 +12155,13 @@ pub(crate) fn cmd_query_with_notes(
     let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut numeric_agg: BTreeMap<String, (usize, f64, f64, f64)> = BTreeMap::new();
     let group_key = group_by_opt.unwrap_or("").trim();
+    let group_key_lower = group_key.to_ascii_lowercase();
 
     for n in matched.into_iter().take(capped) {
         if !group_key.is_empty() {
             let g_val = n
                 .frontmatter
-                .get(group_key)
+                .get(&group_key_lower)
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("(Uncategorized)")
@@ -10685,7 +12227,7 @@ fn normalize_tag_arg(raw: &str) -> Result<String, String> {
     if cleaned.chars().any(|c| c.is_whitespace() || matches!(c, '#' | '[' | ']' | '{' | '}' | '"' | '\'' | '\\')) {
         return Err(format!("Invalid tag name '{}'", raw));
     }
-    Ok(cleaned.to_string())
+    Ok(cleaned.to_lowercase())
 }
 
 fn is_tag_body_char(c: char) -> bool {
@@ -10696,7 +12238,11 @@ fn rewrite_tag_token(token: &str, from_lower: &str, to_clean: Option<&str>, incl
     let stripped = token.trim().trim_start_matches('#');
     let lower = stripped.to_lowercase();
     if lower == from_lower {
-        return (to_clean.map(|t| t.to_string()), true);
+        return match to_clean {
+            Some(t) if stripped == t => (Some(stripped.to_string()), false),
+            Some(t) => (Some(t.to_string()), true),
+            None => (None, true),
+        };
     }
     if include_subtags {
         let from_segs: Vec<&str> = from_lower.split('/').collect();
@@ -10707,8 +12253,11 @@ fn rewrite_tag_token(token: &str, from_lower: &str, to_clean: Option<&str>, incl
                 .zip(from_segs.iter())
                 .all(|(o, f)| o.to_lowercase() == *f)
         {
-            let suffix = orig_segs[from_segs.len()..].join("/");
+            let suffix = orig_segs[from_segs.len()..].join("/").to_lowercase();
             let mapped = to_clean.map(|t| format!("{}/{}", t, suffix));
+            if mapped.as_deref() == Some(stripped) {
+                return (Some(stripped.to_string()), false);
+            }
             return (mapped, true);
         }
     }
@@ -11003,7 +12552,8 @@ pub fn cmd_tag_rename(
 ) -> Result<Value, String> {
     let from_clean = normalize_tag_arg(from_raw)?;
     let to_clean = normalize_tag_arg(to_raw)?;
-    if from_clean.eq_ignore_ascii_case(&to_clean) && from_clean == to_clean {
+    let from_exact = from_raw.trim().trim_start_matches('#').trim_matches('/').trim();
+    if from_exact == to_clean {
         return Ok(json!({
             "ok": true,
             "action": "tag-rename",
@@ -11149,6 +12699,8 @@ fn main() {
 mod tests {
     use super::*;
     use crate::serve::handle_serve_line;
+
+    static MOCK_API_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn make_temp_vault(prefix: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(
@@ -12038,6 +13590,7 @@ mod tests {
 
     #[test]
     fn test_mock_api_search_create_and_sync_all_six_kinds_preserving_user_data() {
+        let _mock_guard = MOCK_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vault = make_temp_vault("mock-api-six");
         let mock_dir = make_temp_vault("mock-api-fixtures");
         let v_str = vault.to_str().unwrap();
@@ -12150,8 +13703,8 @@ mod tests {
 
         let books_hub = nodes
             .iter()
-            .find(|n| n["isTagNode"] == true && n["tagName"] == "Books")
-            .expect("Expected virtual #Books tag hub node");
+            .find(|n| n["isTagNode"] == true && n["tagName"] == "books")
+            .expect("Expected virtual #books tag hub node");
         assert_eq!(books_hub["isVirtual"], true);
         assert_eq!(books_hub["isHub"], true);
         assert_eq!(books_hub["isOrphan"], false);
@@ -12169,6 +13722,103 @@ mod tests {
         // Every book note connects directly to the virtual #Books hub, NOT to another random book
         assert_eq!(edges.len(), 3);
         assert!(edges.iter().all(|e| e["source"] == "tag:books"));
+
+        let _ = fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn test_hierarchical_tag_graph_chains_and_scoped_backlinks() {
+        let vault = make_temp_vault("hier_tag_graph");
+        let v_str = vault.to_str().unwrap();
+
+        // 2-level tag `#project/Stickman-History`: notes connect ONLY to `#Stickman-History`, which connects up to `#project`
+        cmd_write(v_str, "10_Projects/S1.md", "---\ntags: [project/Stickman-History]\n---\n# S1\n").unwrap();
+        cmd_write(v_str, "10_Projects/S2.md", "---\ntags: [project/Stickman-History]\n---\n# S2\n").unwrap();
+        cmd_write(v_str, "10_Projects/S3.md", "---\ntags: [project/Stickman-History]\n---\n# S3\n").unwrap();
+
+        // Note carrying both `#English` and `#English/Certificate`: ancestor `#English` is pruned so note joins only `#Certificate` -> `#English`
+        cmd_write(v_str, "40_Academics/IELTS.md", "---\ntags: [English, English/Certificate]\n---\n# IELTS\n").unwrap();
+        cmd_write(v_str, "40_Academics/TOEFL.md", "---\ntags: [English/Certificate]\n---\n# TOEFL\n").unwrap();
+
+        // 3-level vocabulary hierarchy + 1-note sibling under same parent (`#English/Vocabulary`)
+        cmd_write(v_str, "40_Academics/Book1_Unit01.md", "---\ntags: [English/Vocabulary/Book-1]\n---\n# U1\n").unwrap();
+        cmd_write(v_str, "40_Academics/Book1_Unit02.md", "---\ntags: [English/Vocabulary/Book-1]\n---\n# U2\n").unwrap();
+        cmd_write(v_str, "40_Academics/Core_Unit01.md", "---\ntags: [English/Vocabulary/Core-Vocabulary]\n---\n# Core\n").unwrap();
+
+        // Depth-first tag selection: depth-4 Stickman taxonomy beats shallower depth-2 auxiliary tags (`tone/ca-ngoi`) even with higher global count
+        cmd_write(v_str, "10_Projects/C1.md", "---\ntags: [project/Stickman-History/Characters/Nha-Tran, tone/ca-ngoi]\n---\n# C1\n").unwrap();
+        cmd_write(v_str, "10_Projects/C2.md", "---\ntags: [project/Stickman-History/Characters/Nha-Tran, tone/ca-ngoi]\n---\n# C2\n").unwrap();
+        cmd_write(v_str, "10_Projects/T3.md", "---\ntags: [tone/ca-ngoi]\n---\n# T3\n").unwrap();
+        cmd_write(v_str, "10_Projects/T4.md", "---\ntags: [tone/ca-ngoi]\n---\n# T4\n").unwrap();
+
+        // Prefix-aware hierarchical `classify_note_kind` check + hierarchical daily tag generation
+        cmd_write(v_str, "Library/HierarchyBook.md", "---\ntags: [Book/Fiction/Fantasy]\n---\n# Fantasy Book\n").unwrap();
+        cmd_write(v_str, "Custom/HierarchyOnion.md", "---\ntags: [OnionSite/FOR]\n---\n# Onion\n").unwrap();
+        cmd_write(v_str, "Custom/HierarchyGame.md", "---\ntags: [Game/RPG]\n---\n# RPG Game\n").unwrap();
+        cmd_write(v_str, "Custom/HierarchyCalisthenics.md", "---\ntags: [calisthenics/Legs/Quadriceps]\n---\n# Squat\n").unwrap();
+        let h_daily = cmd_daily(v_str, Some("2026-12-08"), None, None).unwrap();
+        assert_eq!(h_daily["noteKind"], "journal");
+        let h_content = h_daily["content"].as_str().unwrap_or("");
+        assert!(h_content.contains("  - daily-notes\n"));
+        assert!(!h_content.contains("Daily-notes/2026"));
+        assert!(!h_content.contains("daily-notes/"));
+
+        // Same-filename Unit_01 in two folders with path-qualified wikilink to Book2 only
+        cmd_write(v_str, "Book1/Unit_01.md", "# Book 1 Unit 1\nPlain unit label.\n").unwrap();
+        cmd_write(v_str, "Book2/Unit_01.md", "# Book 2 Unit 1\nPlain unit label.\n").unwrap();
+        cmd_write(v_str, "Notes/Ref.md", "See [[Book2/Unit_01]] only.\n").unwrap();
+
+        let scan = cmd_scan(v_str).unwrap();
+        let nodes = scan["graph"]["nodes"].as_array().unwrap();
+        let edges = scan["graph"]["edges"].as_array().unwrap();
+
+        let find_node = |id: &str| nodes.iter().find(|n| n["id"] == id).unwrap_or_else(|| panic!("Missing node {}", id));
+        assert_eq!(find_node("tag:project/stickman-history")["title"], "#stickman-history");
+        assert_eq!(find_node("tag:project/stickman-history")["tagName"], "project/stickman-history");
+        assert_eq!(find_node("tag:project/stickman-history/characters/nha-tran")["title"], "#nha-tran");
+        assert_eq!(find_node("tag:project")["title"], "#project");
+        assert_eq!(find_node("tag:english/certificate")["title"], "#certificate");
+        assert_eq!(find_node("tag:english/vocabulary")["title"], "#vocabulary");
+        assert_eq!(find_node("tag:english/vocabulary/core-vocabulary")["title"], "#core-vocabulary");
+        assert_eq!(find_node("tag:english")["title"], "#english");
+
+        let has_edge = |s: &str, t: &str| edges.iter().any(|e| e["source"] == s && e["target"] == t);
+        // Depth-first assignment: C1/C2 attach to `#Nha-Tran` (depth 4) rather than `#ca-ngoi` (depth 2)
+        assert!(has_edge("tag:project/stickman-history/characters/nha-tran", "10_Projects/C1.md"));
+        assert!(!has_edge("tag:tone/ca-ngoi", "10_Projects/C1.md"));
+        assert!(has_edge("tag:project/stickman-history/characters", "tag:project/stickman-history/characters/nha-tran"));
+        assert!(has_edge("tag:project/stickman-history", "tag:project/stickman-history/characters"));
+        assert_eq!(cmd_read(v_str, "Library/HierarchyBook.md").unwrap()["noteKind"], "book");
+        assert_eq!(cmd_read(v_str, "Custom/HierarchyOnion.md").unwrap()["noteKind"], "website");
+        assert_eq!(cmd_read(v_str, "Custom/HierarchyGame.md").unwrap()["noteKind"], "game");
+        assert_eq!(cmd_read(v_str, "Custom/HierarchyCalisthenics.md").unwrap()["noteKind"], "exercise");
+        // S1..S3 attach ONLY to `#Stickman-History`, never directly to `#project`
+        assert!(has_edge("tag:project/stickman-history", "10_Projects/S1.md"));
+        assert!(has_edge("tag:project", "tag:project/stickman-history"));
+        assert!(!edges.iter().any(|e| e["source"] == "tag:project" && e["target"].as_str().unwrap_or("").starts_with("10_Projects/")));
+
+        // IELTS/TOEFL attach ONLY to `#Certificate` -> `#English`
+        assert!(has_edge("tag:english/certificate", "40_Academics/IELTS.md"));
+        assert!(!has_edge("tag:english", "40_Academics/IELTS.md"));
+        assert!(has_edge("tag:english", "tag:english/certificate"));
+
+        // 3-level Vocabulary hierarchy: notes -> Book-1 / Core-Vocabulary -> Vocabulary -> English
+        assert!(has_edge("tag:english/vocabulary/book-1", "40_Academics/Book1_Unit01.md"));
+        assert!(has_edge("tag:english/vocabulary/core-vocabulary", "40_Academics/Core_Unit01.md"));
+        assert!(has_edge("tag:english/vocabulary", "tag:english/vocabulary/book-1"));
+        assert!(has_edge("tag:english/vocabulary", "tag:english/vocabulary/core-vocabulary"));
+        assert!(has_edge("tag:english", "tag:english/vocabulary"));
+
+        // noteKind vocabulary check
+        let u1_read = cmd_read(v_str, "40_Academics/Book1_Unit01.md").unwrap();
+        assert_eq!(u1_read["noteKind"], "vocabulary");
+
+        // Cross-folder backlink isolation
+        let b1 = cmd_read(v_str, "Book1/Unit_01.md").unwrap();
+        let b2 = cmd_read(v_str, "Book2/Unit_01.md").unwrap();
+        assert_eq!(b1["backlinks"].as_array().unwrap().len(), 0);
+        assert_eq!(b2["backlinks"].as_array().unwrap().len(), 1);
+        assert_eq!(b2["backlinks"][0]["relPath"], "Notes/Ref.md");
 
         let _ = fs::remove_dir_all(&vault);
     }
@@ -12232,45 +13882,45 @@ mod tests {
         let note_b = "---\ntags: [Books, Reading]\n---\nInline #Books mention.\n";
         fs::write(vault.join("NoteB.md"), note_b).unwrap();
 
-        // Rename Books -> Literature (with subtags)
+        // Rename Books -> literature (lowercase, with subtags)
         let ren = cmd_tag_rename(v_str, "Books", "Literature", true).unwrap();
         assert_eq!(ren["ok"], true);
         assert_eq!(ren["filesUpdated"], 2);
 
         let after_a = fs::read_to_string(vault.join("NoteA.md")).unwrap();
         assert!(after_a.contains("\r\n"));
-        assert!(after_a.contains("  - Literature\r\n"));
-        assert!(after_a.contains("  - Literature/SciFi\r\n"));
-        assert!(after_a.contains("Body #Literature and #Literature/SciFi and `#Books` in code."));
+        assert!(after_a.contains("  - literature\r\n"));
+        assert!(after_a.contains("  - literature/scifi\r\n"));
+        assert!(after_a.contains("Body #literature and #literature/scifi and `#Books` in code."));
         assert!(after_a.contains("#Books inside fence stays untouched"));
         assert!(after_a.contains("https://example.com/#Books stays untouched."));
 
-        // Merge Literature -> Reading (must deduplicate frontmatter tags in BOTH NoteA block list and NoteB inline array!)
+        // Merge literature -> reading (must deduplicate frontmatter tags in BOTH NoteA block list and NoteB inline array!)
         let merged = cmd_tag_rename(v_str, "Literature", "Reading", false).unwrap();
         assert_eq!(merged["ok"], true);
         let after_a_merged = fs::read_to_string(vault.join("NoteA.md")).unwrap();
         assert_eq!(
-            after_a_merged.matches("  - Reading\r\n").count(),
+            after_a_merged.matches("  - reading\r\n").count(),
             1,
             "Block YAML list merge must deduplicate when merged tag precedes existing target tag:\n{}",
             after_a_merged
         );
         let after_b = fs::read_to_string(vault.join("NoteB.md")).unwrap();
-        assert!(after_b.contains("tags: [Reading]\n"));
-        assert!(after_b.contains("Inline #Reading mention."));
+        assert!(after_b.contains("tags: [reading]\n"));
+        assert!(after_b.contains("Inline #reading mention."));
 
         // Remove tag from single note
         let rem = cmd_tag_remove(v_str, "Reading", Some("NoteB.md"), false).unwrap();
         assert_eq!(rem["filesUpdated"], 1);
         let after_rem = fs::read_to_string(vault.join("NoteB.md")).unwrap();
-        assert!(!after_rem.contains("#Reading"));
+        assert!(!after_rem.contains("#reading") && !after_rem.contains("#Reading"));
         assert!(after_rem.contains("tags: []\n"));
 
-        // Create Tag Page MOC
+        // Create Tag Page MOC (lowercase tag name)
         let page = cmd_tag_page(v_str, "Literature/SciFi", None).unwrap();
         assert_eq!(page["created"], true);
-        assert_eq!(page["relPath"], "Tags/Literature - SciFi.md");
-        assert!(vault.join("Tags/Literature - SciFi.md").exists());
+        assert_eq!(page["relPath"], "Tags/literature - scifi.md");
+        assert!(vault.join("Tags/literature - scifi.md").exists());
         let page2 = cmd_tag_page(v_str, "Literature/SciFi", None).unwrap();
         assert_eq!(page2["created"], false);
 
@@ -12292,10 +13942,10 @@ mod tests {
         assert_eq!(r2["filesUpdated"], 1);
 
         let after = fs::read_to_string(vault.join("Edge.md")).unwrap();
-        assert!(after.contains("- Thư-Viện/Tâm-Lý\n"), "Zero-indent YAML + Unicode subtag failed:\n{}", after);
-        assert!(after.contains("- Year2026/goals\n"), "Zero-indent numeric tag failed:\n{}", after);
-        assert!(after.contains("#Thư-Viện/Tâm-Lý"), "Inline Unicode case-insensitive match failed:\n{}", after);
-        assert!(after.contains("#Year2026/goals"), "Inline numeric-prefix tag failed:\n{}", after);
+        assert!(after.contains("- thư-viện/tâm-lý\n"), "Zero-indent YAML + Unicode subtag failed:\n{}", after);
+        assert!(after.contains("- year2026/goals\n"), "Zero-indent numeric tag failed:\n{}", after);
+        assert!(after.contains("#thư-viện/tâm-lý"), "Inline Unicode case-insensitive match failed:\n{}", after);
+        assert!(after.contains("#year2026/goals"), "Inline numeric-prefix tag failed:\n{}", after);
         assert!(after.contains("#123"), "Pure numeric token #123 must remain untouched:\n{}", after);
 
         // Calendar weekStart=sunday check
@@ -12713,6 +14363,229 @@ primaryMuscles:
         let steps = ev["steps"].as_array().unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].as_str().unwrap(), "Brace core and lower under control.");
+
+        let _ = fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn test_local_media_download_protection_and_organize() {
+        let _mock_guard = MOCK_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vault = make_temp_vault("local_media_organize");
+        let mock_dir = make_temp_vault("local_media_mock");
+        let v_str = vault.to_str().unwrap();
+
+        // Valid minimal 1x1 PNG & minimal JPEG SOI+APP0 bytes
+        let valid_png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        ];
+        let valid_jpg: &[u8] = &[
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46,
+            0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+        ];
+        assert_eq!(detect_image_ext(valid_png), Some("png"));
+        assert_eq!(detect_image_ext(valid_jpg), Some("jpg"));
+        assert_eq!(detect_image_ext(b"<!doctype html><html>404</html>"), None);
+
+        fs::write(mock_dir.join("media_cover.png"), valid_png).unwrap();
+        fs::write(mock_dir.join("media_backdrop.jpg"), valid_jpg).unwrap();
+        fs::write(
+            mock_dir.join("book_search.json"),
+            r#"{"docs":[{"key":"/works/OL99W","title":"Hyperion","author_name":["Dan Simmons"],"first_publish_year":1989,"cover_i":12345,"number_of_pages_median":482}]}"#,
+        ).unwrap();
+        fs::write(
+            mock_dir.join("tv_search.json"),
+            r#"[{"show":{"id":909,"name":"Dark","premiered":"2017-12-01","status":"Ended","runtime":60,"genres":["Sci-Fi"],"image":{"original":"https://img.example/dark-cover.png"}}}]"#,
+        ).unwrap();
+
+        unsafe {
+            env::set_var("ALIS_NEXUS_MOCK_API_DIR", mock_dir.to_str().unwrap());
+        }
+
+        // 1. Creating book from API candidate stores cover locally in 90_System/95_Media_Assets/Books/
+        let b_cand = &cmd_search_api(v_str, "book", "Hyperion", 3).unwrap()["results"][0];
+        let b_created = cmd_create_with_candidate(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/Hyperion.md",
+            Some("Hyperion"),
+            "book",
+            Some(&b_cand.to_string()),
+        ).unwrap();
+        let b_cover = b_created["frontmatter"]["cover"].as_str().unwrap_or("");
+        assert!(b_cover.starts_with("[[") && b_cover.ends_with(".png]]"), "Expected wikilink cover, got {}", b_cover);
+        let b_fname = strip_asset_wikilink(b_cover);
+        assert!(
+            vault.join("90_System/95_Media_Assets/Books").join(&b_fname).is_file(),
+            "Expected downloaded cover in 90_System/95_Media_Assets/Books/{}",
+            b_fname
+        );
+        assert!(b_created["dossier"]["posterUrl"].as_str().unwrap_or("").starts_with("file://"));
+
+        // 2. Syncing TV note with existing local cover MUST preserve local cover (never overwrite with http URL)
+        fs::create_dir_all(vault.join("90_System/95_Media_Assets/TV_Series")).unwrap();
+        fs::write(vault.join("90_System/95_Media_Assets/TV_Series/dark-local.png"), valid_png).unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/25_Media_Tracker/TV_Series/Dark.md",
+            "---\ncategories:\n  - \"[[TV Series]]\"\ntitle: Dark\ncover: \"[[dark-local.png]]\"\n---\n\nNotes.\n",
+        ).unwrap();
+        let tv_synced = cmd_sync_api(v_str, "20_Personal_Life/25_Media_Tracker/TV_Series/Dark.md", "tv").unwrap();
+        assert_eq!(tv_synced["frontmatter"]["cover"].as_str(), Some("[[dark-local.png]]"));
+        assert!(tv_synced["frontmatter"].get("poster").is_none(), "Must not add redundant poster key");
+
+        // 3. Remote URL in existing Book + loose image in Books/ + Base Place attachment in 96_Auto_Attachments
+        fs::create_dir_all(vault.join("20_Personal_Life/24_Book_Tracker/Books")).unwrap();
+        fs::write(vault.join("20_Personal_Life/24_Book_Tracker/Books/LooseCover.png"), valid_png).unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/LooseBook.md",
+            "---\nTitle: LooseBook\nCover: \"[[LooseCover.png]]\"\n---\n",
+        ).unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/Gilgamesh.md",
+            "---\nTitle: Gilgamesh\nCover: \"https://covers.openlibrary.org/b/id/107543-L.jpg\"\n---\n",
+        ).unwrap();
+        fs::create_dir_all(vault.join("90_System/96_Auto_Attachments")).unwrap();
+        fs::write(vault.join("90_System/96_Auto_Attachments/NuiCheck.png"), valid_png).unwrap();
+        fs::write(vault.join("90_System/96_Auto_Attachments/StudyNote.png"), valid_png).unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/23_Places/Tourist/Nui.md",
+            "---\ncategories:\n  - \"[[Places]]\"\ncover: \"[[NuiCheck.png]]\"\n---\n",
+        ).unwrap();
+        cmd_write(
+            v_str,
+            "40_Academics/Study.md",
+            "# Study\n![[StudyNote.png]]\n",
+        ).unwrap();
+
+        let loc_res = cmd_localize_media(v_str, None, true).unwrap();
+        assert_eq!(loc_res["ok"], Value::Bool(true));
+        assert!(loc_res["localizedNotes"].as_u64().unwrap() >= 1);
+        assert!(loc_res["organizedFiles"].as_u64().unwrap() >= 2);
+        assert!(vault.join("90_System/95_Media_Assets/Books/LooseCover.png").is_file());
+        assert!(!vault.join("20_Personal_Life/24_Book_Tracker/Books/LooseCover.png").exists());
+        assert!(vault.join("90_System/95_Media_Assets/Places/NuiCheck.png").is_file());
+        assert!(!vault.join("90_System/96_Auto_Attachments/NuiCheck.png").exists());
+        // Non-Base academic attachment stays untouched!
+        assert!(vault.join("90_System/96_Auto_Attachments/StudyNote.png").is_file());
+        let g_after = cmd_read(v_str, "20_Personal_Life/24_Book_Tracker/Books/Gilgamesh.md").unwrap();
+        assert!(g_after["dossier"]["posterUrl"].as_str().unwrap_or("").starts_with("file://"));
+
+        unsafe {
+            env::remove_var("ALIS_NEXUS_MOCK_API_DIR");
+        }
+        let _ = fs::remove_dir_all(&vault);
+        let _ = fs::remove_dir_all(&mock_dir);
+    }
+
+    #[test]
+    fn round2_url_encoding_query_tags_frontmatter_collision_and_serve_read() {
+        let vault = env::temp_dir().join(format!("alis-nexus-r2-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&vault);
+        fs::create_dir_all(&vault).unwrap();
+        let v_str = vault.to_str().unwrap();
+
+        // 1. P1-13: Percent-encoded fileUrl for PDF/Image with # and ?
+        fs::write(vault.join("Chart #1?.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let img_doc = cmd_read(v_str, "Chart #1?.png").unwrap();
+        let img_url = img_doc["fileUrl"].as_str().unwrap();
+        assert!(img_url.contains("%23") && img_url.contains("%3F"), "fileUrl must encode # and ?: {img_url}");
+
+        // 2. P1-16: Anchor links do not create tags; nested YAML keys do not overwrite top-level keys
+        let tags = extract_tags_from_line("See [Jump](#section-1) and (#real-tag) and #top-tag");
+        assert_eq!(tags, vec!["real-tag".to_string(), "top-tag".to_string()]);
+        let fm_lines: Vec<String> = [
+            "---",
+            "title: Top Title",
+            "Status: Active",
+            "config:",
+            "  title: Nested Should Not Overwrite",
+            "  nestedKey: ignored",
+            "tags:",
+            "  - alpha",
+            "---",
+            "Body",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (fm, fm_tags, _, _) = parse_frontmatter(&fm_lines);
+        assert_eq!(fm.get("title").map(String::as_str), Some("Top Title"));
+        assert!(!fm.contains_key("nestedkey"));
+        assert_eq!(fm_tags, vec!["alpha".to_string()]);
+
+        // 3. P1-14: Case-insensitive contains & lowercased frontmatter lookup keys in query
+        cmd_write(
+            v_str,
+            "Notes/ItemA.md",
+            "---\nStatus: InProgress\nCategory: AlphaGroup\nPriority: 2\n---\nBody\n",
+        )
+        .unwrap();
+        let q = cmd_query(
+            v_str,
+            None,
+            None,
+            &["Status contains PROG".to_string()],
+            Some("Priority:asc"),
+            Some("Category"),
+            100,
+        )
+        .unwrap();
+        assert_eq!(q["total"], json!(1));
+        assert_eq!(q["groups"][0]["value"], json!("AlphaGroup"));
+        assert_eq!(q["groups"][0]["count"], json!(1));
+
+        // 4. P1-15: Collision-resolved localize-media --organize rewrites frontmatter & protects non-base ![[...]]
+        fs::create_dir_all(vault.join("90_System/95_Media_Assets/Books")).unwrap();
+        fs::write(vault.join("90_System/95_Media_Assets/Books/dup.png"), b"existing-different-bytes").unwrap();
+        fs::create_dir_all(vault.join("90_System/96_Auto_Attachments")).unwrap();
+        fs::write(vault.join("90_System/96_Auto_Attachments/dup.png"), b"new-book-bytes").unwrap();
+        fs::write(vault.join("90_System/96_Auto_Attachments/shared.png"), b"shared-bytes").unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/OldOrganizedBook.md",
+            "---\ntitle: OldOrganizedBook\ncover: \"90_System/95_Media_Assets/Books/dup.png\"\n---\n",
+        )
+        .unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/CollideBook.md",
+            "---\ntitle: CollideBook\ncover: \"[[dup.png]]\"\n---\n",
+        )
+        .unwrap();
+        cmd_write(
+            v_str,
+            "20_Personal_Life/24_Book_Tracker/Books/SharedBook.md",
+            "---\ntitle: SharedBook\ncover: \"[[shared.png]]\"\n---\n",
+        )
+        .unwrap();
+        cmd_write(
+            v_str,
+            "40_Academics/Other.md",
+            "Look at ![alt](shared.png)\n",
+        )
+        .unwrap();
+        let org = cmd_localize_media(v_str, None, true).unwrap();
+        assert_eq!(org["ok"], json!(true));
+        assert!(vault.join("90_System/95_Media_Assets/Books/dup-2.png").is_file());
+        let book_raw = fs::read_to_string(vault.join("20_Personal_Life/24_Book_Tracker/Books/CollideBook.md")).unwrap();
+        assert!(book_raw.contains("dup-2.png"), "Frontmatter must point to collision-resolved dup-2.png: {book_raw}");
+        let old_book_raw = fs::read_to_string(vault.join("20_Personal_Life/24_Book_Tracker/Books/OldOrganizedBook.md")).unwrap();
+        assert!(old_book_raw.contains("90_System/95_Media_Assets/Books/dup.png") && !old_book_raw.contains("dup-2.png"), "Already-organized explicit 95_Media_Assets cover must not be rewritten on collision: {old_book_raw}");
+        assert!(vault.join("90_System/96_Auto_Attachments/shared.png").is_file(), "Non-base ![](shared.png) must stay in Auto_Attachments");
+
+        // 5. P2-2: serve.rs cached `read` reads fresh file content while reusing snapshot
+        let mut cache = serve::ServeCache::default();
+        let req1 = json!({"id": 1, "args": ["scan", "--vault", v_str]}).to_string();
+        assert_eq!(serve::handle_serve_line_with_cache(&req1, &mut cache)["ok"], json!(true));
+        let req_read = json!({"id": 2, "args": ["read", "--vault", v_str, "--path", "Notes/ItemA.md"]}).to_string();
+        let read_res = serve::handle_serve_line_with_cache(&req_read, &mut cache);
+        assert_eq!(read_res["ok"], json!(true));
+        assert_eq!(read_res["result"]["relPath"], json!("Notes/ItemA.md"));
 
         let _ = fs::remove_dir_all(&vault);
     }

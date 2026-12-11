@@ -29,12 +29,13 @@ border.color: root.borderAccent
 clip: true
 
 Image {
+readonly property string rawUrl: String(root.dossier.backdropUrl || root.dossier.posterUrl || "")
 anchors.fill: parent
-source: visible ? String(root.dossier.backdropUrl || root.dossier.posterUrl || "") : ""
+visible: rawUrl.length > 0
+source: parent.visible ? rawUrl : ""
 sourceSize: Qt.size(960, 540)
 fillMode: Image.PreserveAspectCrop
 opacity: status === Image.Ready ? 0.18 : 0.0
-visible: String(source).length > 0
 asynchronous: true
 cache: false
 }
@@ -61,7 +62,7 @@ GridLayout {
     id: dossierHeroGrid
     Layout.fillWidth: true
     Layout.minimumWidth: 0
-    columns: width >= 600 ? 3 : 1
+    columns: width >= 540 ? 2 : 1
     columnSpacing: 18
     rowSpacing: 14
 
@@ -80,13 +81,14 @@ GridLayout {
 
         Image {
             id: dossierPosterImg
+            readonly property string rawUrl: String(root.dossier.posterUrl ?? "")
             anchors.fill: parent
-            source: visible ? String(root.dossier.posterUrl ?? "") : ""
+            visible: rawUrl.length > 0
+            source: parent.visible ? rawUrl : ""
             sourceSize: Qt.size(540, 800)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: false
-            visible: String(source).length > 0
         }
 
         Text {
@@ -185,10 +187,11 @@ GridLayout {
 
             Item { Layout.fillWidth: true }
 
-            // Interactive Auto-Extract / API Fetch button for Media, Games, Books, Places
+            // Failure-only fallback retry button when auto-sync on note open fails
             Rectangle {
                 objectName: "nexusDossierSyncApiButton"
-                visible: root.noteKind === "movie" || root.noteKind === "tvseries" || root.noteKind === "game" || root.noteKind === "book" || root.noteKind === "place"
+                visible: (root.noteKind === "movie" || root.noteKind === "tvseries" || root.noteKind === "game" || root.noteKind === "book" || root.noteKind === "place")
+                    && Boolean(root.service?.metadataSyncFailedByPath?.[String(root.doc?.relPath ?? "")])
                 radius: 5
                 color: apiFetchHover.containsMouse ? root.cardHoverBg : root.cardRaisedBg
                 border.width: 1
@@ -282,8 +285,10 @@ GridLayout {
 
         // Plot / Description callout inside Hero (matching Media.html / Book.html)
         Rectangle {
+            id: nexusDossierSynopsisBox
             objectName: "nexusDossierSynopsisBox"
-            visible: String(root.dossier.plot ?? root.doc?.frontmatter?.plot ?? root.doc?.frontmatter?.description ?? "").length > 0
+            readonly property string cleanPlotText: String(root.dossier.plot ?? root.doc?.frontmatter?.plot ?? root.doc?.frontmatter?.description ?? "").replace(/<!--[\s\S]*?-->/g, "").trim()
+            visible: nexusDossierSynopsisBox.cleanPlotText.length > 0
             Layout.fillWidth: true
             implicitHeight: plotTxt.implicitHeight + 16
             radius: 6
@@ -307,7 +312,7 @@ GridLayout {
                 anchors.rightMargin: 10
                 anchors.topMargin: 8
                 anchors.bottomMargin: 8
-                text: String(root.dossier.plot ?? root.doc?.frontmatter?.plot ?? root.doc?.frontmatter?.description ?? "")
+                text: nexusDossierSynopsisBox.cleanPlotText
                 font.family: root.serifFontFamily
                 font.pixelSize: 12
                 font.italic: true
@@ -335,7 +340,17 @@ GridLayout {
                 }
                 delegate: Rectangle {
                     required property string modelData
-                    readonly property bool active: String(root.dossier.status ?? "").toLowerCase() === modelData.toLowerCase()
+                    readonly property string _normStatus: {
+                        const s = String(root.dossier.status ?? "").trim().toLowerCase().replace(/[_-]+/g, " ");
+                        if (s === "currently reading" || s === "in progress" || s === "current")
+                            return "reading";
+                        if (s === "finished" || s === "done" || s === "read")
+                            return root.noteKind === "book" ? "completed" : s;
+                        if (s === "want to read" || s === "unread" || s === "backlog")
+                            return root.noteKind === "book" ? "to read" : s;
+                        return s;
+                    }
+                    readonly property bool active: _normStatus === modelData.toLowerCase()
                                                    || ((modelData === "Watched" || modelData === "Finished") && Boolean(root.dossier.watched))
                                                    || (modelData === "Visited" && Boolean(root.dossier.visited))
                     radius: 5
@@ -532,177 +547,6 @@ GridLayout {
             }
         }
     }
-
-    // Right Hero Aside Card: Book READING LOG (`Book.html`)
-    Rectangle {
-        objectName: "nexusBookReadingCard"
-        Layout.fillWidth: dossierHeroGrid.columns === 1
-        Layout.minimumWidth: 0
-        visible: root.noteKind === "book"
-        Layout.preferredWidth: 245
-        Layout.alignment: Qt.AlignTop
-        implicitHeight: bookReadingAsideCol.implicitHeight + 24
-        radius: 8
-        color: root.cardSubtleBg
-        border.width: 1
-        border.color: root.borderSubtle
-
-        ColumnLayout {
-            id: bookReadingAsideCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 12
-            spacing: 8
-
-            RowLayout {
-                Layout.fillWidth: true
-                Text {
-                    text: "READING LOG"
-                    font.family: Appearance.font.family.monospace
-                    font.pixelSize: 9
-                    font.weight: Font.Bold
-                    font.letterSpacing: 1.4
-                    color: root.accentColor
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    text: String(root.dossier.status || "Queued")
-                    font.family: Appearance.font.family.monospace
-                    font.pixelSize: 9
-                    color: root.accentColor
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                readonly property int curP: Number(root.dossier.currentPage ?? 0)
-                readonly property int totP: Math.max(1, Number(root.dossier.pages ?? 1))
-                readonly property int pctVal: Number(root.dossier.pages ?? 0) > 0 ? Math.min(100, Math.round((curP / totP) * 100)) : 0
-                Text {
-                    text: parent.pctVal + "%"
-                    font.family: root.serifFontFamily
-                    font.pixelSize: 26
-                    font.weight: Font.Bold
-                    color: root.accentColor
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    text: parent.curP + " / " + Number(root.dossier.pages ?? 0) + " pages"
-                    font.family: Appearance.font.family.monospace
-                    font.pixelSize: 10
-                    color: root.textSecondary
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 6
-                radius: 3
-                color: root.cardDeepBg
-                Rectangle {
-                    readonly property real pct: Math.max(0, Math.min(1, Number(root.dossier.currentPage ?? 0) / Math.max(1, Number(root.dossier.pages ?? 1))))
-                    width: parent.width * pct
-                    height: parent.height
-                    radius: 3
-                    color: root.accentColor
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                Rectangle {
-                    radius: 4
-                    color: root.cardRaisedBg
-                    border.width: 1
-                    border.color: root.borderSubtle
-                    implicitWidth: 42
-                    implicitHeight: 20
-                    Text { anchors.centerIn: parent; text: "-10p"; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: root.textSecondary }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (!root.service)
-                                return;
-                            const cur = Number(root.dossier.currentPage ?? 0);
-                            root.service.updateNoteFrontmatter({ "CurrentPage": Math.max(0, cur - 10) });
-                        }
-                    }
-                }
-                Rectangle {
-                    radius: 4
-                    color: root.cardRaisedBg
-                    border.width: 1
-                    border.color: root.borderSubtle
-                    implicitWidth: 42
-                    implicitHeight: 20
-                    Text { anchors.centerIn: parent; text: "+10p"; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: root.textPrimary }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (!root.service)
-                                return;
-                            const cur = Number(root.dossier.currentPage ?? 0);
-                            const tot = Number(root.dossier.pages ?? 9999);
-                            root.service.updateNoteFrontmatter({ "CurrentPage": Math.min(tot > 0 ? tot : 9999, cur + 10) });
-                        }
-                    }
-                }
-                Item { Layout.fillWidth: true }
-            }
-
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 8
-                rowSpacing: 6
-
-                Repeater {
-                    model: {
-                        const fm = root.doc?.frontmatter ?? ({});
-                        return [
-                            { label: "STARTED", val: String(fm.startDate || fm["Date Started"] || fm.started || "—") },
-                            { label: "FINISHED", val: String(fm.finishDate || fm["Date Finished"] || fm.finished || "—") },
-                            { label: "RATING", val: String(root.dossier.rating || fm.Rating || fm.rating || "—") },
-                            { label: "ISBN", val: String(root.dossier.isbn || fm.ISBN || fm.isbn || "—") }
-                        ];
-                    }
-                    delegate: Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: 36
-                        radius: 5
-                        color: root.cardRaisedBg
-                        border.width: 1
-                        border.color: root.borderSubtle
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 5
-                            spacing: 1
-                            Text {
-                                text: modelData.label
-                                font.family: Appearance.font.family.monospace
-                                font.pixelSize: 8
-                                color: root.textMuted
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData.val
-                                font.pixelSize: 10
-                                font.weight: Font.DemiBold
-                                color: root.textPrimary
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 }
 }
@@ -724,7 +568,11 @@ Layout.fillWidth: true
 Rectangle {
 id: dossierLeftCard
 objectName: "nexusDossierLeftCard"
-readonly property int minNoteCardHeight: Math.max(200, Math.min(340, root.minDocumentSurfaceHeight - dossierBannerCard.implicitHeight - 24))
+readonly property int minNoteCardHeight: Math.max(
+    320,
+    root.minDocumentSurfaceHeight - dossierBannerCard.implicitHeight - (root ? root.sectionSpacing : 14) - 20,
+    dossierBodyGrid.columns === 2 ? dossierRightColumn.implicitHeight : 0
+)
 Layout.fillWidth: true
 Layout.preferredWidth: 620
 Layout.minimumWidth: 0
@@ -888,7 +736,7 @@ ColumnLayout {
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: "Use Sync TMDB/OMDb in the header to populate media trailers & metadata."
+                    text: "Metadata syncs automatically when opening this note."
                     font.pixelSize: 11
                     font.italic: true
                     color: root.textMuted
@@ -944,7 +792,7 @@ ColumnLayout {
         objectName: "nexusDossierBodyReadingArea"
         visible: !root.editingNoteBody && (!(root.noteKind === "movie" || root.noteKind === "tvseries") || root.mediaActiveTab === "journal")
         Layout.fillWidth: true
-        implicitHeight: Math.max(160, dossierLeftCard.minNoteCardHeight - 96, dossierReadingBlocksCol.implicitHeight + 12)
+        implicitHeight: Math.max(220, dossierLeftCard.minNoteCardHeight - 84, dossierReadingBlocksCol.implicitHeight + 12)
 
         ColumnLayout {
             id: dossierReadingBlocksCol
@@ -1120,15 +968,191 @@ ColumnLayout {
 }
 }
 
-// Right Column: YOUR LOG (`Media.html`), EDITION DETAILS + NOTEBOOK MAP (`Book.html`), Coordinates (`Places`)
-Rectangle {
-id: dossierRightCard
-objectName: "nexusDossierRightCard"
+// Right Column: Standalone Book READING LOG card (above Edition Details) + YOUR LOG / EDITION DETAILS / NOTEBOOK MAP
+ColumnLayout {
+id: dossierRightColumn
 Layout.preferredWidth: 285
 Layout.fillWidth: dossierBodyGrid.columns === 1
 Layout.minimumWidth: 0
 Layout.maximumWidth: dossierBodyGrid.columns === 1 ? Infinity : 325
 Layout.alignment: Qt.AlignTop
+spacing: 14
+
+Rectangle {
+id: bookReadingCard
+objectName: "nexusBookReadingCard"
+visible: root.noteKind === "book"
+Layout.fillWidth: true
+Layout.minimumWidth: 0
+implicitHeight: bookReadingAsideCol.implicitHeight + 28
+radius: 9
+color: root.cardBg
+border.width: 1
+border.color: root.borderSubtle
+
+ColumnLayout {
+    id: bookReadingAsideCol
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.top: parent.top
+    anchors.margins: 14
+    spacing: 8
+
+    RowLayout {
+        Layout.fillWidth: true
+        Text {
+            text: "READING LOG"
+            font.pixelSize: 10
+            font.weight: Font.Bold
+            font.letterSpacing: 1.4
+            color: root.accentColor
+        }
+        Item { Layout.fillWidth: true }
+        Text {
+            text: String(root.dossier.status || "Queued")
+            font.family: Appearance.font.family.monospace
+            font.pixelSize: 9
+            color: root.accentColor
+        }
+    }
+
+    OrnamentalDivider {}
+
+    RowLayout {
+        Layout.fillWidth: true
+        readonly property int curP: Number(root.dossier.currentPage ?? 0)
+        readonly property int totP: Math.max(1, Number(root.dossier.pages ?? 1))
+        readonly property int pctVal: Number(root.dossier.pages ?? 0) > 0 ? Math.min(100, Math.round((curP / totP) * 100)) : 0
+        Text {
+            text: parent.pctVal + "%"
+            font.family: root.serifFontFamily
+            font.pixelSize: 26
+            font.weight: Font.Bold
+            color: root.accentColor
+        }
+        Item { Layout.fillWidth: true }
+        Text {
+            text: parent.curP + " / " + Number(root.dossier.pages ?? 0) + " pages"
+            font.family: Appearance.font.family.monospace
+            font.pixelSize: 10
+            color: root.textSecondary
+        }
+    }
+
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 6
+        radius: 3
+        color: root.cardDeepBg
+        Rectangle {
+            readonly property real pct: Math.max(0, Math.min(1, Number(root.dossier.currentPage ?? 0) / Math.max(1, Number(root.dossier.pages ?? 1))))
+            width: parent.width * pct
+            height: parent.height
+            radius: 3
+            color: root.accentColor
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        Rectangle {
+            radius: 4
+            color: root.cardRaisedBg
+            border.width: 1
+            border.color: root.borderSubtle
+            implicitWidth: 42
+            implicitHeight: 20
+            Text { anchors.centerIn: parent; text: "-10p"; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: root.textSecondary }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (!root.service)
+                        return;
+                    const cur = Number(root.dossier.currentPage ?? 0);
+                    root.service.updateNoteFrontmatter({ "CurrentPage": Math.max(0, cur - 10) });
+                }
+            }
+        }
+        Rectangle {
+            radius: 4
+            color: root.cardRaisedBg
+            border.width: 1
+            border.color: root.borderSubtle
+            implicitWidth: 42
+            implicitHeight: 20
+            Text { anchors.centerIn: parent; text: "+10p"; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: root.textPrimary }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (!root.service)
+                        return;
+                    const cur = Number(root.dossier.currentPage ?? 0);
+                    const tot = Number(root.dossier.pages ?? 9999);
+                    root.service.updateNoteFrontmatter({ "CurrentPage": Math.min(tot > 0 ? tot : 9999, cur + 10) });
+                }
+            }
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    GridLayout {
+        Layout.fillWidth: true
+        columns: 2
+        columnSpacing: 8
+        rowSpacing: 6
+
+        Repeater {
+            model: {
+                const fm = root.doc?.frontmatter ?? ({});
+                return [
+                    { label: "STARTED", val: String(fm.startdate || fm.startDate || fm["date started"] || fm["Date Started"] || fm.started || "—") },
+                    { label: "FINISHED", val: String(fm.finishdate || fm.finishDate || fm["date finished"] || fm["Date Finished"] || fm.finished || "—") },
+                    { label: "RATING", val: String(root.dossier.rating || fm.rating || fm.Rating || "—") },
+                    { label: "ISBN", val: String(root.dossier.isbn || fm.isbn || fm.ISBN || "—") }
+                ];
+            }
+            delegate: Rectangle {
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: 5
+                color: root.cardRaisedBg
+                border.width: 1
+                border.color: root.borderSubtle
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 5
+                    spacing: 1
+                    Text {
+                        text: modelData.label
+                        font.family: Appearance.font.family.monospace
+                        font.pixelSize: 8
+                        color: root.textMuted
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.val
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        color: root.textPrimary
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+    }
+}
+}
+
+Rectangle {
+id: dossierRightCard
+objectName: "nexusDossierRightCard"
+Layout.fillWidth: true
+Layout.minimumWidth: 0
 implicitHeight: dossierRightCol.implicitHeight + 28
 radius: 9
 color: root.cardBg
@@ -1315,7 +1339,7 @@ ColumnLayout {
             addRow("Platform", root.dossier.platform || fm.platforms);
             addRow("Location", root.dossier.location || fm.city || fm.country);
             addRow("Runtime", fm.runtime || fm.length);
-            addRow("Released", root.dossier.year || fm.year || fm.released || fm.publishDate);
+            addRow("Released", root.dossier.year || fm.year || fm.released || fm.publishdate || fm.publishDate);
             addRow("URL", root.dossier.url || fm.url || fm.url_onion);
             return rows;
         }
@@ -1392,6 +1416,7 @@ ColumnLayout {
             }
         }
     }
+}
 }
 }
 }

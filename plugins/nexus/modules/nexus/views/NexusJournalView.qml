@@ -296,10 +296,12 @@ Rectangle {
                         model: (root.jPlannerRows ?? []).slice(0, 6)
                         delegate: RowLayout {
                             required property var modelData
-                            readonly property string timeStr: Array.isArray(modelData)
+                            readonly property bool _isSeq: Array.isArray(modelData)
+                                || (modelData !== null && modelData !== undefined && typeof modelData.length === "number" && modelData.time === undefined && modelData.activity === undefined)
+                            readonly property string timeStr: _isSeq
                                 ? String(modelData[0] ?? "")
                                 : String(modelData?.time ?? modelData?.slot ?? "")
-                            readonly property string activityStr: root.stripPlainMarkdown(Array.isArray(modelData)
+                            readonly property string activityStr: root.stripPlainMarkdown(_isSeq
                                 ? String(modelData[1] ?? "")
                                 : String(modelData?.activity ?? modelData?.title ?? modelData?.text ?? ""))
                             Layout.fillWidth: true
@@ -379,16 +381,18 @@ Rectangle {
                             required property var modelData
                             required property int index
                             objectName: "nexusJournalTrainingRow_" + String(index)
-                            readonly property string exName: root.stripPlainMarkdown(Array.isArray(modelData)
+                            readonly property bool _isSeq: Array.isArray(modelData)
+                                || (modelData !== null && modelData !== undefined && typeof modelData.length === "number" && modelData.exercise === undefined && modelData.name === undefined)
+                            readonly property string exName: root.stripPlainMarkdown(_isSeq
                                 ? String(modelData[0] ?? "")
                                 : String(modelData?.exercise ?? modelData?.name ?? ""))
-                            readonly property string exReps: Array.isArray(modelData)
+                            readonly property string exReps: _isSeq
                                 ? String(modelData[1] ?? "")
                                 : String(modelData?.reps ?? "")
-                            readonly property string exSets: Array.isArray(modelData)
+                            readonly property string exSets: _isSeq
                                 ? String(modelData[2] ?? "")
                                 : String(modelData?.sets ?? "")
-                            readonly property string exEquip: root.stripPlainMarkdown(Array.isArray(modelData)
+                            readonly property string exEquip: root.stripPlainMarkdown(_isSeq
                                 ? String(modelData[3] ?? "")
                                 : String(modelData?.equipment ?? ""))
                             readonly property string setsRepsLabel: {
@@ -480,13 +484,15 @@ Rectangle {
                             required property var modelData
                             required property int index
                             objectName: "nexusJournalCardioRow_" + String(index)
-                            readonly property string cardioName: root.stripPlainMarkdown(Array.isArray(modelData)
+                            readonly property bool _isSeq: Array.isArray(modelData)
+                                || (modelData !== null && modelData !== undefined && typeof modelData.length === "number" && modelData.exercise === undefined && modelData.activity === undefined && modelData.name === undefined)
+                            readonly property string cardioName: root.stripPlainMarkdown(_isSeq
                                 ? String(modelData[0] ?? "")
                                 : String(modelData?.exercise ?? modelData?.activity ?? modelData?.name ?? ""))
-                            readonly property string cardioDuration: Array.isArray(modelData)
+                            readonly property string cardioDuration: _isSeq
                                 ? String(modelData[1] ?? "")
                                 : String(modelData?.duration ?? "")
-                            readonly property string cardioIntensity: Array.isArray(modelData)
+                            readonly property string cardioIntensity: _isSeq
                                 ? String(modelData[2] ?? "")
                                 : String(modelData?.intensity ?? "")
                             Layout.fillWidth: true
@@ -1085,7 +1091,7 @@ GridLayout {
                 Layout.fillWidth: true
                 spacing: 5
                 Repeater {
-                    model: (root.doc?.tags ?? []).length > 0 ? root.doc.tags : ["Daily-notes"]
+                    model: (root.doc?.tags ?? []).length > 0 ? root.doc.tags : ["daily-notes"]
                     delegate: Rectangle {
                         required property string modelData
                         objectName: "nexusJournalTagChip"
@@ -1098,7 +1104,7 @@ GridLayout {
                         Text {
                             id: jTagTxt
                             anchors.centerIn: parent
-                            text: "#" + modelData.replace(/^#+/, "")
+                            text: "#" + modelData.replace(/^#+/, "").toLowerCase()
                             font.pixelSize: 9
                             color: root.accentColor
                         }

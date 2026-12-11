@@ -21,6 +21,19 @@ SettingsCardSection {
         : root.settingsView === "quicknotes" ? Translation.tr("Quick Notes")
         : Translation.tr("To-do & Quick Notes")
 
+    function _step(baseColor: color, steps: int): color {
+        const c = Qt.color(baseColor)
+        const stepUnit = c.hslLightness > 0.86 ? -0.022 : 0.022
+        return ColorUtils.tonalStep(c, steps * stepUnit)
+    }
+
+    readonly property color _baseSurface: Appearance.colors.colLayer1Base ?? Appearance.colors.colLayer1
+    readonly property color _tonalCard: _step(_baseSurface, 1)
+    readonly property color _tonalSubCard: _step(_baseSurface, 2)
+    readonly property color _tonalHover: _step(_baseSurface, 3)
+    readonly property color _accentBadgeBg: ColorUtils.mix(Appearance.colors.colPrimary, _tonalSubCard, 0.22)
+    readonly property color _accentBadgeFg: ColorUtils.ensureReadable(Appearance.colors.colPrimary, _tonalSubCard, 4.8)
+
     GridLayout {
         Layout.fillWidth: true
         columns: root.settingsView === "all" && width >= 620 ? 2 : 1
@@ -35,136 +48,60 @@ SettingsCardSection {
 
             ContentSubsection {
                 title: Translation.tr("To-do")
-                tooltip: Translation.tr("Choose the task store; your Alis backup is preserved.")
+                tooltip: Translation.tr("Tasks are stored natively inside your Nexus vault.")
 
-                RowLayout {
+                Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    spacing: 10
+                    implicitHeight: storedRow.implicitHeight + 14
+                    radius: Appearance.rounding.small
+                    color: root._tonalCard
 
-                    MaterialSymbol {
-                        Layout.alignment: Qt.AlignVCenter
-                        text: Todo.backend === "nexus" ? "description" : "database"
-                        iconSize: 20
-                        color: Appearance.colors.colPrimary
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
+                    RowLayout {
+                        id: storedRow
+                        anchors.fill: parent
+                        anchors.margins: 7
                         Layout.minimumWidth: 0
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 2
+                        spacing: 10
 
-                        StyledText {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: Todo.backend === "nexus"
-                                ? Translation.tr("Nexus is canonical")
-                                : Translation.tr("Alis internal Todo is canonical")
-                            color: Appearance.colors.colOnSurface
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
-
-                        StyledText {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: (Todo.list?.length ?? 0) + " " + Translation.tr("tasks") + " · " + Todo.sourceLabel
-                            color: Appearance.colors.colSubtext
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    RippleButton {
-                        visible: Todo.backend !== "nexus" && !Todo.nexusSetupActive
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.preferredWidth: todoPrepareRow.implicitWidth + 24
-                        implicitHeight: 34
-                        buttonRadius: Appearance.rounding.small
-                        colBackground: Appearance.colors.colLayer1
-                        colBackgroundHover: Appearance.colors.colLayer1Hover
-                        onClicked: Todo.beginNexusSetup()
-
-                        contentItem: RowLayout {
-                            id: todoPrepareRow
-                            anchors.centerIn: parent
-                            spacing: 6
+                        Rectangle {
+                            Layout.alignment: Qt.AlignVCenter
+                            width: 30
+                            height: 30
+                            radius: 8
+                            color: root._accentBadgeBg
                             MaterialSymbol {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: "settings"
-                                iconSize: 16
-                                color: Appearance.colors.colPrimary
+                                anchors.centerIn: parent
+                                text: "description"
+                                iconSize: 17
+                                color: root._accentBadgeFg
                             }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 2
+
                             StyledText {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: Translation.tr("Prepare Nexus")
-                                color: Appearance.colors.colOnLayer1
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: Translation.tr("Stored in Nexus")
+                                color: Appearance.colors.colOnSurface
                                 font.pixelSize: Appearance.font.pixelSize.small
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
                             }
-                        }
-                    }
 
-                    RippleButton {
-                        visible: Todo.backend !== "nexus" && Todo.nexusSetupActive
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.preferredWidth: todoCancelSetupRow.implicitWidth + 24
-                        implicitHeight: 34
-                        buttonRadius: Appearance.rounding.small
-                        colBackground: Appearance.colors.colLayer1
-                        colBackgroundHover: Appearance.colors.colLayer1Hover
-                        onClicked: Todo.cancelNexusSetup()
-
-                        contentItem: RowLayout {
-                            id: todoCancelSetupRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            MaterialSymbol {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: "close"
-                                iconSize: 16
+                            StyledText {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: (Todo.list?.length ?? 0) + " " + Translation.tr("tasks") + " · " + Todo.sourceLabel
                                 color: Appearance.colors.colOnSurfaceVariant
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                elide: Text.ElideRight
                             }
-                            StyledText {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: Translation.tr("Cancel setup")
-                                color: Appearance.colors.colOnLayer1
-                                font.pixelSize: Appearance.font.pixelSize.small
-                            }
-                        }
-                    }
-
-                    RippleButton {
-                        visible: Todo.backend === "nexus"
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.preferredWidth: todoRollbackRow.implicitWidth + 24
-                        implicitHeight: 34
-                        buttonRadius: Appearance.rounding.small
-                        colBackground: Appearance.colors.colLayer1
-                        colBackgroundHover: Appearance.colors.colLayer1Hover
-                        onClicked: Todo.reactivateInternal()
-
-                        contentItem: RowLayout {
-                            id: todoRollbackRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            MaterialSymbol {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: "undo"
-                                iconSize: 16
-                                color: Appearance.colors.colPrimary
-                            }
-                            StyledText {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: Translation.tr("Use Alis")
-                                color: Appearance.colors.colOnLayer1
-                                font.pixelSize: Appearance.font.pixelSize.small
-                            }
-                        }
-
-                        StyledToolTip {
-                            text: Translation.tr("Restore the preserved Alis store.")
                         }
                     }
                 }
@@ -210,25 +147,36 @@ SettingsCardSection {
                             return folder.length > 0 ? folder + "/" + format : format
                         }
                         background: Rectangle {
-                            color: Appearance.colors.colLayer1
+                            color: root._tonalCard
                             radius: Appearance.rounding.small
-                            border.width: todoMarkdownNotePattern.activeFocus ? 2 : 1
-                            border.color: todoMarkdownNotePattern.activeFocus
-                                ? Appearance.colors.colPrimary
-                                : Appearance.colors.colLayer0Border
+                            border.width: todoMarkdownNotePattern.activeFocus ? 2 : 0
+                            border.color: Appearance.colors.colPrimary
                         }
                         onEditingFinished: {
                             let value = text.trim().replace(/^\/+|\/+$/g, "")
                             if (value.length === 0)
                                 return
-                            const slash = value.lastIndexOf("/")
-                            const folder = slash >= 0 ? value.slice(0, slash) : ""
-                            const format = slash >= 0 ? value.slice(slash + 1) : value
+                            const parts = value.split("/").filter(seg => seg.length > 0)
+                            const dateTokenRe = /YYYY|MM|DD|dd|ww|Qo|\[/
+                            const firstTokenIdx = parts.findIndex(seg => dateTokenRe.test(seg))
+                            let folder = ""
+                            let format = ""
+                            if (firstTokenIdx === 0) {
+                                folder = ""
+                                format = parts.join("/")
+                            } else if (firstTokenIdx > 0) {
+                                folder = parts.slice(0, firstTokenIdx).join("/")
+                                format = parts.slice(firstTokenIdx).join("/")
+                            } else {
+                                const slash = value.lastIndexOf("/")
+                                folder = slash >= 0 ? value.slice(0, slash) : ""
+                                format = slash >= 0 ? value.slice(slash + 1) : value
+                            }
                             if (format.length === 0)
                                 return
                             Config.setNestedValue("todo.nexus.dailyNote.folder", folder)
                             Config.setNestedValue("todo.nexus.dailyNote.format", format)
-                            if (Todo.backend !== "nexus"
+                            if (Todo.backend === "nexus"
                                     && Todo.nexusSourceMode !== "markdown-note")
                                 Config.setNestedValue("todo.nexus.sourceMode", "markdown-note")
                         }
@@ -257,12 +205,10 @@ SettingsCardSection {
                         text: String(Config.options?.todo?.nexus?.dailyNote?.plannerHeading
                             ?? "Tasks")
                         background: Rectangle {
-                            color: Appearance.colors.colLayer1
+                            color: root._tonalCard
                             radius: Appearance.rounding.small
-                            border.width: todoMarkdownHeading.activeFocus ? 2 : 1
-                            border.color: todoMarkdownHeading.activeFocus
-                                ? Appearance.colors.colPrimary
-                                : Appearance.colors.colLayer0Border
+                            border.width: todoMarkdownHeading.activeFocus ? 2 : 0
+                            border.color: Appearance.colors.colPrimary
                         }
                         onEditingFinished: {
                             const value = text.trim()
@@ -317,7 +263,7 @@ SettingsCardSection {
                     && (Todo.backend === "nexus" || Todo.nexusSetupActive || isMissingSectionError)
                 implicitHeight: todoNexusStatusColumn.implicitHeight + 16
                 radius: Appearance.rounding.small
-                color: Appearance.colors.colLayer1
+                color: root._tonalCard
 
                 ColumnLayout {
                     id: todoNexusStatusColumn
@@ -385,8 +331,8 @@ SettingsCardSection {
                     width: todoRefreshRow.implicitWidth + 24
                     implicitHeight: 34
                     buttonRadius: Appearance.rounding.small
-                    colBackground: Appearance.colors.colLayer1
-                    colBackgroundHover: Appearance.colors.colLayer1Hover
+                    colBackground: root._tonalCard
+                    colBackgroundHover: root._tonalHover
                     enabled: !Todo.nexusBusy
                     onClicked: Todo.refreshNexusSetup()
 
@@ -412,7 +358,7 @@ SettingsCardSection {
                 RippleButton {
                     objectName: "nexusTodoInitSectionButton"
                     visible: !Todo.nexusReady
-                        && String(Config.options?.todo?.nexus?.vaultPath ?? "").trim().length > 0
+                        && String(Todo.sharedVaultPath ?? "").trim().length > 0
                         && (Todo.useLegacyManagedNote
                             ? String(Config.options?.todo?.nexus?.notePath ?? "").trim().length > 0
                             : (Todo.nexusErrorCode === "invalid_planner_section"
@@ -450,8 +396,8 @@ SettingsCardSection {
                     width: todoOpenRow.implicitWidth + 24
                     implicitHeight: 34
                     buttonRadius: Appearance.rounding.small
-                    colBackground: Appearance.colors.colLayer1
-                    colBackgroundHover: Appearance.colors.colLayer1Hover
+                    colBackground: root._tonalCard
+                    colBackgroundHover: root._tonalHover
                     onClicked: Todo.openNexusSource()
 
                     contentItem: RowLayout {
@@ -467,188 +413,6 @@ SettingsCardSection {
                         StyledText {
                             Layout.alignment: Qt.AlignVCenter
                             text: Translation.tr("Open note")
-                            color: Appearance.colors.colOnLayer1
-                            font.pixelSize: Appearance.font.pixelSize.small
-                        }
-                    }
-                }
-
-                RippleButton {
-                    visible: Todo.backend !== "nexus"
-                        && Todo.nexusSetupActive
-                        && Todo.nexusReady
-                        && Todo.internalItemCount > 0
-                        && Todo.nexusList.length === 0
-                        && Todo.nexusMigrationPreview === null
-                    width: todoPreviewRow.implicitWidth + 24
-                    implicitHeight: 34
-                    buttonRadius: Appearance.rounding.small
-                    colBackground: Appearance.colors.colLayer1
-                    colBackgroundHover: Appearance.colors.colLayer1Hover
-                    enabled: !Todo.nexusBusy && !Todo.internalPersistenceBusy
-                    onClicked: Todo.previewInternalToNexus()
-
-                    contentItem: RowLayout {
-                        id: todoPreviewRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        MaterialSymbol {
-                            Layout.alignment: Qt.AlignVCenter
-                            text: "fact_check"
-                            iconSize: 16
-                            color: Appearance.colors.colPrimary
-                        }
-                        StyledText {
-                            Layout.alignment: Qt.AlignVCenter
-                            text: Translation.tr("Preview import")
-                            color: Appearance.colors.colOnLayer1
-                            font.pixelSize: Appearance.font.pixelSize.small
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                visible: Todo.backend !== "nexus"
-                    && Todo.nexusSetupActive
-                    && Todo.nexusMigrationPreview !== null
-                implicitHeight: todoMigrationPreviewColumn.implicitHeight + 16
-                radius: Appearance.rounding.small
-                color: Appearance.colors.colLayer1
-
-                ColumnLayout {
-                    id: todoMigrationPreviewColumn
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        text: Translation.tr("Migration preview") + " · "
-                            + Translation.tr("Add %1 · duplicates %2 · conflicts %3")
-                                .arg(Number(Todo.nexusMigrationPreview?.preview?.added ?? 0))
-                                .arg(Number(Todo.nexusMigrationPreview?.preview?.duplicates ?? 0))
-                                .arg(Number(Todo.nexusMigrationPreview?.preview?.conflicts ?? 0))
-                        color: Appearance.colors.colOnLayer1
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        wrapMode: Text.WordWrap
-                    }
-
-                    StyledText {
-                        Layout.fillWidth: true
-                        visible: Todo.nexusMigrationPreview?.target?.empty !== true
-                        text: Translation.tr("Import blocked: target heading already has tasks.")
-                        color: Appearance.colors.colError
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        wrapMode: Text.WordWrap
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        RippleButton {
-                            Layout.preferredWidth: todoImportRow.implicitWidth + 20
-                            implicitHeight: 32
-                            buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colPrimary
-                            colBackgroundHover: Appearance.colors.colPrimaryHover
-                            enabled: !Todo.nexusBusy
-                                && !Todo.internalPersistenceBusy
-                                && Todo.nexusMigrationPreview?.target?.empty === true
-                                && Number(Todo.nexusMigrationPreview?.preview?.conflicts ?? 0) === 0
-                                && String(Todo.nexusMigrationPreview?.source?.sha256 ?? "").length > 0
-                            onClicked: Todo.migrateInternalToNexus(
-                                String(Todo.nexusMigrationPreview?.source?.sha256 ?? "")
-                            )
-
-                            contentItem: RowLayout {
-                                id: todoImportRow
-                                anchors.centerIn: parent
-                                spacing: 5
-                                MaterialSymbol {
-                                    text: "move_to_inbox"
-                                    iconSize: 16
-                                    color: Appearance.colors.colOnPrimary
-                                }
-                                StyledText {
-                                    text: Translation.tr("Import & activate")
-                                    color: Appearance.colors.colOnPrimary
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                    font.weight: Font.DemiBold
-                                }
-                            }
-                        }
-
-                        RippleButton {
-                            Layout.preferredWidth: todoRepreviewRow.implicitWidth + 20
-                            implicitHeight: 32
-                            buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colLayer1
-                            colBackgroundHover: Appearance.colors.colLayer1Hover
-                            enabled: !Todo.nexusBusy && !Todo.internalPersistenceBusy
-                            onClicked: Todo.previewInternalToNexus()
-
-                            contentItem: RowLayout {
-                                id: todoRepreviewRow
-                                anchors.centerIn: parent
-                                spacing: 5
-                                MaterialSymbol {
-                                    text: "refresh"
-                                    iconSize: 16
-                                    color: Appearance.colors.colPrimary
-                                }
-                                StyledText {
-                                    text: Translation.tr("Refresh preview")
-                                    color: Appearance.colors.colOnLayer1
-                                    font.pixelSize: Appearance.font.pixelSize.small
-                                }
-                            }
-                        }
-
-                        Item { Layout.fillWidth: true }
-                    }
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                visible: Todo.backend !== "nexus"
-                    && Todo.nexusSetupActive
-                    && Todo.nexusReady
-
-                StyledText {
-                    Layout.fillWidth: true
-                    text: Todo.internalItemCount > 0
-                        ? Translation.tr("Activate without importing tasks.")
-                        : Translation.tr("Activate verified source.")
-                    color: Appearance.colors.colOnSurfaceVariant
-                    font.pixelSize: Appearance.font.pixelSize.small
-                    wrapMode: Text.WordWrap
-                }
-
-                RippleButton {
-                    Layout.preferredWidth: todoActivateRow.implicitWidth + 20
-                    implicitHeight: 32
-                    buttonRadius: Appearance.rounding.small
-                    colBackground: Appearance.colors.colLayer1
-                    colBackgroundHover: Appearance.colors.colLayer1Hover
-                    enabled: !Todo.nexusBusy
-                    onClicked: Todo.activateNexus()
-
-                    contentItem: RowLayout {
-                        id: todoActivateRow
-                        anchors.centerIn: parent
-                        spacing: 5
-                        MaterialSymbol {
-                            text: "check_circle"
-                            iconSize: 16
-                            color: Appearance.colors.colPrimary
-                        }
-                        StyledText {
-                            text: Translation.tr("Use Nexus source")
                             color: Appearance.colors.colOnLayer1
                             font.pixelSize: Appearance.font.pixelSize.small
                         }
@@ -691,12 +455,10 @@ SettingsCardSection {
                     text: String(Config.options?.notes?.zettelkasten?.folder
                         ?? "00_Capture/03_Zettelkasten")
                     background: Rectangle {
-                        color: Appearance.colors.colLayer1
+                        color: root._tonalCard
                         radius: Appearance.rounding.small
-                        border.width: zettelkastenFolder.activeFocus ? 2 : 1
-                        border.color: zettelkastenFolder.activeFocus
-                            ? Appearance.colors.colPrimary
-                            : Appearance.colors.colLayer0Border
+                        border.width: zettelkastenFolder.activeFocus ? 2 : 0
+                        border.color: Appearance.colors.colPrimary
                     }
                     onEditingFinished: {
                         const value = text.trim()
@@ -740,7 +502,7 @@ SettingsCardSection {
                 Layout.fillWidth: true
                 implicitHeight: zettelkastenStatusRow.implicitHeight + 16
                 radius: Appearance.rounding.small
-                color: Appearance.colors.colLayer1
+                color: root._tonalCard
 
                 RowLayout {
                     id: zettelkastenStatusRow

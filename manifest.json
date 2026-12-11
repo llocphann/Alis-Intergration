@@ -48,6 +48,8 @@
       "id": "nexus",
       "name": "Nexus",
       "icon": "hub",
+      "builtIn": true,
+      "removable": false,
       "payloadDir": "plugins/nexus",
       "capabilities": [
         {

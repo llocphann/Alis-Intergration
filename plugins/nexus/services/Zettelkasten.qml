@@ -92,16 +92,25 @@ Item {
         root._captureRequester = requester
         root.busy = true
         root._clearError()
-        captureProc.command = [
+        const useStdin = content.length > 4096 || content.startsWith("-")
+        captureProc._useBodyStdin = useStdin
+        captureProc._stdinBody = useStdin ? content : ""
+        captureProc.stdinEnabled = useStdin
+        const cmd = [
             "/usr/bin/python3", root.helperPath,
             "--vault", vaultPath,
             "--folder", root.folder,
             "--title", String(title ?? ""),
-            "--body", content,
             "--type", root.defaultType,
             "--attachment-root", String(attachmentRoot ?? ""),
             "--config-path", String(Config.options?.integrations?.nexus?.configPath ?? "")
         ]
+        if (useStdin) {
+            cmd.push("--body-stdin")
+        } else {
+            cmd.push("--body", content)
+        }
+        captureProc.command = cmd
         captureProc.running = true
         return true
     }
@@ -174,6 +183,8 @@ Item {
         running: false
         property bool startObserved: false
         property bool timedOut: false
+        property bool _useBodyStdin: false
+        property string _stdinBody: ""
         property bool _exited: false
         property bool _streamDone: false
         property bool _finalized: false
@@ -261,6 +272,10 @@ Item {
             captureProc.startObserved = true
             captureProc.timedOut = false
             captureProc._finalized = false
+            if (captureProc._useBodyStdin) {
+                captureProc.write(captureProc._stdinBody)
+                captureProc.stdinEnabled = false
+            }
             captureTimeout.restart()
         }
 

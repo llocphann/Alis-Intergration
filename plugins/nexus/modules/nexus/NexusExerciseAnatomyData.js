@@ -239,13 +239,122 @@ function traceCompiledPaths(ctx, compiledList, ox, oy, scale) {
     }
 }
 
+var MUSCLE_NAME_ALIASES = {
+    "abs": "abdominals",
+    "abdominals": "abdominals",
+    "abdominal": "abdominals",
+    "rectus abdominis": "abdominals",
+    "core": "abdominals",
+    "waist": "abdominals",
+    "obliques": "obliques",
+    "oblique": "obliques",
+    "external obliques": "obliques",
+    "serratus": "obliques",
+    "abductors": "abductors",
+    "abductor": "abductors",
+    "hip abductors": "abductors",
+    "hip abductor": "abductors",
+    "gluteus medius": "abductors",
+    "outer thigh": "abductors",
+    "adductors": "adductors",
+    "adductor": "adductors",
+    "hip adductors": "adductors",
+    "hip adductor": "adductors",
+    "inner thigh": "adductors",
+    "groin": "adductors",
+    "biceps": "biceps",
+    "bicep": "biceps",
+    "biceps brachii": "biceps",
+    "arms": "biceps",
+    "triceps": "triceps",
+    "tricep": "triceps",
+    "triceps brachii": "triceps",
+    "forearms": "forearms",
+    "forearm": "forearms",
+    "brachioradialis": "forearms",
+    "wrist": "forearms",
+    "wrists": "forearms",
+    "chest": "chest",
+    "pecs": "chest",
+    "pec": "chest",
+    "pectorals": "chest",
+    "pectoralis": "chest",
+    "pectoralis major": "chest",
+    "shoulders": "shoulders",
+    "shoulder": "shoulders",
+    "delts": "shoulders",
+    "delt": "shoulders",
+    "deltoids": "shoulders",
+    "deltoid": "shoulders",
+    "anterior deltoid": "shoulders",
+    "lateral deltoid": "shoulders",
+    "rear deltoid": "shoulders",
+    "posterior deltoid": "shoulders",
+    "rotator cuff": "shoulders",
+    "traps": "traps",
+    "trap": "traps",
+    "trapezius": "traps",
+    "upper traps": "traps",
+    "neck": "neck",
+    "cervical": "neck",
+    "sternocleidomastoid": "neck",
+    "lats": "lats",
+    "lat": "lats",
+    "latissimus": "lats",
+    "latissimus dorsi": "lats",
+    "back": "lats",
+    "middle back": "middle back",
+    "mid back": "middle back",
+    "upper back": "middle back",
+    "rhomboids": "middle back",
+    "rhomboid": "middle back",
+    "teres major": "middle back",
+    "lower back": "lower back",
+    "low back": "lower back",
+    "erector spinae": "lower back",
+    "erectors": "lower back",
+    "lumbar": "lower back",
+    "glutes": "glutes",
+    "glute": "glutes",
+    "gluteus": "glutes",
+    "gluteus maximus": "glutes",
+    "hip": "glutes",
+    "hips": "glutes",
+    "quadriceps": "quadriceps",
+    "quads": "quadriceps",
+    "quad": "quadriceps",
+    "legs": "quadriceps",
+    "thigh": "quadriceps",
+    "thighs": "quadriceps",
+    "rectus femoris": "quadriceps",
+    "vastus lateralis": "quadriceps",
+    "hamstrings": "hamstrings",
+    "hamstring": "hamstrings",
+    "biceps femoris": "hamstrings",
+    "posterior thigh": "hamstrings",
+    "calves": "calves",
+    "calf": "calves",
+    "gastrocnemius": "calves",
+    "soleus": "calves",
+    "shins": "calves",
+    "tibialis": "calves",
+    "cardio": "quadriceps",
+    "mobility": "shoulders"
+};
+
+const _SORTED_MUSCLE_ALIAS_KEYS = Object.keys(MUSCLE_NAME_ALIASES).sort(function(a, b) {
+    return b.length - a.length;
+});
+
 function normalizeMuscleName(raw) {
-    const s = String(raw || "").trim().toLowerCase().replace(/_/g, " ");
-    if (s === "abs" || s === "core") return "abdominals";
-    if (s === "quads") return "quadriceps";
-    if (s === "delts" || s === "deltoids") return "shoulders";
-    if (s === "pecs" || s === "pectorals") return "chest";
-    if (s === "upper back") return "middle back";
+    const s = String(raw || "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+    if (!s) return "";
+    if (Object.prototype.hasOwnProperty.call(MUSCLE_NAME_ALIASES, s)) return MUSCLE_NAME_ALIASES[s];
+    for (let i = 0; i < _SORTED_MUSCLE_ALIAS_KEYS.length; ++i) {
+        const k = _SORTED_MUSCLE_ALIAS_KEYS[i];
+        if (s.indexOf(k) !== -1)
+            return MUSCLE_NAME_ALIASES[k];
+    }
     return s;
 }
 
@@ -550,4 +659,1053 @@ function paintMiniMuscleIcon(ctx, width, height, muscleRaw, bodyColorStr, accent
         ctx.fill();
     }
 }
+
+// ============================================================================
+// Upgraded Interactive Dual-View 2D Target Muscle Renderer & Hit-Tester
+// Pure vector cubic-Bezier anatomy (male & female proportions, 18 regions,
+// 2.5D directional shading, subtle muscle fiber striations, zero binary assets)
+// ============================================================================
+
+var TARGET_MUSCLE_REGIONS = [
+    "chest",
+    "abdominals",
+    "obliques",
+    "shoulders",
+    "biceps",
+    "triceps",
+    "forearms",
+    "traps",
+    "neck",
+    "lats",
+    "middle back",
+    "lower back",
+    "glutes",
+    "quadriceps",
+    "hamstrings",
+    "adductors",
+    "abductors",
+    "calves"
+];
+
+var MUSCLE_DISPLAY_NAMES = {
+    "chest": "Chest",
+    "abdominals": "Abdominals",
+    "obliques": "Obliques",
+    "shoulders": "Shoulders",
+    "biceps": "Biceps",
+    "triceps": "Triceps",
+    "forearms": "Forearms",
+    "traps": "Traps",
+    "neck": "Neck",
+    "lats": "Lats",
+    "middle back": "Middle Back",
+    "lower back": "Lower Back",
+    "glutes": "Glutes",
+    "quadriceps": "Quadriceps",
+    "hamstrings": "Hamstrings",
+    "adductors": "Adductors",
+    "abductors": "Abductors",
+    "calves": "Calves"
+};
+
+const _TM2D_VB_W = 212.0;
+const _TM2D_VB_H = 214.0;
+const _TM2D_CX_FRONT = 54.0;
+const _TM2D_CX_BACK = 158.0;
+
+function _tmClamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+}
+
+function _tmParseColor(input, fallback) {
+    const s = String(input || "").trim();
+    if (!s) return fallback || { r: 120, g: 140, b: 165, a: 1.0 };
+    if (s[0] === "#") {
+        const hex = s.slice(1);
+        if (hex.length === 3) {
+            return {
+                r: parseInt(hex[0] + hex[0], 16),
+                g: parseInt(hex[1] + hex[1], 16),
+                b: parseInt(hex[2] + hex[2], 16),
+                a: 1.0
+            };
+        }
+        if (hex.length === 6) {
+            return {
+                r: parseInt(hex.slice(0, 2), 16),
+                g: parseInt(hex.slice(2, 4), 16),
+                b: parseInt(hex.slice(4, 6), 16),
+                a: 1.0
+            };
+        }
+        if (hex.length === 8) {
+            return {
+                a: parseInt(hex.slice(0, 2), 16) / 255.0,
+                r: parseInt(hex.slice(2, 4), 16),
+                g: parseInt(hex.slice(4, 6), 16),
+                b: parseInt(hex.slice(6, 8), 16)
+            };
+        }
+    }
+    const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (m) {
+        return {
+            r: Number(m[1]),
+            g: Number(m[2]),
+            b: Number(m[3]),
+            a: m[4] !== undefined ? Number(m[4]) : 1.0
+        };
+    }
+    return fallback || { r: 120, g: 140, b: 165, a: 1.0 };
+}
+
+function _tmMix(c1, c2, t) {
+    const k = _tmClamp(t, 0.0, 1.0);
+    return {
+        r: c1.r + (c2.r - c1.r) * k,
+        g: c1.g + (c2.g - c1.g) * k,
+        b: c1.b + (c2.b - c1.b) * k,
+        a: 1.0
+    };
+}
+
+function _tmRgba(c, alphaOverride) {
+    const r = Math.round(_tmClamp(c.r, 0, 245));
+    const g = Math.round(_tmClamp(c.g, 0, 245));
+    const b = Math.round(_tmClamp(c.b, 0, 245));
+    const a = _tmClamp(alphaOverride !== undefined ? alphaOverride : (c.a !== undefined ? c.a : 1.0), 0.0, 1.0);
+    return "rgba(" + r + "," + g + "," + b + "," + a.toFixed(3) + ")";
+}
+
+function _tmLum(c) {
+    return (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255.0;
+}
+
+// Convert a closed control polygon [[x, y, tension?], ...] into cubic Bezier segments
+// and a flattened hit-test polygon with precomputed bounding box & centroid.
+function _compileSmoothClosedShape(pts, defaultTension) {
+    const n = pts.length;
+    const defT = defaultTension !== undefined ? defaultTension : 0.85;
+    const segs = [];
+    const poly = [];
+    let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+    let sumX = 0, sumY = 0;
+
+    for (let i = 0; i < n; ++i) {
+        const p0 = pts[(i - 1 + n) % n];
+        const p1 = pts[i];
+        const p2 = pts[(i + 1) % n];
+        const p3 = pts[(i + 2) % n];
+        const t1 = p1.length >= 3 ? p1[2] : defT;
+        const t2 = p2.length >= 3 ? p2[2] : defT;
+        const cp1x = p1[0] + (p2[0] - p0[0]) * (t1 / 6.0);
+        const cp1y = p1[1] + (p2[1] - p0[1]) * (t1 / 6.0);
+        const cp2x = p2[0] - (p3[0] - p1[0]) * (t2 / 6.0);
+        const cp2y = p2[1] - (p3[1] - p1[1]) * (t2 / 6.0);
+        segs.push([cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]]);
+
+        const steps = 6;
+        for (let s = 0; s < steps; ++s) {
+            const u = s / steps;
+            const mu = 1.0 - u;
+            const mu2 = mu * mu;
+            const mu3 = mu2 * mu;
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const sx = mu3 * p1[0] + 3 * mu2 * u * cp1x + 3 * mu * u2 * cp2x + u3 * p2[0];
+            const sy = mu3 * p1[1] + 3 * mu2 * u * cp1y + 3 * mu * u2 * cp2y + u3 * p2[1];
+            poly.push([sx, sy]);
+            if (sx < minX) minX = sx;
+            if (sy < minY) minY = sy;
+            if (sx > maxX) maxX = sx;
+            if (sy > maxY) maxY = sy;
+            sumX += sx;
+            sumY += sy;
+        }
+    }
+
+    const cnt = poly.length || 1;
+    return {
+        startX: pts[0][0],
+        startY: pts[0][1],
+        segs: segs,
+        poly: poly,
+        minX: minX,
+        minY: minY,
+        maxX: maxX,
+        maxY: maxY,
+        cx: sumX / cnt,
+        cy: sumY / cnt
+    };
+}
+
+function _traceSmoothShape(ctx, shape, ox, oy, scale) {
+    ctx.beginPath();
+    ctx.moveTo(ox + shape.startX * scale, oy + shape.startY * scale);
+    const segs = shape.segs;
+    for (let i = 0; i < segs.length; ++i) {
+        const g = segs[i];
+        ctx.bezierCurveTo(
+            ox + g[0] * scale, oy + g[1] * scale,
+            ox + g[2] * scale, oy + g[3] * scale,
+            ox + g[4] * scale, oy + g[5] * scale
+        );
+    }
+    ctx.closePath();
+}
+
+function _mirrorHalfSilhouette(cx, halfPts) {
+    // halfPts starts at top centerline (dx=0) and ends at bottom centerline (dx=0).
+    const full = [];
+    for (let i = 0; i < halfPts.length; ++i) {
+        const p = halfPts[i];
+        full.push(p.length >= 3 ? [cx + p[0], p[1], p[2]] : [cx + p[0], p[1]]);
+    }
+    for (let i = halfPts.length - 2; i >= 1; --i) {
+        const p = halfPts[i];
+        full.push(p.length >= 3 ? [cx - p[0], p[1], p[2]] : [cx - p[0], p[1]]);
+    }
+    return full;
+}
+
+function _buildBilateralLobes(cx, halfPoly, tension, fiberAngle) {
+    const rightPts = [];
+    const leftPts = [];
+    for (let i = 0; i < halfPoly.length; ++i) {
+        const p = halfPoly[i];
+        rightPts.push(p.length >= 3 ? [cx + p[0], p[1], p[2]] : [cx + p[0], p[1]]);
+    }
+    for (let i = halfPoly.length - 1; i >= 0; --i) {
+        const p = halfPoly[i];
+        leftPts.push(p.length >= 3 ? [cx - p[0], p[1], p[2]] : [cx - p[0], p[1]]);
+    }
+    const rShape = _compileSmoothClosedShape(rightPts, tension);
+    const lShape = _compileSmoothClosedShape(leftPts, tension);
+    rShape.fiberAngle = fiberAngle !== undefined ? fiberAngle : 0.0;
+    lShape.fiberAngle = fiberAngle !== undefined ? (Math.PI - fiberAngle) : 0.0;
+    return [rShape, lShape];
+}
+
+function _buildCenterShape(cx, halfPts, tension, fiberAngle) {
+    const shape = _compileSmoothClosedShape(_mirrorHalfSilhouette(cx, halfPts), tension);
+    shape.fiberAngle = fiberAngle !== undefined ? fiberAngle : 0.0;
+    return [shape];
+}
+
+function _buildBodyHalfContour(isFemale) {
+    if (isFemale) {
+        return [
+            [0.0, 8.2, 0.92],
+            [3.5, 9.2, 0.92],
+            [5.8, 13.6, 0.92],
+            [5.7, 19.6, 0.85],
+            [4.3, 24.4, 0.75],
+            [2.4, 27.6, 0.65],
+            [3.2, 28.4, 0.35],
+            [3.6, 32.0, 0.75],
+            [5.4, 35.0, 0.75],
+            [11.6, 37.8, 0.85],
+            [18.2, 40.6, 0.9],
+            [21.4, 46.8, 0.9],
+            [23.2, 59.5, 0.85],
+            [25.0, 73.2, 0.8],
+            [27.4, 83.2, 0.85],
+            [29.8, 101.6, 0.75],
+            [32.4, 108.0, 0.8],
+            [31.8, 116.4, 0.65],
+            [29.2, 115.6, 0.55],
+            [27.0, 109.6, 0.45],
+            [26.6, 102.0, 0.6],
+            [22.8, 86.2, 0.8],
+            [19.4, 73.6, 0.75],
+            [16.8, 61.5, 0.8],
+            [15.4, 53.6, 0.25],
+            [14.6, 61.8, 0.85],
+            [11.4, 75.2, 0.92],
+            [15.6, 85.4, 0.9],
+            [18.8, 96.4, 0.92],
+            [18.6, 110.2, 0.9],
+            [15.4, 130.0, 0.88],
+            [12.6, 145.5, 0.8],
+            [13.4, 160.2, 0.9],
+            [11.0, 174.5, 0.85],
+            [9.8, 183.6, 0.65],
+            [12.4, 190.4, 0.65],
+            [10.2, 192.8, 0.6],
+            [6.8, 192.0, 0.6],
+            [5.8, 186.6, 0.6],
+            [6.0, 182.6, 0.65],
+            [5.2, 173.2, 0.8],
+            [4.4, 161.2, 0.88],
+            [5.4, 145.5, 0.78],
+            [4.2, 131.0, 0.85],
+            [2.4, 114.2, 0.85],
+            [1.1, 103.0, 0.3],
+            [0.0, 102.0, 0.3]
+        ];
+    }
+    return [
+        [0.0, 7.6, 0.92],
+        [3.9, 8.7, 0.92],
+        [6.4, 13.4, 0.92],
+        [6.4, 19.6, 0.85],
+        [5.2, 24.8, 0.72],
+        [3.0, 27.9, 0.6],
+        [3.9, 28.6, 0.35],
+        [4.4, 32.0, 0.75],
+        [6.6, 34.8, 0.75],
+        [14.4, 37.6, 0.85],
+        [22.4, 40.6, 0.9],
+        [26.2, 47.4, 0.9],
+        [28.2, 60.2, 0.85],
+        [29.8, 73.6, 0.8],
+        [32.8, 83.4, 0.85],
+        [35.2, 101.8, 0.75],
+        [38.4, 108.4, 0.8],
+        [37.8, 117.0, 0.65],
+        [34.6, 116.2, 0.55],
+        [32.0, 110.2, 0.45],
+        [31.4, 102.4, 0.6],
+        [26.8, 86.2, 0.8],
+        [23.2, 74.0, 0.75],
+        [20.4, 61.8, 0.8],
+        [18.6, 53.6, 0.25],
+        [17.6, 61.6, 0.85],
+        [14.2, 76.2, 0.9],
+        [15.6, 86.2, 0.88],
+        [17.0, 96.4, 0.9],
+        [17.4, 111.0, 0.9],
+        [15.2, 130.4, 0.88],
+        [13.2, 145.6, 0.8],
+        [14.2, 160.4, 0.9],
+        [11.8, 174.2, 0.85],
+        [10.6, 183.6, 0.65],
+        [13.6, 190.4, 0.65],
+        [11.2, 192.8, 0.6],
+        [7.4, 192.2, 0.6],
+        [6.2, 186.6, 0.6],
+        [6.4, 182.6, 0.65],
+        [5.4, 173.2, 0.8],
+        [4.2, 161.2, 0.88],
+        [5.6, 145.6, 0.78],
+        [4.4, 131.2, 0.85],
+        [2.6, 114.4, 0.85],
+        [1.2, 102.4, 0.3],
+        [0.0, 101.2, 0.3]
+    ];
+}
+
+function _buildTargetMuscleGeometry(gender) {
+    const isF = String(gender || "").toLowerCase() === "female";
+    const f = _TM2D_CX_FRONT;
+    const b = _TM2D_CX_BACK;
+    const halfContour = _buildBodyHalfContour(isF);
+
+    const bodyFront = _compileSmoothClosedShape(_mirrorHalfSilhouette(f, halfContour), 0.85);
+    const bodyBack = _compileSmoothClosedShape(_mirrorHalfSilhouette(b, halfContour), 0.85);
+
+    const muscles = [];
+    function add(muscleKey, side, shapes) {
+        for (let i = 0; i < shapes.length; ++i) {
+            muscles.push({
+                muscleKey: muscleKey,
+                side: side,
+                shape: shapes[i]
+            });
+        }
+    }
+
+    // ── FRONT MUSCLES (cx = 62) ──
+    // 1. Neck (sternocleidomastoid V-bands)
+    add("neck", "front", _buildBilateralLobes(f, isF
+        ? [[1.2, 28.6], [3.3, 29.2], [4.1, 35.4], [1.4, 37.8], [0.5, 34.4]]
+        : [[1.3, 28.8], [4.1, 29.4], [5.1, 35.6], [1.6, 38.2], [0.6, 34.6]],
+        0.75, 1.35));
+
+    // 2. Traps (upper trapezius collar slopes)
+    add("traps", "front", _buildBilateralLobes(f, isF
+        ? [[4.3, 33.4], [6.4, 35.8], [13.2, 38.6], [11.6, 40.8], [4.9, 37.6]]
+        : [[5.2, 33.0], [7.8, 35.6], [16.0, 38.4], [14.0, 41.0], [5.8, 37.8]],
+        0.78, 0.42));
+
+    // 3. Shoulders (anterior & lateral deltoids)
+    add("shoulders", "front", _buildBilateralLobes(f, isF
+        ? [[13.2, 39.2], [18.4, 41.2], [21.0, 46.8], [20.4, 53.0], [16.6, 51.6], [14.6, 45.2]]
+        : [[15.8, 39.0], [22.2, 41.0], [25.6, 47.0], [24.8, 54.4], [20.2, 52.6], [17.4, 45.4]],
+        0.85, 0.95));
+
+    // 4. Chest (pectoralis major lobes)
+    add("chest", "front", _buildBilateralLobes(f, isF
+        ? [[1.0, 41.6], [9.2, 41.4], [14.6, 44.0], [14.8, 51.4], [10.4, 54.8], [1.6, 53.8], [0.8, 47.8]]
+        : [[1.0, 41.4], [11.4, 41.2], [17.6, 43.8], [17.6, 52.8], [12.4, 56.6], [1.6, 55.6], [0.8, 48.2]],
+        0.82, -0.18));
+
+    // 5. Biceps (upper arm front)
+    add("biceps", "front", _buildBilateralLobes(f, isF
+        ? [[17.2, 53.2], [21.4, 54.6], [23.4, 63.8], [22.4, 72.2], [19.4, 71.8], [17.0, 62.6]]
+        : [[20.8, 54.2], [25.8, 55.6], [28.2, 64.4], [27.0, 72.8], [23.2, 72.2], [20.4, 62.8]],
+        0.88, 1.42));
+
+    // 6. Forearms (brachioradialis & flexors)
+    add("forearms", "front", _buildBilateralLobes(f, isF
+        ? [[20.8, 75.2], [24.6, 76.2], [26.6, 84.4], [28.4, 98.4], [26.6, 98.8], [23.2, 86.6]]
+        : [[24.4, 75.4], [29.2, 76.6], [31.6, 84.8], [33.6, 98.4], [31.4, 98.8], [27.0, 86.6]],
+        0.82, 1.38));
+
+    // 7. Abdominals (3 sculpted rectus abdominis pairs + tapered lower V-abs)
+    const abW = isF ? 4.8 : 5.8;
+    const abG = 0.7;
+    add("abdominals", "front", _buildBilateralLobes(f, [[abG, 57.6], [abW, 57.8], [abW - 0.2, 63.4], [abG, 63.6]], 0.65, 1.57));
+    add("abdominals", "front", _buildBilateralLobes(f, [[abG, 65.0], [abW - 0.1, 65.0], [abW - 0.4, 71.0], [abG, 71.2]], 0.65, 1.57));
+    add("abdominals", "front", _buildBilateralLobes(f, [[abG, 72.6], [abW - 0.4, 72.6], [abW - 0.9, 78.6], [abG, 78.8]], 0.65, 1.57));
+    add("abdominals", "front", _buildCenterShape(f, [[0.0, 80.2], [abW - 1.1, 80.4], [abW - 2.4, 88.2], [0.0, 93.4]], 0.72, 1.57));
+
+    // 8. Obliques (external oblique & serratus flank ribbons)
+    add("obliques", "front", _buildBilateralLobes(f, isF
+        ? [[6.4, 56.8], [13.0, 56.2], [13.0, 64.5], [10.4, 75.4], [11.8, 83.2], [7.2, 86.4], [5.8, 76.2]]
+        : [[7.4, 58.2], [16.0, 56.8], [16.0, 64.8], [13.1, 76.0], [14.0, 84.4], [8.2, 87.8], [6.8, 76.4]],
+        0.82, 1.15));
+
+    // 9. Abductors (front upper-outer hip / TFL crescents)
+    add("abductors", "front", _buildBilateralLobes(f, isF
+        ? [[12.8, 86.2], [15.8, 86.8], [18.1, 96.0], [17.8, 102.8], [14.2, 100.8], [12.0, 93.2]]
+        : [[12.6, 86.8], [15.2, 87.4], [16.5, 96.2], [16.4, 102.6], [13.4, 100.4], [11.6, 93.4]],
+        0.85, 1.4));
+
+    // 10. Adductors (front inner-thigh wedges)
+    add("adductors", "front", _buildBilateralLobes(f, isF
+        ? [[1.8, 99.4], [6.2, 100.8], [7.2, 114.0], [5.6, 126.4], [3.6, 125.6], [2.4, 112.4]]
+        : [[1.9, 98.8], [6.6, 100.2], [7.6, 113.8], [6.0, 126.2], [3.9, 125.4], [2.6, 112.2]],
+        0.82, 1.48));
+
+    // 11. Quadriceps (vastus lateralis + rectus femoris + vastus medialis teardrop)
+    add("quadriceps", "front", _buildBilateralLobes(f, isF
+        ? [[11.6, 101.6], [17.2, 103.6], [17.4, 116.8], [14.8, 134.8], [11.4, 136.4], [10.8, 121.0]]
+        : [[11.4, 101.2], [16.4, 103.4], [16.6, 117.0], [14.6, 135.4], [11.4, 136.8], [10.8, 120.8]],
+        0.85, 1.62));
+    add("quadriceps", "front", _buildBilateralLobes(f, isF
+        ? [[7.4, 99.6], [11.4, 101.0], [11.4, 124.0], [9.4, 137.4], [6.8, 134.8], [7.6, 116.0]]
+        : [[7.6, 99.2], [11.6, 100.8], [11.6, 124.2], [9.6, 137.6], [7.0, 134.6], [7.8, 115.8]],
+        0.85, 1.57));
+    add("quadriceps", "front", _buildBilateralLobes(f, isF
+        ? [[5.8, 124.4], [8.8, 126.0], [8.6, 139.2], [5.6, 139.0], [4.8, 132.4]]
+        : [[6.0, 124.0], [9.2, 125.6], [9.0, 139.6], [5.8, 139.2], [4.9, 132.2]],
+        0.85, 1.45));
+
+    // 12. Calves (front-visible tibialis/gastroc side contours)
+    add("calves", "front", _buildBilateralLobes(f, isF
+        ? [[8.6, 152.6], [12.4, 155.4], [12.6, 165.4], [10.4, 178.4], [8.2, 178.0], [8.4, 164.0]]
+        : [[9.0, 152.4], [13.4, 155.2], [13.5, 165.8], [11.2, 178.6], [8.6, 178.2], [8.8, 164.2]],
+        0.85, 1.57));
+    add("calves", "front", _buildBilateralLobes(f, isF
+        ? [[5.2, 154.0], [7.8, 154.6], [7.6, 169.0], [5.6, 173.4], [4.8, 162.8]]
+        : [[5.1, 153.8], [8.0, 154.4], [7.8, 169.4], [5.8, 173.8], [4.6, 162.6]],
+        0.85, 1.57));
+
+    // ── BACK MUSCLES (cx = 158) ──
+    // 1. Neck (posterior cervical splenius)
+    add("neck", "back", _buildBilateralLobes(b, isF
+        ? [[0.6, 28.0], [2.8, 28.4], [3.5, 33.4], [0.7, 34.0]]
+        : [[0.7, 28.2], [3.5, 28.6], [4.3, 33.4], [0.8, 34.0]],
+        0.72, 1.57));
+
+    // 2. Traps (upper + mid trapezius diamond hood)
+    add("traps", "back", _buildCenterShape(b, isF
+        ? [[0.0, 33.6], [5.4, 35.0], [13.4, 38.6], [11.4, 42.4], [5.8, 48.2], [2.4, 55.6], [0.0, 57.4]]
+        : [[0.0, 33.4], [6.6, 34.8], [16.2, 38.4], [13.8, 42.8], [7.0, 49.0], [2.8, 56.8], [0.0, 58.6]],
+        0.78, 0.55));
+
+    // 3. Shoulders (posterior & lateral deltoids)
+    add("shoulders", "back", _buildBilateralLobes(b, isF
+        ? [[13.2, 39.2], [18.4, 41.2], [21.0, 47.0], [20.2, 53.4], [15.4, 51.4], [13.2, 45.2]]
+        : [[15.8, 39.0], [22.2, 41.0], [25.6, 47.2], [24.6, 54.6], [18.6, 52.2], [15.8, 45.4]],
+        0.85, -0.85));
+
+    // 4. Middle Back (rhomboids, infraspinatus & mid-back sculpt)
+    add("middle back", "back", _buildBilateralLobes(b, isF
+        ? [[5.2, 45.2], [12.4, 43.2], [14.4, 50.8], [10.4, 58.8], [3.0, 61.6], [2.2, 54.8]]
+        : [[6.0, 45.4], [14.8, 43.0], [17.4, 51.0], [12.4, 59.6], [3.4, 62.6], [2.4, 55.4]],
+        0.82, -0.32));
+
+    // 5. Lats (broad V-tapered latissimus dorsi wings)
+    add("lats", "back", _buildBilateralLobes(b, isF
+        ? [[12.0, 53.0], [13.9, 55.6], [12.4, 65.4], [10.0, 74.6], [5.6, 73.6], [4.2, 63.2]]
+        : [[14.8, 52.8], [17.1, 55.6], [15.8, 66.0], [12.9, 75.6], [6.6, 74.4], [4.8, 63.6]],
+        0.82, 0.72));
+
+    // 6. Triceps (horseshoe lateral + long head on back of upper arm)
+    add("triceps", "back", _buildBilateralLobes(b, isF
+        ? [[17.2, 53.0], [21.6, 54.4], [23.6, 63.6], [22.6, 72.8], [19.4, 72.4], [16.8, 62.4]]
+        : [[20.8, 54.0], [26.0, 55.4], [28.4, 64.2], [27.2, 73.2], [23.2, 72.8], [20.2, 62.6]],
+        0.88, 1.42));
+
+    // 7. Forearms (posterior extensors)
+    add("forearms", "back", _buildBilateralLobes(b, isF
+        ? [[20.8, 75.2], [24.6, 76.2], [26.6, 84.4], [28.4, 98.4], [26.6, 98.8], [23.2, 86.6]]
+        : [[24.4, 75.4], [29.2, 76.6], [31.6, 84.8], [33.6, 98.4], [31.4, 98.8], [27.0, 86.6]],
+        0.82, 1.38));
+
+    // 8. Lower Back (erector spinae lumbar columns)
+    add("lower back", "back", _buildBilateralLobes(b, isF
+        ? [[1.1, 65.4], [5.4, 67.0], [8.8, 75.8], [8.0, 84.8], [1.4, 86.4], [0.9, 76.0]]
+        : [[1.2, 65.6], [6.4, 67.2], [10.4, 76.2], [9.4, 85.4], [1.5, 86.8], [1.0, 76.2]],
+        0.82, 1.52));
+
+    // 9. Abductors (posterior upper-outer gluteus medius)
+    add("abductors", "back", _buildBilateralLobes(b, isF
+        ? [[9.6, 84.6], [15.4, 86.2], [17.8, 93.8], [15.8, 96.4], [10.8, 90.8]]
+        : [[10.4, 85.2], [15.2, 86.8], [16.6, 94.2], [14.8, 96.4], [10.8, 91.2]],
+        0.85, 0.55));
+
+    // 10. Glutes (gluteus maximus rounded hemispheres)
+    add("glutes", "back", _buildBilateralLobes(b, isF
+        ? [[1.0, 88.2], [9.8, 88.8], [17.2, 95.8], [16.2, 105.0], [9.6, 108.4], [1.4, 103.8], [0.9, 96.0]]
+        : [[1.0, 88.4], [9.8, 88.8], [15.8, 95.6], [14.8, 104.2], [9.0, 107.2], [1.5, 103.0], [0.9, 96.0]],
+        0.9, 0.35));
+
+    // 11. Adductors (posterior inner-thigh strips)
+    add("adductors", "back", _buildBilateralLobes(b, isF
+        ? [[2.5, 106.4], [5.8, 108.4], [6.4, 121.0], [5.0, 130.6], [4.2, 129.6], [3.1, 116.8]]
+        : [[2.6, 105.6], [6.0, 107.8], [6.6, 120.8], [5.2, 130.4], [4.4, 129.4], [3.3, 116.4]],
+        0.78, 1.48));
+
+    // 12. Hamstrings (paired biceps femoris outer + semitendinosus inner)
+    add("hamstrings", "back", _buildBilateralLobes(b, isF
+        ? [[11.0, 109.4], [16.8, 108.2], [16.8, 122.4], [13.8, 139.6], [10.6, 139.8], [10.4, 123.6]]
+        : [[10.8, 108.6], [16.0, 107.6], [16.0, 122.6], [13.8, 139.8], [10.6, 140.0], [10.4, 123.8]],
+        0.86, 1.6));
+    add("hamstrings", "back", _buildBilateralLobes(b, isF
+        ? [[6.4, 109.8], [10.2, 110.2], [10.0, 127.0], [8.6, 140.6], [5.6, 139.4], [6.0, 123.6]]
+        : [[6.6, 109.2], [10.2, 109.6], [10.0, 127.2], [8.8, 140.8], [5.8, 139.4], [6.2, 123.6]],
+        0.86, 1.54));
+
+    // 13. Calves (sculpted twin-head gastrocnemius + lower soleus taper)
+    add("calves", "back", _buildBilateralLobes(b, isF
+        ? [[8.8, 151.6], [12.4, 154.6], [12.8, 163.8], [10.2, 171.8], [8.2, 169.4], [8.2, 158.8]]
+        : [[9.2, 151.4], [13.4, 154.6], [13.8, 164.2], [10.8, 172.4], [8.6, 169.8], [8.6, 158.8]],
+        0.88, 1.62));
+    add("calves", "back", _buildBilateralLobes(b, isF
+        ? [[5.2, 152.2], [8.2, 154.4], [8.2, 168.4], [6.2, 171.6], [4.6, 162.8]]
+        : [[5.1, 152.0], [8.4, 154.4], [8.4, 169.0], [6.4, 172.2], [4.4, 162.8]],
+        0.88, 1.52));
+    add("calves", "back", _buildBilateralLobes(b, isF
+        ? [[6.0, 171.8], [10.2, 172.0], [9.4, 180.6], [6.8, 180.6]]
+        : [[6.2, 172.2], [10.8, 172.4], [10.0, 181.0], [7.0, 181.0]],
+        0.78, 1.57));
+
+    return {
+        gender: isF ? "female" : "male",
+        bodyFront: bodyFront,
+        bodyBack: bodyBack,
+        muscles: muscles
+    };
+}
+
+const _TARGET_MUSCLE_GEOMETRY_CACHE = {};
+
+function getTargetMuscleGeometry(gender) {
+    const g = String(gender || "").toLowerCase() === "female" ? "female" : "male";
+    if (!_TARGET_MUSCLE_GEOMETRY_CACHE[g])
+        _TARGET_MUSCLE_GEOMETRY_CACHE[g] = _buildTargetMuscleGeometry(g);
+    return _TARGET_MUSCLE_GEOMETRY_CACHE[g];
+}
+
+function _computeTargetMuscleLayout(width, height) {
+    const padX = Math.max(6.0, Math.min(14.0, width * 0.035));
+    const padY = Math.max(4.0, Math.min(10.0, height * 0.025));
+    const availW = Math.max(20.0, width - padX * 2.0);
+    const availH = Math.max(20.0, height - padY * 2.0);
+    const scale = Math.min(availW / _TM2D_VB_W, availH / _TM2D_VB_H);
+    const ox = (width - _TM2D_VB_W * scale) * 0.5;
+    const oy = (height - _TM2D_VB_H * scale) * 0.5;
+    return { ox: ox, oy: oy, scale: scale };
+}
+
+function _pointInPolygon(px, py, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], yi = poly[i][1];
+        const xj = poly[j][0], yj = poly[j][1];
+        const intersect = ((yi > py) !== (yj > py))
+            && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-9) + xi);
+        if (intersect)
+            inside = !inside;
+    }
+    return inside;
+}
+
+function _distToPolySq(px, py, poly) {
+    let best = 1e9;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const ax = poly[j][0], ay = poly[j][1];
+        const bx = poly[i][0], by = poly[i][1];
+        const dx = bx - ax, dy = by - ay;
+        const lenSq = dx * dx + dy * dy;
+        let t = lenSq > 1e-9 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0.0;
+        t = _tmClamp(t, 0.0, 1.0);
+        const qx = ax + t * dx;
+        const qy = ay + t * dy;
+        const dSq = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+        if (dSq < best)
+            best = dSq;
+    }
+    return best;
+}
+
+function _buildMuscleRoleSets(primaryList, secondaryList) {
+    const primarySet = {};
+    const pArr = Array.isArray(primaryList) ? primaryList : (primaryList ? String(primaryList).split(",") : []);
+    for (let i = 0; i < pArr.length; ++i) {
+        const nm = normalizeMuscleName(pArr[i]);
+        if (nm) primarySet[nm] = true;
+    }
+    const secondarySet = {};
+    const sArr = Array.isArray(secondaryList) ? secondaryList : (secondaryList ? String(secondaryList).split(",") : []);
+    for (let i = 0; i < sArr.length; ++i) {
+        const nm = normalizeMuscleName(sArr[i]);
+        if (nm && !primarySet[nm]) secondarySet[nm] = true;
+    }
+    return { primarySet: primarySet, secondarySet: secondarySet };
+}
+
+function hitTestTargetMuscle2D(x, y, width, height, opts) {
+    if (width <= 8 || height <= 8)
+        return null;
+    const o = opts || {};
+    const geom = getTargetMuscleGeometry(o.gender);
+    const lay = _computeTargetMuscleLayout(width, height);
+    if (lay.scale <= 0.01)
+        return null;
+    const vx = (Number(x) - lay.ox) / lay.scale;
+    const vy = (Number(y) - lay.oy) / lay.scale;
+    if (vx < 0 || vx > _TM2D_VB_W || vy < 0 || vy > _TM2D_VB_H)
+        return null;
+
+    const roles = _buildMuscleRoleSets(o.primaryMuscles, o.secondaryMuscles);
+    const list = geom.muscles;
+    let exactHit = null;
+    let nearHit = null;
+    let nearDistSq = 2.0 * 2.0; // 2 logical unit tolerance for slim muscles (neck/forearms)
+
+    for (let i = list.length - 1; i >= 0; --i) {
+        const m = list[i];
+        const s = m.shape;
+        if (vx >= s.minX && vx <= s.maxX && vy >= s.minY && vy <= s.maxY) {
+            if (_pointInPolygon(vx, vy, s.poly)) {
+                exactHit = m;
+                break;
+            }
+        }
+        if (vx >= s.minX - 2.2 && vx <= s.maxX + 2.2 && vy >= s.minY - 2.2 && vy <= s.maxY + 2.2) {
+            const dSq = _distToPolySq(vx, vy, s.poly);
+            if (dSq < nearDistSq) {
+                nearDistSq = dSq;
+                nearHit = m;
+            }
+        }
+    }
+
+    const chosen = exactHit || nearHit;
+    if (!chosen)
+        return null;
+
+    const mk = chosen.muscleKey;
+    const role = roles.primarySet[mk]
+        ? "primary"
+        : (roles.secondarySet[mk] ? "secondary" : "inactive");
+    return {
+        muscleKey: mk,
+        displayName: MUSCLE_DISPLAY_NAMES[mk] || (mk.charAt(0).toUpperCase() + mk.slice(1)),
+        side: chosen.side,
+        role: role,
+        anchorX: lay.ox + chosen.shape.cx * lay.scale,
+        anchorY: lay.oy + chosen.shape.minY * lay.scale
+    };
+}
+
+function _paintRoundedPill(ctx, x, y, w, h, r) {
+    const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+}
+
+function _paintMuscleStriations(ctx, shape, ox, oy, scale, litCol, shadeCol) {
+    const spanX = (shape.maxX - shape.minX) * scale;
+    const spanY = (shape.maxY - shape.minY) * scale;
+    const maxSpan = Math.max(spanX, spanY);
+    if (maxSpan < 8.0)
+        return;
+    const cx = ox + shape.cx * scale;
+    const cy = oy + shape.cy * scale;
+    const ang = shape.fiberAngle || 0.0;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const perpX = -sinA;
+    const perpY = cosA;
+    const halfLen = maxSpan * 0.58;
+    const step = Math.max(2.6, Math.min(5.0, Math.min(spanX, spanY) * 0.24));
+
+    ctx.save();
+    _traceSmoothShape(ctx, shape, ox, oy, scale);
+    ctx.clip();
+    ctx.lineCap = "round";
+    for (let k = -2; k <= 2; ++k) {
+        const off = k * step;
+        const bx = cx + perpX * off;
+        const by = cy + perpY * off;
+        const x0 = bx - cosA * halfLen;
+        const y0 = by - sinA * halfLen;
+        const x1 = bx + cosA * halfLen;
+        const y1 = by + sinA * halfLen;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(bx + perpX * (step * 0.14), by + perpY * (step * 0.14), x1, y1);
+        ctx.lineWidth = Math.max(0.55, 0.42 * scale);
+        ctx.strokeStyle = k % 2 === 0 ? litCol : shadeCol;
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+function _paintAnatomicalLandmarks(ctx, cx, isBack, isFemale, ox, oy, scale, lineCol, shadowCol) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(0.65, 0.55 * scale);
+    ctx.strokeStyle = lineCol;
+
+    if (!isBack) {
+        // Subtle collarbones (clavicles)
+        const clavOuter = isFemale ? 13.6 : 16.4;
+        ctx.beginPath();
+        ctx.moveTo(ox + (cx - 1.8) * scale, oy + 38.6 * scale);
+        ctx.quadraticCurveTo(ox + (cx - clavOuter * 0.5) * scale, oy + 37.6 * scale, ox + (cx - clavOuter) * scale, oy + 40.0 * scale);
+        ctx.moveTo(ox + (cx + 1.8) * scale, oy + 38.6 * scale);
+        ctx.quadraticCurveTo(ox + (cx + clavOuter * 0.5) * scale, oy + 37.6 * scale, ox + (cx + clavOuter) * scale, oy + 40.0 * scale);
+        ctx.stroke();
+
+        // Subtle sternum & linea alba center line
+        ctx.beginPath();
+        ctx.moveTo(ox + cx * scale, oy + 40.8 * scale);
+        ctx.lineTo(ox + cx * scale, oy + 80.5 * scale);
+        ctx.strokeStyle = shadowCol;
+        ctx.stroke();
+
+        // Subtle kneecap contour arcs
+        ctx.strokeStyle = lineCol;
+        for (let s = -1; s <= 1; s += 2) {
+            const kx = cx + s * 9.0;
+            ctx.beginPath();
+            ctx.arc(ox + kx * scale, oy + 145.4 * scale, 2.5 * scale, Math.PI * 0.18, Math.PI * 0.82);
+            ctx.stroke();
+        }
+    } else {
+        // Subtle spinal furrow midline
+        ctx.beginPath();
+        ctx.moveTo(ox + cx * scale, oy + 35.0 * scale);
+        ctx.lineTo(ox + cx * scale, oy + 87.2 * scale);
+        ctx.strokeStyle = shadowCol;
+        ctx.stroke();
+
+        // Subtle popliteal (back-of-knee) crease & Achilles tendon taper
+        ctx.strokeStyle = lineCol;
+        for (let s = -1; s <= 1; s += 2) {
+            const kx = cx + s * 9.0;
+            ctx.beginPath();
+            ctx.moveTo(ox + (kx - 2.4) * scale, oy + 145.6 * scale);
+            ctx.quadraticCurveTo(ox + kx * scale, oy + 144.6 * scale, ox + (kx + 2.4) * scale, oy + 145.6 * scale);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(ox + (cx + s * 8.4) * scale, oy + 178.0 * scale);
+            ctx.lineTo(ox + (cx + s * 8.4) * scale, oy + 185.6 * scale);
+            ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+function paintTargetMuscle2D(ctx, width, height, opts) {
+    ctx.clearRect(0, 0, width, height);
+    if (width <= 8 || height <= 8)
+        return null;
+
+    const o = opts || {};
+    const geom = getTargetMuscleGeometry(o.gender);
+    const lay = _computeTargetMuscleLayout(width, height);
+    const ox = lay.ox;
+    const oy = lay.oy;
+    const scale = lay.scale;
+
+    const colSurface = _tmParseColor(o.surfaceColor, { r: 26, g: 31, b: 42, a: 1.0 });
+    const colText = _tmParseColor(o.textColor, { r: 226, g: 232, b: 240, a: 1.0 });
+    const colSubtext = _tmParseColor(o.subtextColor, { r: 148, g: 163, b: 184, a: 1.0 });
+    const colPrimary = _tmParseColor(o.primaryColor, { r: 88, g: 168, b: 228, a: 1.0 });
+    const colSecondary = _tmParseColor(o.secondaryColor, { r: 224, g: 175, b: 104, a: 1.0 });
+    const colBorder = _tmParseColor(o.borderColor, { r: 64, g: 76, b: 96, a: 1.0 });
+    const isDark = _tmLum(colSurface) < 0.48;
+
+    const whiteRgb = { r: 242, g: 245, b: 250, a: 1.0 };
+    const darkRgb = { r: 14, g: 18, b: 26, a: 1.0 };
+
+    const bodyBase = _tmMix(colSurface, colText, isDark ? 0.14 : 0.11);
+    const bodyLit = _tmMix(bodyBase, whiteRgb, isDark ? 0.16 : 0.34);
+    const bodyShade = _tmMix(bodyBase, darkRgb, isDark ? 0.34 : 0.14);
+    const bodyOutline = _tmMix(colSurface, colText, isDark ? 0.34 : 0.40);
+
+    const inactiveBase = _tmMix(bodyBase, colText, isDark ? 0.11 : 0.10);
+    const inactiveLit = _tmMix(inactiveBase, whiteRgb, isDark ? 0.12 : 0.24);
+    const inactiveShade = _tmMix(inactiveBase, darkRgb, isDark ? 0.22 : 0.12);
+    const inactiveStroke = isDark ? "rgba(8,12,18,0.34)" : "rgba(24,32,46,0.16)";
+
+    const roles = _buildMuscleRoleSets(o.primaryMuscles, o.secondaryMuscles);
+    const hoveredKey = normalizeMuscleName(o.hoveredMuscle || "");
+    const selectedKey = normalizeMuscleName(o.selectedMuscle || "");
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // 1. Subtle ground contact shadows under Front & Back figures
+    if (typeof ctx.createRadialGradient === "function") {
+        const centers = [_TM2D_CX_FRONT, _TM2D_CX_BACK];
+        for (let ci = 0; ci < centers.length; ++ci) {
+            const gx = ox + centers[ci] * scale;
+            const gy = oy + 194.8 * scale;
+            const rx = 27.0 * scale;
+            const ry = 3.4 * scale;
+            ctx.save();
+            ctx.translate(gx, gy);
+            ctx.scale(1.0, ry / Math.max(0.1, rx));
+            const sGrad = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+            sGrad.addColorStop(0.0, isDark ? "rgba(0,0,0,0.34)" : "rgba(18,24,38,0.16)");
+            sGrad.addColorStop(0.65, isDark ? "rgba(0,0,0,0.12)" : "rgba(18,24,38,0.05)");
+            sGrad.addColorStop(1.0, "rgba(0,0,0,0)");
+            ctx.fillStyle = sGrad;
+            ctx.beginPath();
+            ctx.arc(0, 0, rx, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+
+    // 2. Smooth 2.5D-shaded body silhouettes (Front & Back)
+    const bodySpecs = [
+        { shape: geom.bodyFront, cx: _TM2D_CX_FRONT, isBack: false },
+        { shape: geom.bodyBack, cx: _TM2D_CX_BACK, isBack: true }
+    ];
+    for (let bi = 0; bi < bodySpecs.length; ++bi) {
+        const bs = bodySpecs[bi];
+        const sh = bs.shape;
+        _traceSmoothShape(ctx, sh, ox, oy, scale);
+        if (typeof ctx.createLinearGradient === "function") {
+            const bGrad = ctx.createLinearGradient(
+                ox + sh.minX * scale, oy + sh.minY * scale,
+                ox + sh.maxX * scale, oy + sh.maxY * scale
+            );
+            bGrad.addColorStop(0.0, _tmRgba(bodyLit, 0.98));
+            bGrad.addColorStop(0.48, _tmRgba(bodyBase, 0.98));
+            bGrad.addColorStop(1.0, _tmRgba(bodyShade, 0.98));
+            ctx.fillStyle = bGrad;
+        } else {
+            ctx.fillStyle = _tmRgba(bodyBase, 0.98);
+        }
+        ctx.fill();
+
+        ctx.lineWidth = Math.max(1.0, 1.05 * scale);
+        ctx.strokeStyle = _tmRgba(bodyOutline, isDark ? 0.62 : 0.56);
+        ctx.stroke();
+
+        _paintAnatomicalLandmarks(
+            ctx,
+            bs.cx,
+            bs.isBack,
+            geom.gender === "female",
+            ox,
+            oy,
+            scale,
+            _tmRgba(bodyOutline, isDark ? 0.34 : 0.30),
+            isDark ? "rgba(8,12,18,0.28)" : "rgba(24,32,46,0.14)"
+        );
+    }
+
+    // Helper to render one muscle lobe with 2.5D volume, optional spotlight & striations
+    function paintMuscleLobe(entry, role, isHovered, isSelected) {
+        const sh = entry.shape;
+        const x0 = ox + sh.minX * scale;
+        const y0 = oy + sh.minY * scale;
+        const x1 = ox + sh.maxX * scale;
+        const y1 = oy + sh.maxY * scale;
+
+        if (role === "inactive" && !isHovered && !isSelected) {
+            _traceSmoothShape(ctx, sh, ox, oy, scale);
+            if (typeof ctx.createLinearGradient === "function") {
+                const iGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+                iGrad.addColorStop(0.0, _tmRgba(inactiveLit, 0.84));
+                iGrad.addColorStop(0.55, _tmRgba(inactiveBase, 0.80));
+                iGrad.addColorStop(1.0, _tmRgba(inactiveShade, 0.82));
+                ctx.fillStyle = iGrad;
+            } else {
+                ctx.fillStyle = _tmRgba(inactiveBase, 0.80);
+            }
+            ctx.fill();
+            ctx.lineWidth = Math.max(0.55, 0.48 * scale);
+            ctx.strokeStyle = inactiveStroke;
+            ctx.stroke();
+            return;
+        }
+
+        const baseRgb = role === "primary"
+            ? colPrimary
+            : (role === "secondary" ? colSecondary : _tmMix(inactiveBase, colPrimary, 0.36));
+
+        // Soft spotlight halo for active/selected/hovered muscles
+        if (typeof ctx.createRadialGradient === "function") {
+            const mcx = ox + sh.cx * scale;
+            const mcy = oy + sh.cy * scale;
+            const span = Math.max(x1 - x0, y1 - y0, 10.0 * scale);
+            const rad = Math.max(8.0, span * (role === "primary" ? 0.72 : 0.64));
+            const hGrad = ctx.createRadialGradient(mcx, mcy, rad * 0.06, mcx, mcy, rad);
+            const haloPeak = isHovered ? 0.24 : (role === "primary" ? 0.16 : 0.13);
+            hGrad.addColorStop(0.0, _tmRgba(baseRgb, haloPeak));
+            hGrad.addColorStop(0.55, _tmRgba(baseRgb, haloPeak * 0.30));
+            hGrad.addColorStop(1.0, "rgba(0,0,0,0)");
+            ctx.fillStyle = hGrad;
+            ctx.beginPath();
+            ctx.arc(mcx, mcy, rad, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // 2.5D directional muscle-belly volume gradient
+        const litRgb = _tmMix(baseRgb, whiteRgb, isHovered ? 0.30 : (isDark ? 0.20 : 0.24));
+        const deepRgb = _tmMix(baseRgb, darkRgb, isDark ? 0.30 : 0.24);
+        const fillAlpha = role === "primary"
+            ? (isHovered ? 0.96 : 0.90)
+            : (role === "secondary" ? (isHovered ? 0.90 : 0.80) : 0.68);
+
+        _traceSmoothShape(ctx, sh, ox, oy, scale);
+        if (typeof ctx.createLinearGradient === "function") {
+            const mGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+            mGrad.addColorStop(0.0, _tmRgba(litRgb, fillAlpha));
+            mGrad.addColorStop(0.46, _tmRgba(baseRgb, fillAlpha));
+            mGrad.addColorStop(1.0, _tmRgba(deepRgb, fillAlpha));
+            ctx.fillStyle = mGrad;
+        } else {
+            ctx.fillStyle = _tmRgba(baseRgb, fillAlpha);
+        }
+        ctx.fill();
+
+        // Subtle directional anatomical fiber striations clipped inside the active muscle belly
+        _paintMuscleStriations(
+            ctx,
+            sh,
+            ox,
+            oy,
+            scale,
+            _tmRgba(whiteRgb, isDark ? 0.16 : 0.20),
+            _tmRgba(darkRgb, isDark ? 0.18 : 0.14)
+        );
+
+        // Crisp anatomical contour seam + luminous rim when active/hovered/selected
+        _traceSmoothShape(ctx, sh, ox, oy, scale);
+        ctx.lineWidth = Math.max(0.75, 0.65 * scale);
+        ctx.strokeStyle = isDark ? "rgba(8,12,18,0.44)" : "rgba(18,24,36,0.24)";
+        ctx.stroke();
+
+        if (isHovered || isSelected) {
+            ctx.lineWidth = Math.max(1.5, 1.35 * scale);
+            ctx.strokeStyle = _tmRgba(
+                isHovered ? _tmMix(baseRgb, whiteRgb, 0.55) : _tmMix(colPrimary, whiteRgb, 0.35),
+                0.95
+            );
+            ctx.stroke();
+        } else {
+            ctx.lineWidth = Math.max(0.55, 0.45 * scale);
+            ctx.strokeStyle = _tmRgba(litRgb, role === "primary" ? 0.42 : 0.34);
+            ctx.stroke();
+        }
+    }
+
+    // 3. Layered passes: inactive -> secondary -> primary -> hovered/selected on top
+    const mList = geom.muscles;
+    for (let i = 0; i < mList.length; ++i) {
+        const m = mList[i];
+        const mk = m.muscleKey;
+        if (!roles.primarySet[mk] && !roles.secondarySet[mk] && mk !== hoveredKey && mk !== selectedKey)
+            paintMuscleLobe(m, "inactive", false, false);
+    }
+    for (let i = 0; i < mList.length; ++i) {
+        const m = mList[i];
+        const mk = m.muscleKey;
+        if (roles.secondarySet[mk] && mk !== hoveredKey && mk !== selectedKey)
+            paintMuscleLobe(m, "secondary", false, false);
+    }
+    for (let i = 0; i < mList.length; ++i) {
+        const m = mList[i];
+        const mk = m.muscleKey;
+        if (roles.primarySet[mk] && mk !== hoveredKey && mk !== selectedKey)
+            paintMuscleLobe(m, "primary", false, false);
+    }
+    if (selectedKey && selectedKey !== hoveredKey) {
+        for (let i = 0; i < mList.length; ++i) {
+            const m = mList[i];
+            if (m.muscleKey === selectedKey) {
+                const r = roles.primarySet[selectedKey] ? "primary" : (roles.secondarySet[selectedKey] ? "secondary" : "inactive");
+                paintMuscleLobe(m, r, false, true);
+            }
+        }
+    }
+    if (hoveredKey) {
+        for (let i = 0; i < mList.length; ++i) {
+            const m = mList[i];
+            if (m.muscleKey === hoveredKey) {
+                const r = roles.primarySet[hoveredKey] ? "primary" : (roles.secondarySet[hoveredKey] ? "secondary" : "inactive");
+                paintMuscleLobe(m, r, true, hoveredKey === selectedKey);
+            }
+        }
+    }
+
+    // 4. Clean rounded FRONT / BACK pill badges underneath each figure
+    const pillW = Math.max(28.0, Math.min(82.0, 44.0 * scale));
+    const pillH = Math.max(9.0, Math.min(18.0, 13.5 * scale));
+    const pillMinY = oy + 195.2 * scale;
+    const pillMaxY = Math.max(pillMinY, height - pillH - 2.0);
+    const pillY = _tmClamp(oy + 205.5 * scale - pillH * 0.5, pillMinY, pillMaxY);
+    const pillBg = _tmMix(colSurface, colText, isDark ? 0.08 : 0.06);
+    const pillStroke = _tmMix(colBorder, colText, isDark ? 0.16 : 0.12);
+    const fontPx = Math.max(7, Math.min(12, Math.round(7.6 * scale)));
+    const labels = [
+        { cx: _TM2D_CX_FRONT, text: "FRONT" },
+        { cx: _TM2D_CX_BACK, text: "BACK" }
+    ];
+    ctx.font = "600 " + fontPx + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let li = 0; li < labels.length; ++li) {
+        const lx = ox + labels[li].cx * scale;
+        const px = lx - pillW * 0.5;
+        _paintRoundedPill(ctx, px, pillY, pillW, pillH, pillH * 0.5);
+        ctx.fillStyle = _tmRgba(pillBg, 0.92);
+        ctx.fill();
+        ctx.lineWidth = 1.0;
+        ctx.strokeStyle = _tmRgba(pillStroke, isDark ? 0.50 : 0.36);
+        ctx.stroke();
+
+        ctx.fillStyle = _tmRgba(colSubtext, 0.95);
+        ctx.fillText(labels[li].text, lx, pillY + pillH * 0.5 + 0.5);
+    }
+
+    ctx.restore();
+    return { layout: lay, gender: geom.gender };
+}
+
 

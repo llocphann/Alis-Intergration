@@ -3,11 +3,13 @@ mod archive;
 mod config;
 mod dbus;
 mod disk_usage;
+mod doc_preview;
 mod fs_ops;
 mod git;
 mod model;
 mod mounts;
 mod overlay_daemon;
+mod portal;
 mod properties;
 mod search;
 mod theme;
@@ -37,6 +39,7 @@ struct ParsedArgs {
     overlay_daemon: bool,
     new_window: bool,
     dbus_service: bool,
+    portal_service: bool,
     select_path: Option<PathBuf>,
     properties_path: Option<PathBuf>,
     paths: Vec<PathBuf>,
@@ -53,6 +56,7 @@ fn parse_cli_args(args: &[OsString], cwd: Option<&std::path::Path>) -> ParsedArg
             Some("--overlay-daemon") => parsed.overlay_daemon = true,
             Some("--new" | "--new-window" | "-n") => parsed.new_window = true,
             Some("--dbus-service" | "--gapplication-service") => parsed.dbus_service = true,
+            Some("--portal-service") => parsed.portal_service = true,
             Some("--select") => {
                 if let Some(next) = args.get(i + 1) {
                     parsed.select_path = resolve_arg_path(next, cwd);
@@ -127,6 +131,7 @@ Options:
       --select PATH         Reveal and select PATH inside its folder
       --properties PATH     Open Properties dialog for PATH
       --dbus-service        Run headless org.freedesktop.FileManager1 service
+      --portal-service      Run XDG Desktop Portal FileChooser backend
       --overlay-daemon      Run stdio JSON-RPC bridge for Alis Abyss Overlay
   -V, --version             Print version and exit
   -h, --help                Print help and exit",
@@ -155,6 +160,9 @@ fn main() -> glib::ExitCode {
     if early_parsed.overlay_daemon {
         overlay_daemon::run_stdio_daemon();
         return glib::ExitCode::SUCCESS;
+    }
+    if early_parsed.portal_service {
+        return portal::run_portal_service();
     }
 
     let app = gtk4::Application::builder()
@@ -433,11 +441,13 @@ mod tests {
             OsString::from("--help"),
             OsString::from("--version"),
             OsString::from("--overlay-daemon"),
+            OsString::from("--portal-service"),
         ];
         let p5 = parse_cli_args(&args5, None);
         assert!(p5.help);
         assert!(p5.version);
         assert!(p5.overlay_daemon);
+        assert!(p5.portal_service);
 
         // Preserve intentional leading/trailing spaces in paths
         assert_eq!(

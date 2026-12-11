@@ -74,6 +74,10 @@ Item {
                     if (root.promptMode === "confirmEmptyTrash") return Translation.tr("Empty Trash");
                     if (root.promptMode === "confirmRepairDrive") return Translation.tr("Repair Filesystem");
                     if (root.promptMode === "confirmCheckDrive") return Translation.tr("Check Filesystem");
+                    if (root.promptMode === "confirmPortalOverwrite")
+                        return (root.portalOverwriteTargets?.length ?? 0) > 1
+                            ? Translation.tr("Replace existing files?")
+                            : Translation.tr("Replace existing file?");
                     return Translation.tr("Delete Permanently");
                 }
             }
@@ -94,6 +98,7 @@ Item {
                     || root.promptMode === "confirmEmptyTrash"
                     || root.promptMode === "confirmRepairDrive"
                     || root.promptMode === "confirmCheckDrive"
+                    || root.promptMode === "confirmPortalOverwrite"
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: {
@@ -119,6 +124,8 @@ Item {
                         const dev = String(root.promptDriveTarget?.block_device ?? "");
                         return Translation.tr("Unmount \"%1\" (%2) and run a read-only filesystem check?").arg(nm).arg(dev);
                     }
+                    if (root.promptMode === "confirmPortalOverwrite")
+                        return String(root.portalOverwriteMessage ?? "");
                     return Translation.tr("Permanently delete %1 selected item(s)? This cannot be undone.").arg(root.actionPaths().length);
                 }
             }
@@ -128,6 +135,7 @@ Item {
                     && root.promptMode !== "confirmEmptyTrash"
                     && root.promptMode !== "confirmRepairDrive"
                     && root.promptMode !== "confirmCheckDrive"
+                    && root.promptMode !== "confirmPortalOverwrite"
                 Layout.fillWidth: true
                 height: 36
                 radius: 10
@@ -276,6 +284,8 @@ Item {
                             return Translation.tr("Repair");
                         if (root.promptMode === "confirmCheckDrive")
                             return Translation.tr("Check");
+                        if (root.promptMode === "confirmPortalOverwrite")
+                            return Translation.tr("Replace");
                         return Translation.tr("Confirm");
                     }
                     onClicked: root.submitPrompt()

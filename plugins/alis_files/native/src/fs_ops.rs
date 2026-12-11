@@ -95,39 +95,73 @@ impl UndoManager {
         !self.redo_stack.is_empty()
     }
 
-    pub fn undo(&mut self) -> Result<Option<String>, String> {
-        let Some(action) = self.undo_stack.last().cloned() else {
+    fn apply_step(
+        src_stack: &mut Vec<UndoAction>,
+        dst_stack: &mut Vec<UndoAction>,
+        reverse_moves: bool,
+        verb: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(action) = src_stack.last().cloned() else {
             return Ok(None);
         };
-        let (redo_entry, label) = match action {
+        match action {
             UndoAction::Moved { label, pairs } => {
-                let reversed: Vec<(PathBuf, PathBuf)> = pairs
-                    .iter()
-                    .rev()
-                    .map(|(from, to)| (to.clone(), from.clone()))
-                    .collect();
-                batch_move_pairs(&reversed)?;
-                (
-                    UndoAction::Moved {
-                        label: label.clone(),
-                        pairs,
-                    },
-                    label,
-                )
+                if reverse_moves {
+                    let reversed: Vec<(PathBuf, PathBuf)> = pairs
+                        .iter()
+                        .rev()
+                        .map(|(from, to)| (to.clone(), from.clone()))
+                        .collect();
+                    batch_move_pairs(&reversed)?;
+                } else {
+                    batch_move_pairs(&pairs)?;
+                }
+                let _ = src_stack.pop();
+                dst_stack.push(UndoAction::Moved {
+                    label: label.clone(),
+                    pairs,
+                });
+                Ok(Some(format!("{verb} {label}")))
             }
             UndoAction::Trashed { label, items } => {
                 let mut restored = Vec::new();
+                let mut remaining_rev = Vec::new();
+                let mut first_err: Option<String> = None;
                 for rec in items.iter().rev() {
-                    let target = restore_trashed_record(rec)?;
-                    restored.push(target);
+                    match restore_trashed_record(rec) {
+                        Ok(target) => restored.push(target),
+                        Err(e) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                            remaining_rev.push(rec.clone());
+                        }
+                    }
                 }
-                (
-                    UndoAction::Created {
-                        label: label.clone(),
-                        paths: restored,
-                    },
-                    label,
-                )
+                if let Some(err) = first_err {
+                    if !restored.is_empty() {
+                        remaining_rev.reverse();
+                        if remaining_rev.is_empty() {
+                            let _ = src_stack.pop();
+                        } else if let Some(top) = src_stack.last_mut() {
+                            *top = UndoAction::Trashed {
+                                label: label.clone(),
+                                items: remaining_rev,
+                            };
+                        }
+                        dst_stack.push(UndoAction::Created {
+                            label: label.clone(),
+                            paths: restored,
+                        });
+                    }
+                    return Err(err);
+                }
+                let _ = src_stack.pop();
+                dst_stack.push(UndoAction::Created {
+                    label: label.clone(),
+                    paths: restored,
+                });
+                Ok(Some(format!("{verb} {label}")))
             }
             UndoAction::Created { label, paths } => {
                 let existing: Vec<PathBuf> = paths
@@ -136,71 +170,43 @@ impl UndoManager {
                     .filter(|p| path_exists_or_symlink(p))
                     .cloned()
                     .collect();
-                let trashed = trash_batch(&existing)?;
-                (
-                    UndoAction::Trashed {
-                        label: label.clone(),
-                        items: trashed,
-                    },
-                    label,
-                )
+                let outcome = trash_batch_partial(&existing)?;
+                if let Some((_, err)) = outcome.failed.first() {
+                    let err_msg = format!("Trash failed: {err}");
+                    if !outcome.trashed.is_empty() {
+                        let remaining: Vec<PathBuf> =
+                            outcome.failed.into_iter().map(|(p, _)| p).rev().collect();
+                        if remaining.is_empty() {
+                            let _ = src_stack.pop();
+                        } else if let Some(top) = src_stack.last_mut() {
+                            *top = UndoAction::Created {
+                                label: label.clone(),
+                                paths: remaining,
+                            };
+                        }
+                        dst_stack.push(UndoAction::Trashed {
+                            label: label.clone(),
+                            items: outcome.trashed,
+                        });
+                    }
+                    return Err(err_msg);
+                }
+                let _ = src_stack.pop();
+                dst_stack.push(UndoAction::Trashed {
+                    label: label.clone(),
+                    items: outcome.trashed,
+                });
+                Ok(Some(format!("{verb} {label}")))
             }
-        };
-        // Only pop from undo_stack once the reversal has succeeded so history is never lost on failure.
-        let _ = self.undo_stack.pop();
-        self.redo_stack.push(redo_entry);
-        Ok(Some(format!("Undid {label}")))
+        }
+    }
+
+    pub fn undo(&mut self) -> Result<Option<String>, String> {
+        Self::apply_step(&mut self.undo_stack, &mut self.redo_stack, true, "Undid")
     }
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
-        let Some(action) = self.redo_stack.last().cloned() else {
-            return Ok(None);
-        };
-        let (undo_entry, label) = match action {
-            UndoAction::Moved { label, pairs } => {
-                batch_move_pairs(&pairs)?;
-                (
-                    UndoAction::Moved {
-                        label: label.clone(),
-                        pairs,
-                    },
-                    label,
-                )
-            }
-            UndoAction::Trashed { label, items } => {
-                let mut restored = Vec::new();
-                for rec in items.iter().rev() {
-                    let target = restore_trashed_record(rec)?;
-                    restored.push(target);
-                }
-                (
-                    UndoAction::Created {
-                        label: label.clone(),
-                        paths: restored,
-                    },
-                    label,
-                )
-            }
-            UndoAction::Created { label, paths } => {
-                let existing: Vec<PathBuf> = paths
-                    .iter()
-                    .rev()
-                    .filter(|p| path_exists_or_symlink(p))
-                    .cloned()
-                    .collect();
-                let trashed = trash_batch(&existing)?;
-                (
-                    UndoAction::Trashed {
-                        label: label.clone(),
-                        items: trashed,
-                    },
-                    label,
-                )
-            }
-        };
-        let _ = self.redo_stack.pop();
-        self.undo_stack.push(undo_entry);
-        Ok(Some(format!("Redid {label}")))
+        Self::apply_step(&mut self.redo_stack, &mut self.undo_stack, false, "Redid")
     }
 }
 
@@ -460,6 +466,28 @@ pub fn estimate_transfer_bytes(paths: &[PathBuf]) -> u64 {
 }
 
 /// Checks if any source in `sources` collides with an existing entry in `dest_dir`.
+fn is_same_fs_entry(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b))
+        && ma.dev() == mb.dev()
+        && ma.ino() == mb.ino()
+    {
+        return true;
+    }
+    if let (Some(pa), Some(na), Some(pb), Some(nb)) =
+        (a.parent(), a.file_name(), b.parent(), b.file_name())
+        && na == nb
+        && let (Ok(ca), Ok(cb)) = (pa.canonicalize(), pb.canonicalize())
+        && ca == cb
+    {
+        return true;
+    }
+    false
+}
+
 pub fn detect_transfer_conflicts(
     is_move: bool,
     sources: &[PathBuf],
@@ -474,7 +502,8 @@ pub fn detect_transfer_conflicts(
             continue;
         };
         let desired = dest_dir.join(name);
-        if is_move && desired == *src {
+        let same_entry = is_same_fs_entry(src, &desired);
+        if is_move && same_entry {
             continue;
         }
         let src_meta = fs::symlink_metadata(src).ok();
@@ -484,7 +513,7 @@ pub fn detect_transfer_conflicts(
         if src_is_dir && is_same_or_descendant(src, dest_dir) {
             return Err("Cannot move or copy a folder inside itself".into());
         }
-        if path_exists_or_symlink(&desired) && desired != *src {
+        if path_exists_or_symlink(&desired) && !same_entry {
             let dst_meta = fs::symlink_metadata(&desired).ok();
             let dst_is_dir = dst_meta
                 .as_ref()
@@ -520,7 +549,8 @@ pub fn plan_transfers(
             continue;
         };
         let desired = dest_dir.join(name);
-        if is_move && desired == *src {
+        let same_entry = is_same_fs_entry(src, &desired);
+        if is_move && same_entry {
             continue;
         }
         let src_is_dir = fs::symlink_metadata(src)
@@ -533,8 +563,8 @@ pub fn plan_transfers(
         let exists = path_exists_or_symlink(&desired) || reserved_targets.contains(&desired);
         let target = if !exists {
             desired
-        } else if desired == *src {
-            // Copy into same directory always generates a distinct sibling name.
+        } else if same_entry {
+            // Copy into same directory (including via symlinked parent) always generates a distinct sibling name.
             unique_destination_avoiding(&desired, src_is_dir, Some(&reserved_targets))
         } else {
             match policy {
@@ -583,7 +613,14 @@ fn copy_file_chunked(
             let _ = fs::remove_file(dst);
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Transfer cancelled"));
         }
-        let n = reader.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(dst);
+                return Err(e);
+            }
+        };
         if n == 0 {
             break;
         }
@@ -802,7 +839,11 @@ fn move_path_any_fs_impl(
             let child_dst = dst.join(entry.file_name());
             move_path_any_fs_impl(&child_src, &child_dst, true, replace, progress)?;
         }
-        let _ = fs::remove_dir(src);
+        if let Err(e) = fs::remove_dir(src)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
         return Ok(());
     }
 
@@ -840,12 +881,20 @@ fn move_path_any_fs_impl(
                 }
                 Err(copy_err)
             } else if let Err(rm_err) = remove_permanent(src) {
-                if is_permission_error(&rm_err) {
+                let final_rm = if is_permission_error(&rm_err) {
                     // Owned read-only (0o555) directory: make writable so unlink succeeds.
                     make_tree_writable(src);
                     remove_permanent(src)
                 } else {
                     Err(rm_err)
+                };
+                if let Err(rm_err) = final_rm {
+                    if !dst_existed_before && backup.is_none() {
+                        remove_partial_cleanup(dst);
+                    }
+                    Err(rm_err)
+                } else {
+                    Ok(())
                 }
             } else {
                 Ok(())
@@ -991,17 +1040,26 @@ pub struct TransferOutcome {
     pub count: usize,
 }
 
+#[allow(dead_code)]
 pub fn execute_planned_transfers(
     is_move: bool,
     planned: &[PlannedTransfer],
     progress: Option<&TransferProgress>,
 ) -> Result<TransferOutcome, String> {
+    execute_planned_transfers_with_partial(is_move, planned, progress).map_err(|(msg, _)| msg)
+}
+
+pub fn execute_planned_transfers_with_partial(
+    is_move: bool,
+    planned: &[PlannedTransfer],
+    progress: Option<&TransferProgress>,
+) -> Result<TransferOutcome, (String, TransferOutcome)> {
     let mut outcome = TransferOutcome::default();
     let mut denied: Vec<(PathBuf, PathBuf, ConflictPolicy, bool)> = Vec::new();
     for item in planned {
         if let Some(p) = progress {
             if p.is_cancelled() {
-                return Err("Transfer cancelled".into());
+                return Err(("Transfer cancelled".into(), outcome));
             }
             let name = item
                 .source
@@ -1027,7 +1085,7 @@ pub fn execute_planned_transfers(
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    return Err("Transfer cancelled".into());
+                    return Err(("Transfer cancelled".into(), outcome));
                 }
                 Err(e) if is_permission_error(&e) => {
                     denied.push((
@@ -1037,7 +1095,7 @@ pub fn execute_planned_transfers(
                         merging_existing_dir,
                     ));
                 }
-                Err(e) => return Err(format!("Move failed: {e}")),
+                Err(e) => return Err((format!("Move failed: {e}"), outcome)),
             }
         } else {
             match copy_recursive_impl(&item.source, &item.destination, merge, replace, progress) {
@@ -1048,7 +1106,7 @@ pub fn execute_planned_transfers(
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    return Err("Transfer cancelled".into());
+                    return Err(("Transfer cancelled".into(), outcome));
                 }
                 Err(e) if is_permission_error(&e) => {
                     denied.push((
@@ -1058,7 +1116,7 @@ pub fn execute_planned_transfers(
                         merging_existing_dir,
                     ));
                 }
-                Err(e) => return Err(format!("Copy failed: {e}")),
+                Err(e) => return Err((format!("Copy failed: {e}"), outcome)),
             }
         }
         if let Some(p) = progress {
@@ -1070,20 +1128,20 @@ pub fn execute_planned_transfers(
         if let Some(p) = progress
             && p.is_cancelled()
         {
-            return Err("Transfer cancelled".into());
+            return Err(("Transfer cancelled".into(), outcome));
         }
         // Single simple normal op uses direct `mv`/`cp`; Replace, Merge, or batches use one
         // atomic `pkexec sh -c` so Polkit never prompts twice for a single operation.
         let single_simple = denied.len() == 1
             && denied[0].2 != ConflictPolicy::Replace
             && !(is_move && denied[0].3);
-        if single_simple {
+        let pk_res = if single_simple {
             let (src, dst, _, _) = &denied[0];
             if is_move {
                 run_pkexec(
                     "mv",
                     &[OsStr::new("-T"), OsStr::new("--"), src.as_os_str(), dst.as_os_str()],
-                )?;
+                )
             } else {
                 run_pkexec(
                     "cp",
@@ -1093,13 +1151,13 @@ pub fn execute_planned_transfers(
                         src.as_os_str(),
                         dst.as_os_str(),
                     ],
-                )?;
+                )
             }
         } else {
             let step = if is_move {
-                "while [ $# -ge 3 ]; do if [ \"$3\" = replace ]; then rm -rf -- \"$2\" || exit $?; fi; if [ \"$3\" = merge ]; then cp -aT -- \"$1\" \"$2\" && rm -rf -- \"$1\" || exit $?; else mv -T -- \"$1\" \"$2\" || exit $?; fi; shift 3; done"
+                "while [ $# -ge 3 ]; do bak=\"\"; if [ \"$3\" = replace ] && { [ -e \"$2\" ] || [ -L \"$2\" ]; }; then bak=\"$2.alis-bak-$$\"; n=0; while [ -e \"$bak\" ] || [ -L \"$bak\" ]; do n=$((n+1)); bak=\"$2.alis-bak-$$-$n\"; done; mv -T -- \"$2\" \"$bak\" || exit $?; fi; if [ \"$3\" = merge ]; then if cp -aT -- \"$1\" \"$2\" && rm -rf -- \"$1\"; then [ -z \"$bak\" ] || rm -rf -- \"$bak\"; else rc=$?; if [ -n \"$bak\" ] && { [ -e \"$bak\" ] || [ -L \"$bak\" ]; }; then rm -rf -- \"$2\" 2>/dev/null; mv -T -- \"$bak\" \"$2\" 2>/dev/null; fi; exit $rc; fi; else if mv -T -- \"$1\" \"$2\"; then [ -z \"$bak\" ] || rm -rf -- \"$bak\"; else rc=$?; if [ -n \"$bak\" ] && { [ -e \"$bak\" ] || [ -L \"$bak\" ]; }; then rm -rf -- \"$2\" 2>/dev/null; mv -T -- \"$bak\" \"$2\" 2>/dev/null; fi; exit $rc; fi; fi; shift 3; done"
             } else {
-                "while [ $# -ge 3 ]; do if [ \"$3\" = replace ]; then rm -rf -- \"$2\" || exit $?; fi; cp -aT -- \"$1\" \"$2\" || exit $?; shift 3; done"
+                "while [ $# -ge 3 ]; do bak=\"\"; if [ \"$3\" = replace ] && { [ -e \"$2\" ] || [ -L \"$2\" ]; }; then bak=\"$2.alis-bak-$$\"; n=0; while [ -e \"$bak\" ] || [ -L \"$bak\" ]; do n=$((n+1)); bak=\"$2.alis-bak-$$-$n\"; done; mv -T -- \"$2\" \"$bak\" || exit $?; fi; if cp -aT -- \"$1\" \"$2\"; then [ -z \"$bak\" ] || rm -rf -- \"$bak\"; else rc=$?; if [ -n \"$bak\" ] && { [ -e \"$bak\" ] || [ -L \"$bak\" ]; }; then rm -rf -- \"$2\" 2>/dev/null; mv -T -- \"$bak\" \"$2\" 2>/dev/null; fi; exit $rc; fi; shift 3; done"
             };
             let mut args: Vec<OsString> = Vec::with_capacity(denied.len() * 3 + 3);
             args.push(OsString::from("-c"));
@@ -1117,7 +1175,10 @@ pub fn execute_planned_transfers(
                 };
                 args.push(OsString::from(mode_tag));
             }
-            run_pkexec("sh", &args)?;
+            run_pkexec("sh", &args)
+        };
+        if let Err(err) = pk_res {
+            return Err((err, outcome));
         }
         for (src, dst, _, merging_dir) in denied {
             outcome.count += 1;
@@ -1284,6 +1345,7 @@ pub fn trash_batch_partial(paths: &[PathBuf]) -> Result<BatchTrashOutcome, Strin
     Ok(outcome)
 }
 
+#[allow(dead_code)]
 pub fn trash_batch(paths: &[PathBuf]) -> Result<Vec<TrashedRecord>, String> {
     let outcome = trash_batch_partial(paths)?;
     if let Some((_, err)) = outcome.failed.first() {
@@ -1793,14 +1855,62 @@ pub fn rename_single(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if target == path {
         return Ok(target);
     }
+    let mut case_only_same_inode = false;
     if path_exists_or_symlink(&target) {
-        return Err(format!("'{clean}' already exists"));
+        use std::os::unix::fs::MetadataExt;
+        let same_inode = match (fs::symlink_metadata(path), fs::symlink_metadata(&target)) {
+            (Ok(ms), Ok(mt)) => ms.dev() == mt.dev() && ms.ino() == mt.ino(),
+            _ => false,
+        };
+        let is_case_only = path
+            .file_name()
+            .is_some_and(|old| old.to_string_lossy().to_lowercase() == clean.to_lowercase());
+        if same_inode && is_case_only {
+            case_only_same_inode = true;
+        } else {
+            return Err(format!("'{clean}' already exists"));
+        }
+    }
+    if case_only_same_inode {
+        let pid = std::process::id();
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_target = unique_destination_for(
+            &parent.join(format!(".alis-case-rename-{pid}-{seq}")),
+            true,
+        );
+        if let Err(e) = fs::rename(path, &tmp_target) {
+            if is_permission_error(&e) {
+                run_pkexec(
+                    "sh",
+                    &[
+                        OsStr::new("-c"),
+                        OsStr::new("mv -T -- \"$1\" \"$2\" && (mv -T -- \"$2\" \"$3\" || { mv -T -- \"$2\" \"$1\" 2>/dev/null; exit 1; })"),
+                        OsStr::new("--"),
+                        path.as_os_str(),
+                        tmp_target.as_os_str(),
+                        target.as_os_str(),
+                    ],
+                )?;
+                return Ok(target);
+            }
+            return Err(format!("Rename failed: {e}"));
+        }
+        if let Err(e) = fs::rename(&tmp_target, &target) {
+            let _ = fs::rename(&tmp_target, path);
+            return Err(format!("Rename failed: {e}"));
+        }
+        return Ok(target);
     }
     if let Err(e) = fs::rename(path, &target) {
         if is_permission_error(&e) {
             run_pkexec(
                 "mv",
-                &[OsStr::new("--"), path.as_os_str(), target.as_os_str()],
+                &[
+                    OsStr::new("-T"),
+                    OsStr::new("--"),
+                    path.as_os_str(),
+                    target.as_os_str(),
+                ],
             )?;
         } else {
             return Err(format!("Rename failed: {e}"));
@@ -2576,6 +2686,68 @@ mod tests {
         assert_eq!(pk_outcome.failed[0].0, ptrash_dir.join("pk_unmoved.txt"));
         assert_eq!(pk_outcome.failed[1].0, pk_partial_orig);
         assert!(!pk_unmoved_info.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round2_self_replace_symlink_case_rename_and_partial_undo() {
+        let dir = std::env::temp_dir().join(format!("alis-files-r2-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real_sub = dir.join("real");
+        let link_sub = dir.join("link");
+        fs::create_dir_all(&real_sub).unwrap();
+        std::os::unix::fs::symlink(&real_sub, &link_sub).unwrap();
+
+        let f = real_sub.join("same.txt");
+        fs::write(&f, "precious").unwrap();
+        // Moving onto symlinked parent pointing to same directory must NOT conflict or destroy source
+        let move_conflicts = detect_transfer_conflicts(true, std::slice::from_ref(&f), &link_sub).unwrap();
+        assert!(move_conflicts.is_empty());
+        let move_plan = plan_transfers(true, std::slice::from_ref(&f), &link_sub, ConflictPolicy::Replace, &HashMap::new()).unwrap();
+        assert!(move_plan.is_empty());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "precious");
+        // Copying onto symlinked parent generates sibling copy instead of self-replace
+        let copy_plan = plan_transfers(false, std::slice::from_ref(&f), &link_sub, ConflictPolicy::Replace, &HashMap::new()).unwrap();
+        assert_eq!(copy_plan.len(), 1);
+        assert_ne!(copy_plan[0].destination.file_name(), f.file_name());
+
+        // Case-only 2-step rename when dst exists with same inode (simulated via hardlink)
+        let lower = real_sub.join("casefile.txt");
+        let upper = real_sub.join("CaseFile.txt");
+        fs::write(&lower, "case-payload").unwrap();
+        fs::hard_link(&lower, &upper).unwrap();
+        let renamed = rename_single(&lower, "CaseFile.txt").unwrap();
+        assert_eq!(renamed, upper);
+        assert!(!lower.exists());
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "case-payload");
+
+        // Partial batch trash undo partitions restored vs failed without wedging
+        let trash_dir = dir.join("fake_trash");
+        fs::create_dir_all(&trash_dir).unwrap();
+        let t_ok = trash_dir.join("ok.txt");
+        fs::write(&t_ok, "restorable").unwrap();
+        let restore_dst = real_sub.join("restored_ok.txt");
+        let mut um = UndoManager::default();
+        um.push(UndoAction::Trashed {
+            label: "Trash 2 items".into(),
+            items: vec![
+                TrashedRecord {
+                    original: real_sub.join("missing.txt"),
+                    trash_file: trash_dir.join("does_not_exist.txt"),
+                    trash_info: PathBuf::new(),
+                },
+                TrashedRecord {
+                    original: restore_dst.clone(),
+                    trash_file: t_ok,
+                    trash_info: PathBuf::new(),
+                },
+            ],
+        });
+        assert!(um.undo().is_err());
+        assert!(restore_dst.is_file(), "valid item must still be restored");
+        assert!(um.can_redo(), "restored item must be pushed to redo stack");
+        assert!(um.can_undo(), "remaining failed item stays cleanly on undo stack");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -167,7 +167,7 @@ Item {
                 root._manualLevelBeforeSleep = trimmedLevel
             else if (root.profile === "firmware" && !root._daemonRunning)
                 root._manualLevelBeforeSleep = ""
-            root._daemonRunningBeforeSleep = root._daemonRunning
+            root._daemonRunningBeforeSleep = (root.active || root.managedIntentEnabled) && root._daemonRunning
         }
         root._scheduleConfiguredFanLevelApply()
         root._maybeRecoverManagedOnStartup()
@@ -248,7 +248,7 @@ Item {
         if (goingToSleep) {
             root._sleeping = true
             root._managedBeforeSleep = root.active || root.enabled || root.profile === "managed"
-            root._daemonRunningBeforeSleep = root._daemonRunning
+            root._daemonRunningBeforeSleep = (root.active || root.managedIntentEnabled) && root._daemonRunning
             const trimmedLevel = String(root.fanLevel ?? "").trim()
             if (root.profile === "manual" && /^[1-7]$/.test(trimmedLevel))
                 root._manualLevelBeforeSleep = trimmedLevel
@@ -394,7 +394,9 @@ Item {
             root._manualLevelBeforeSleep = ""
         } else if (!root._reapplyManagedAfterBounce) {
             root._managedBeforeSleep = false
+            root._daemonRunning = false
             root._daemonRunningBeforeSleep = false
+            root._systemSleepMetaDirty = true
             root._manualLevelBeforeSleep = ""
         }
 
@@ -552,7 +554,7 @@ Item {
         property bool startObserved: false
         command: [
             "/bin/sh", "-c",
-            "for p in \"$1\" /usr/libexec/alis-thinkfan /usr/libexec/inir-thinkfan \"$2\"; do if [ -n \"$p\" ] && [ -x \"$p\" ]; then if [ \"$3\" = \"1\" ]; then wakeup=0; systemctl is-enabled --quiet thinkfan-wakeup.service 2>/dev/null && wakeup=1; auto_cfg=1; for c in /etc/thinkfan.yaml /etc/thinkfan.conf; do if [ -r \"$c\" ]; then grep -Eq 'level[[:space:]]+auto|\"auto\"' \"$c\" || auto_cfg=0; break; fi; done; proc=0; pgrep -x thinkfan >/dev/null 2>&1 && proc=1; printf 'META:wakeup=%s,autoCfg=%s,proc=%s\\n' \"$wakeup\" \"$auto_cfg\" \"$proc\"; fi; printf 'HELPER:%s\\n' \"$p\"; exec \"$p\" --status; fi; done; exit 127",
+            "for p in \"$1\" /usr/libexec/alis-thinkfan /usr/libexec/inir-thinkfan \"$2\"; do if [ -n \"$p\" ] && [ -x \"$p\" ]; then if [ \"$3\" = \"1\" ]; then wakeup=0; systemctl is-enabled --quiet thinkfan-wakeup.service 2>/dev/null && wakeup=1; auto_cfg=1; for c in /etc/thinkfan.yaml /etc/thinkfan.conf; do if [ -r \"$c\" ]; then (grep -Ev '^[[:space:]]*#' \"$c\" | grep -Eq 'level[[:space:]]+auto|level:[[:space:]]*auto|\"auto\"' || grep -Ev '^[[:space:]]*#' \"$c\" | grep -Fq \"'auto'\") || auto_cfg=0; break; fi; done; proc=0; pgrep -x thinkfan >/dev/null 2>&1 && proc=1; printf 'META:wakeup=%s,autoCfg=%s,proc=%s\\n' \"$wakeup\" \"$auto_cfg\" \"$proc\"; fi; printf 'HELPER:%s\\n' \"$p\"; exec \"$p\" --status; fi; done; exit 127",
             "sh", root.helperPath, root.packagedHelperPath, (root.probeSystemSleepMeta && root._systemSleepMetaDirty) ? "1" : "0"
         ]
 
@@ -648,6 +650,7 @@ Item {
             root.lastApplySucceeded = false
             root.lastApplyError = "apply-start-failed"
             root.pendingOperation = ""
+            root._systemSleepMetaDirty = true
             root._reapplyManagedAfterBounce = false
             console.warn("[ThinkFan] Failed to start privileged fan-control helper")
             Qt.callLater(() => { if (root._live) root.refresh() })
@@ -674,6 +677,11 @@ Item {
             const intentTarget = root._pendingManagedIntentValue
             root._pendingManagedIntentValue = ""
             root.pendingOperation = ""
+            root._systemSleepMetaDirty = true
+            if (succeeded && completedOperation === "profile:firmware" && !root._reapplyManagedAfterBounce) {
+                root._daemonRunning = false
+                root._daemonRunningBeforeSleep = false
+            }
             if (succeeded && Config.ready && intentTarget.length > 0
                     && (completedOperation === "profile:managed" || completedOperation === "profile:firmware")) {
                 const desiredManaged = completedOperation === "profile:managed"

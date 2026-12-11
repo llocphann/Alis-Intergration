@@ -14,6 +14,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +28,18 @@ class MpdError(RuntimeError):
 
 
 def _quote(value: Any) -> str:
-    text = str(value)
+    text = str(value).replace("\r", "").replace("\n", "").replace("\x00", "")
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _parse_mpd_host_password(host: str) -> tuple[str, str | None]:
+    if host.startswith("/"):
+        return host, None
+    if "@" in host:
+        password, target = host.split("@", 1)
+        if target:
+            return target, password
+    return host, None
 
 
 def _load_json_list_argument(value: str) -> list[Any]:
@@ -51,17 +62,20 @@ class MpdClient:
         self.stream = None
 
     def __enter__(self) -> "MpdClient":
-        if self.host.startswith("/"):
+        target_host, password = _parse_mpd_host_password(self.host)
+        if target_host.startswith("/"):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(self.timeout)
-            sock.connect(self.host)
+            sock.connect(target_host)
         else:
-            sock = socket.create_connection((self.host, self.port), self.timeout)
+            sock = socket.create_connection((target_host, self.port), self.timeout)
         self.sock = sock
         self.stream = sock.makefile("rwb", buffering=0)
         greeting = self.stream.readline().decode("utf-8", errors="replace").strip()
         if not greeting.startswith("OK MPD "):
             raise MpdError("invalid_greeting")
+        if password:
+            self.command("password", password)
         return self
 
     def __exit__(self, *_exc: Any) -> None:
@@ -343,9 +357,17 @@ def _write_cached_art(track: dict[str, Any], data: bytes, mime: str) -> str:
     ART_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     key = _art_cache_key(track)
     target = ART_CACHE_DIR / (key + _art_extension(data, mime))
-    temp = target.with_suffix(target.suffix + ".tmp")
-    temp.write_bytes(data)
-    os.replace(temp, target)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(ART_CACHE_DIR))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     try:
         return target.resolve().as_uri()
     except ValueError:

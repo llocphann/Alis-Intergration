@@ -199,7 +199,8 @@ pub fn classify_path(path: &Path, is_dir: bool, mode: u32) -> FileKind {
         | "kt" | "swift" | "sh" | "bash" | "zsh" | "fish" | "kdl" | "toml" | "yaml" | "yml" | "json"
         | "xml" | "html" | "htm" | "css" | "scss" | "sql" | "lua" | "zig" | "nix" | "rb" | "php"
         | "makefile" | "cmake" | "dockerfile" => FileKind::Code,
-        "doc" | "docx" | "odt" | "rtf" | "epub" | "pptx" | "xlsx" | "ods" | "odp" | "csv" => {
+        "doc" | "docx" | "docm" | "dotx" | "odt" | "fodt" | "rtf" | "epub" | "ppt" | "pptx"
+        | "pptm" | "ppsx" | "odp" | "fodp" | "xls" | "xlsx" | "xlsm" | "ods" | "fods" | "csv" => {
             FileKind::Document
         }
         "txt" | "log" | "conf" | "cfg" | "ini" | "env" | "gitignore" | "desktop" | "service" => {
@@ -232,13 +233,18 @@ fn unescape_mountinfo_path(raw: &str) -> PathBuf {
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() {
-            let oct = &raw[i + 1..i + 4];
-            if let Ok(v) = u8::from_str_radix(oct, 8) {
-                out.push(v);
-                i += 4;
-                continue;
-            }
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && (b'0'..=b'3').contains(&bytes[i + 1])
+            && (b'0'..=b'7').contains(&bytes[i + 2])
+            && (b'0'..=b'7').contains(&bytes[i + 3])
+        {
+            let v = ((bytes[i + 1] - b'0') << 6)
+                | ((bytes[i + 2] - b'0') << 3)
+                | (bytes[i + 3] - b'0');
+            out.push(v);
+            i += 4;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -729,6 +735,18 @@ mod tests {
         assert_eq!(classify_path(Path::new("backup.tar.zst"), false, 0o644), FileKind::Archive);
         assert_eq!(classify_path(Path::new("run.sh"), false, 0o755), FileKind::Code);
         assert_eq!(classify_path(Path::new("bin"), false, 0o755), FileKind::Executable);
+        assert_eq!(classify_path(Path::new("book.pdf"), false, 0o644), FileKind::Pdf);
+        for ext in [
+            "doc", "docx", "docm", "dotx", "odt", "fodt", "rtf", "epub", "ppt", "pptx", "pptm",
+            "ppsx", "odp", "fodp", "xls", "xlsx", "xlsm", "ods", "fods", "csv",
+        ] {
+            let p = format!("sample.{ext}");
+            assert_eq!(
+                classify_path(Path::new(&p), false, 0o644),
+                FileKind::Document,
+                "expected Document kind for {p}"
+            );
+        }
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1536), "1.50 KB");
         assert_eq!(format_size(12 * 1024 * 1024), "12.0 MB");
@@ -776,6 +794,19 @@ mod tests {
             fstype_for_path_in_mounts(Path::new("/home/user/.local/share/Trash/files/x"), &mounts)
                 .as_deref(),
             Some("ext4")
+        );
+    }
+
+    #[test]
+    fn unescape_mountinfo_path_handles_octal_and_utf8_after_backslash() {
+        assert_eq!(
+            unescape_mountinfo_path(r"/mnt/My\040Drive"),
+            PathBuf::from("/mnt/My Drive")
+        );
+        // Must not panic when backslash is followed by multi-byte UTF-8 sequence
+        assert_eq!(
+            unescape_mountinfo_path("/mnt/a\\é_dir"),
+            PathBuf::from("/mnt/a\\é_dir")
         );
     }
 }

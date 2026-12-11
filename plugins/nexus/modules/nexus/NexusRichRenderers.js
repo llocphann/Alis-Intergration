@@ -112,12 +112,17 @@ function renderInlineMarkdownToHtml(rawText, textColor, accentColor, mutedColor)
     const acc = String(accentColor ?? "#7dd3fc");
     const mut = String(mutedColor ?? "#94a3b8");
 
-    // Inline math $...$ (preserve outside code)
+    // Placeholder-protect inline code `...` BEFORE math/markdown/tag substitution
+    const codeSlots = [];
+    s = s.replace(/`([^`\n]+)`/g, function(_m, inner) {
+        const idx = codeSlots.length;
+        codeSlots.push("<code style=\"background-color:rgba(148,163,184,0.16); color:" + acc + "; font-family:monospace;\">&nbsp;" + inner + "&nbsp;</code>");
+        return "\uE000CODE" + idx + "\uE001";
+    });
+    // Inline math $...$ (safe: inline code already protected)
     s = s.replace(/\$([^$\n]+)\$/g, function(_m, inner) {
         return "<span style=\"color:" + acc + "; font-family: serif;\">" + _applyLatexReplacements(inner) + "</span>";
     });
-    // Inline code `...`
-    s = s.replace(/`([^`\n]+)`/g, "<code style=\"background-color:rgba(148,163,184,0.16); color:" + acc + "; font-family:monospace;\">&nbsp;$1&nbsp;</code>");
     // Highlight ==...==
     s = s.replace(/==([^=\n]+)==/g, "<span style=\"background-color:rgba(250,204,21,0.24);\">$1</span>");
     // Bold **...** and __...__
@@ -139,6 +144,11 @@ function renderInlineMarkdownToHtml(rawText, textColor, accentColor, mutedColor)
     s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, "$1<a href=\"$2\" style=\"color:" + acc + "; text-decoration:underline;\">$2</a>");
     // Inline #tags
     s = s.replace(/(^|\s)(#[A-Za-z][A-Za-z0-9_/-]*)/g, "$1<span style=\"color:" + mut + ";\">$2</span>");
+    if (codeSlots.length > 0) {
+        s = s.replace(/\uE000CODE(\d+)\uE001/g, function(_m, i) {
+            return codeSlots[Number(i)] ?? "";
+        });
+    }
     return "<span style=\"color:" + String(textColor ?? "#e2e8f0") + ";\">" + s + "</span>";
 }
 
@@ -279,25 +289,38 @@ function parseMermaid(src) {
             const line = lines[i].trim();
             if (!line || line.startsWith("%%") || /^(subgraph|end|classDef|class|style|linkStyle)\b/i.test(line))
                 continue;
-            // Split chained edges like A --> B --> C or A -. label .-> B or A -->|label| B
-            const arrowRe = /\s+(-->|==>|-\.->|---|-.-)(?:\|([^|]+)\|)?\s+|\s+--\s+([^->]+)\s+-->\s+/;
-            let remaining = line;
-            let seg = remaining.match(/^(.+?)\s+(-->|==>|\.-+\->|-\.->|---)\s*(?:\|([^|]+)\|)?\s*(.+)$/);
-            if (seg) {
-                const leftTok = seg[1].trim();
-                const arrow = seg[2];
-                const edgeLabel = String(seg[3] ?? "").trim();
-                const rightTok = seg[4].trim();
-                const fromN = ensureNode(leftTok);
-                const toN = ensureNode(rightTok);
-                if (fromN && toN) {
-                    edges.push({
-                        from: fromN.id,
-                        to: toN.id,
-                        label: edgeLabel,
-                        dashed: arrow.indexOf(".") !== -1,
-                        thick: arrow === "==>"
-                    });
+            // Parse chained edges iteratively: e.g. A --> B --> C, A -->|label| B, A -- label --> B
+            const edgeSplitRe = /\s+(?:--\s+([^->]+?)\s+(-->|==>|---)|(-->|==>|\.-+\->|-\.->|---)\s*(?:\|([^|]+)\|)?)\s+/g;
+            const tokens = [];
+            const links = [];
+            let lastPos = 0;
+            let m;
+            while ((m = edgeSplitRe.exec(line)) !== null) {
+                tokens.push(line.slice(lastPos, m.index).trim());
+                links.push({
+                    arrow: m[2] || m[3] || "-->",
+                    label: String(m[1] || m[4] || "").trim()
+                });
+                lastPos = m.index + m[0].length;
+            }
+            if (links.length > 0) {
+                tokens.push(line.slice(lastPos).trim());
+                for (let k = 0; k < links.length; ++k) {
+                    const leftTok = tokens[k];
+                    const rightTok = tokens[k + 1];
+                    if (!leftTok || !rightTok)
+                        continue;
+                    const fromN = ensureNode(leftTok);
+                    const toN = ensureNode(rightTok);
+                    if (fromN && toN) {
+                        edges.push({
+                            from: fromN.id,
+                            to: toN.id,
+                            label: links[k].label,
+                            dashed: links[k].arrow.indexOf(".") !== -1,
+                            thick: links[k].arrow === "==>"
+                        });
+                    }
                 }
             } else {
                 ensureNode(line);

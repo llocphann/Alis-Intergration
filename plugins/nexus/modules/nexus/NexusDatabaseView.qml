@@ -83,11 +83,12 @@ Rectangle {
 
     function groupedBuckets(): var {
         const key = groupField.text.trim() || "status";
+        const keyLower = key.toLowerCase();
         const map = {};
         const order = [];
         for (let i = 0; i < rows.length; ++i) {
             const r = rows[i];
-            const val = String(r?.frontmatter?.[key] ?? r?.[key] ?? "(None)").trim() || "(None)";
+            const val = String(r?.frontmatter?.[keyLower] ?? r?.frontmatter?.[key] ?? r?.[key] ?? "(None)").trim() || "(None)";
             if (!map[val]) {
                 map[val] = [];
                 order.push(val);

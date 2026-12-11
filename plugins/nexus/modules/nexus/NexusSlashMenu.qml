@@ -41,7 +41,7 @@ Rectangle {
         { "id": "image", "label": "Paste Image", "hint": "Clipboard", "snippet": "", "back": 0, "icon": "image", "action": "paste-image" },
         { "id": "flashcard", "label": "Q/A Flashcard", "hint": "Q :: A", "snippet": "Question :: Answer", "back": 0, "icon": "style", "action": "insert" },
         { "id": "cloze", "label": "Cloze Flashcard", "hint": "{{c1::term}}", "snippet": "{{c1::}}", "back": 2, "icon": "psychology", "action": "insert" },
-        { "id": "date", "label": "Today's Date", "hint": Qt.formatDate(new Date(), "yyyy-MM-dd"), "snippet": Qt.formatDate(new Date(), "yyyy-MM-dd"), "back": 0, "icon": "today", "action": "insert" },
+        { "id": "date", "label": "Today's Date", "hint": "YYYY-MM-DD", "snippet": "", "back": 0, "icon": "today", "action": "insert" },
         { "id": "divider", "label": "Divider Line", "hint": "---", "snippet": "\n---\n", "back": 0, "icon": "horizontal_rule", "action": "insert" }
     ]
 
@@ -75,7 +75,10 @@ Rectangle {
         const idx = Math.max(0, Math.min(filteredItems.length - 1, selectedIndex));
         const item = filteredItems[idx];
         isOpen = false;
-        insertSnippet(String(item.snippet), Number(item.back || 0), String(item.action || "insert"));
+        const snippet = item.id === "date"
+            ? Qt.formatDate(new Date(), "yyyy-MM-dd")
+            : String(item.snippet);
+        insertSnippet(snippet, Number(item.back || 0), String(item.action || "insert"));
         return true;
     }
 

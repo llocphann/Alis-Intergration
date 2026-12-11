@@ -77,6 +77,7 @@ Item {
     property string propsTargetPath: ""
     property var propsDirTotals: null
     property bool propsDirLoading: false
+    property bool propsDirRequiresDemand: false
     property var propsChecksums: ({})
     property var propsChecksumBusy: ({})
     property int _propsGen: 0
@@ -123,10 +124,25 @@ Item {
     property var quickLookEntry: null
     property string quickLookText: ""
     property bool quickLookLoading: false
+    property bool quickLookIsDoc: false
     property int quickLookPdfPage: 1
     property int quickLookPdfPages: 1
     property string quickLookPdfImagePath: ""
     property int _quickLookGen: 0
+
+    // Live Inspector Multi-Page Document & Text Preview state
+    property string inspectorPreviewPath: ""
+    property string inspectorPreviewMode: "" // "" | "doc" | "image" | "text" | "art"
+    property int inspectorDocPage: 1
+    property int inspectorDocPages: 1
+    property string inspectorDocImagePath: ""
+    property bool inspectorDocLoading: false
+    property bool inspectorDocConverting: false
+    property bool inspectorDocUnavailable: false
+    property string inspectorTextPreview: ""
+    property string _inspectorPreviewSig: ""
+    property int _inspectorPreviewGen: 0
+    property var _pendingOfficePreviewArgs: null
 
     // Transfer progress, conflict resolution, and tool modals
     property bool transferActive: false
@@ -156,6 +172,19 @@ Item {
 
     property var openWithApps: []
     property string openWithPath: ""
+
+    // Portal FileChooser state (when Abyss Overlay hosts open/save picker)
+    property bool portalActive: false
+    property var portalRequest: null
+    property var portalFilters: []
+    property int portalActiveFilterIndex: 0
+    property string portalSaveName: ""
+    property var portalChoiceValues: ({})
+    property var _portalSavedSession: null
+    property bool _portalClosingInternally: false
+    property bool _localPortalActive: false
+    property var _localPortalCallback: null
+    property int _localPortalSeq: 0
 
     // Daemon state
     property string binaryPath: ""
@@ -191,12 +220,16 @@ Item {
 
     Component.onDestruction: {
         root._live = false;
+        root._localPortalActive = false;
+        root._localPortalCallback = null;
         thumbFlushTimer.stop();
         sessionSaveTimer.stop();
         prefsReloadTimer.stop();
         paneSizeSaveTimer.stop();
         toastClearTimer.stop();
         rpcTimeoutTimer.stop();
+        officePreviewDebounceTimer.stop();
+        root._pendingOfficePreviewArgs = null;
         root._pendingReqCount = 0;
         nexusVaultSyncTimer.stop();
         if (binaryResolver.running)
@@ -244,7 +277,7 @@ Item {
                         root.trashCount = data.trash_count;
                     if (data.config && typeof data.config === "object") {
                         root._applyConfigJsonText(JSON.stringify(data.config));
-                        if (data.config.session && typeof data.config.session === "object") {
+                        if (!root.portalActive && data.config.session && typeof data.config.session === "object") {
                             const incomingJson = JSON.stringify(data.config.session);
                             if (incomingJson !== root._lastSessionJson) {
                                 const prevCur = root.currentPath;
@@ -261,13 +294,16 @@ Item {
                 });
                 if (skipPane !== "primary")
                     root._loadDirFor(root.currentPath, false, "primary");
-                if (root.splitOpen && skipPane !== "secondary")
+                if (!root.portalActive && root.splitOpen && skipPane !== "secondary")
                     root._loadDirFor(root.secondaryPath, false, "secondary");
                 root._sendRpc("drives", {}, null);
             }
         } else {
             root._skipNextOpenLoadPane = "";
-            root.quickLookEntry = null;
+            root.closeQuickLook();
+            root.clearInspectorPreview();
+            if (root.portalActive && !root._portalClosingInternally)
+                root.cancelPortalPicker();
             if (root.daemonReady) {
                 root._sendRpc("watch", { pane: "primary", path: "" }, null, { silentError: true });
                 root._sendRpc("watch", { pane: "secondary", path: "" }, null, { silentError: true });
@@ -419,7 +455,7 @@ Item {
                 || (root.sortField !== prevSortField)
                 || (root.sortOrder !== prevSortOrder);
             if (listingChanged && root.isOpen && root.daemonReady && root.currentPath.length > 0)
-                root._loadDir(root.currentPath, false);
+                root.refresh();
         } catch (_e) {}
     }
 
@@ -511,7 +547,7 @@ Item {
     }
 
     function saveSessionNow(): void {
-        if (!root.daemonReady)
+        if (!root.daemonReady || root.portalActive)
             return;
         const curSlot = root.currentTabObj;
         const payload = {
@@ -576,7 +612,7 @@ Item {
             root.canRedo = Boolean(data.can_redo);
             if (data.config && typeof data.config === "object") {
                 root._applyConfigJsonText(JSON.stringify(data.config));
-                if (data.config.session && typeof data.config.session === "object")
+                if (!root.portalActive && data.config.session && typeof data.config.session === "object")
                     root._applySessionData(data.config.session, false);
             }
             const explicitOpen = root._pendingOpenPathAfterInit.trim();
@@ -585,7 +621,10 @@ Item {
             const matchesExplicit = explicitOpen.length === 0
                 || explicitOpen === requestedInitPath
                 || (hasInitialList && String(data.initial_list.path ?? "") === explicitOpen);
-            if (hasInitialList && matchesExplicit) {
+            if (root.portalActive) {
+                root.activeIsSecondary = false;
+                root._loadDirFor(root.currentPath || root.homePath, false, "primary");
+            } else if (hasInitialList && matchesExplicit) {
                 if (explicitOpen.length > 0)
                     root.activeIsSecondary = false;
                 root._applyListResult(data.initial_list, { pane: "primary", gen: ++root._primaryListGen });
@@ -725,6 +764,8 @@ Item {
                 || cmd === "alis_action" || cmd === "undo" || cmd === "redo") {
             return 180000;
         }
+        if (cmd === "doc_preview_page")
+            return 45000;
         return 30000;
     }
 
@@ -764,6 +805,14 @@ Item {
         }
         if (!msg || typeof msg !== "object")
             return;
+        if (msg.event === "portal_request") {
+            root._beginPortalRequest(msg.data);
+            return;
+        }
+        if (msg.event === "portal_cancel") {
+            root._handlePortalCancelEvent(msg.data);
+            return;
+        }
         if (msg.event === "drives_changed") {
             if (Array.isArray(msg.data?.drives))
                 root.drives = msg.data.drives;
@@ -1063,6 +1112,21 @@ Item {
         }
     }
 
+    function _activePortalFilterParams(): var {
+        if (!root.portalActive || !root.portalRequest)
+            return ({});
+        if (Boolean(root.portalRequest.directory))
+            return ({ directory_only: true });
+        const filters = root._asArray(root.portalFilters);
+        if (filters.length > 0 && root.portalActiveFilterIndex >= 0 && root.portalActiveFilterIndex < filters.length) {
+            const flt = filters[root.portalActiveFilterIndex];
+            const pats = root._asArray(flt?.patterns).map(p => (p && typeof p === "object" && typeof p.length === "number") ? root._asArray(p) : p);
+            if (pats.length > 0)
+                return ({ filter_patterns: pats });
+        }
+        return ({});
+    }
+
     function _loadDirFor(path: string, clearSel: bool, pane: string): void {
         const isSec = pane === "secondary";
         const paneTag = isSec ? "secondary" : "primary";
@@ -1077,7 +1141,7 @@ Item {
             if (isSec) root.secondarySelectedPaths = [];
             else root.selectedPaths = [];
         }
-        root._sendRpc("list", {
+        const rpcParams = {
             path: path,
             pane: paneTag,
             show_hidden: root.showHidden,
@@ -1085,7 +1149,16 @@ Item {
             sort_order: root.sortOrder,
             dirs_first: root.dirsFirst,
             filter: (!isActive || root.recursiveSearch) ? "" : root.filterText
-        }, null, { pane: paneTag, gen: gen });
+        };
+        if (root.portalActive && !isSec) {
+            const portalFlt = root._activePortalFilterParams();
+            const portalPatterns = root._asArray(portalFlt.filter_patterns);
+            if (portalFlt.directory_only === true)
+                rpcParams.directory_only = true;
+            else if (portalPatterns.length > 0)
+                rpcParams.filter_patterns = portalPatterns;
+        }
+        root._sendRpc("list", rpcParams, null, { pane: paneTag, gen: gen });
     }
 
     function _loadDir(path: string, clearSel: bool): void {
@@ -1255,6 +1328,271 @@ Item {
     function setOverlayMode(enabled: bool): void {
         root.overlayMode = Boolean(enabled);
         root._saveConfigFields({ overlay_mode: root.overlayMode });
+    }
+
+    // ── XDG Portal FileChooser Mode ───────────────────────────────────────
+
+    function _asArray(val): var {
+        if (Array.isArray(val))
+            return val.slice();
+        if (val && typeof val === "object" && typeof val.length === "number")
+            return Array.from(val);
+        return [];
+    }
+
+    function openFilePicker(options, callback): bool {
+        if (!root._live || typeof callback !== "function")
+            return false;
+        const opts = (options && typeof options === "object") ? options : ({});
+        const reqId = "local-" + (++root._localPortalSeq);
+        const rawStart = String(opts.startDir ?? opts.start_dir ?? "");
+        const req = {
+            request_id: reqId,
+            kind: String(opts.kind ?? "open_file"),
+            title: String(opts.title ?? "Choose files"),
+            accept_label: String(opts.acceptLabel ?? opts.accept_label ?? ""),
+            multiple: opts.multiple !== false,
+            directory: Boolean(opts.directory),
+            start_dir: rawStart.trim().length > 0 ? rawStart : root.homePath,
+            select_file: String(opts.selectFile ?? opts.select_file ?? ""),
+            current_name: String(opts.currentName ?? opts.current_name ?? ""),
+            filters: root._asArray(opts.filters),
+            active_filter_index: Number(opts.activeFilterIndex ?? opts.active_filter_index ?? 0),
+            choices: root._asArray(opts.choices),
+            save_files: root._asArray(opts.saveFiles ?? opts.save_files)
+        };
+        root._beginPortalRequest(req, callback);
+        return true;
+    }
+
+    function _beginPortalRequest(req, localCallback = null): void {
+        if (!req || typeof req !== "object")
+            return;
+        const reqId = String(req.request_id ?? "").trim();
+        if (reqId.length === 0)
+            return;
+
+        if (root.portalActive && root.portalRequest && String(root.portalRequest.request_id ?? "") !== reqId) {
+            if (root._localPortalActive) {
+                const staleCb = root._localPortalCallback;
+                root._localPortalActive = false;
+                root._localPortalCallback = null;
+                if (typeof staleCb === "function") {
+                    try { staleCb([], true); } catch (_e) {}
+                }
+            } else {
+                root._sendRpc("portal_respond", {
+                    request_id: String(root.portalRequest.request_id),
+                    response: 1
+                }, null, { silentError: true });
+            }
+        } else if (!root.portalActive) {
+            root._portalSavedSession = {
+                wasOpen: (req.woke_overlay === true) ? false : root.isOpen,
+                tabs: root._asArray(root.tabs),
+                activeTab: root.activeTab,
+                currentPath: root.currentPath,
+                secondaryPath: root.secondaryPath,
+                activeIsSecondary: root.activeIsSecondary,
+                selectedPaths: root._asArray(root.selectedPaths),
+                overlayMode: root.overlayMode,
+                filterText: root.filterText,
+                recursiveSearch: root.recursiveSearch
+            };
+        }
+        root._localPortalActive = typeof localCallback === "function";
+        root._localPortalCallback = root._localPortalActive ? localCallback : null;
+
+        const flts = root._asArray(req.filters);
+        const initIdx = Math.max(0, Math.min(Math.max(0, flts.length - 1), Number(req.active_filter_index ?? 0)));
+        const choiceVals = ({});
+        const rawChoices = root._asArray(req.choices);
+        for (const ch of rawChoices) {
+            const cid = String(ch?.id ?? "");
+            if (cid.length === 0)
+                continue;
+            const opts = root._asArray(ch.options);
+            if (opts.length === 0) {
+                choiceVals[cid] = String(ch.initial ?? "") === "true" ? "true" : "false";
+            } else {
+                const optIdOf = item => {
+                    if (item && typeof item === "object" && item.id !== undefined)
+                        return String(item.id ?? "");
+                    if (item && typeof item.length === "number" && item.length >= 1)
+                        return String(item[0] ?? "");
+                    return "";
+                };
+                const initOpt = String(ch.initial ?? "");
+                const hasMatch = opts.some(item => optIdOf(item) === initOpt);
+                choiceVals[cid] = hasMatch ? initOpt : optIdOf(opts[0]);
+            }
+        }
+
+        const rawStartDir = String(req.start_dir ?? "");
+        const startDir = rawStartDir.trim().length > 0 ? rawStartDir : root.homePath;
+        const rawSelFile = String(req.select_file ?? "");
+        const selFile = rawSelFile.trim().length > 0 ? rawSelFile : "";
+        root.portalRequest = req;
+        root.portalFilters = flts;
+        root.portalActiveFilterIndex = initIdx;
+        root.portalSaveName = String(req.current_name ?? "");
+        root.portalChoiceValues = choiceVals;
+        root.portalActive = true;
+        root.overlayMode = true;
+        root.activeIsSecondary = false;
+        root.filterText = "";
+        root.recursiveSearch = false;
+        root.selectedPaths = [];
+        root.tabs = [root._makeTabSlot(startDir, "")];
+        root.activeTab = 0;
+        root.currentPath = startDir;
+        root._pendingRevealPath = selFile;
+
+        if (root.daemonReady) {
+            root._skipNextOpenLoadPane = "primary";
+            root._loadDirFor(startDir, true, "primary");
+        } else {
+            root._pendingOpenPathAfterInit = startDir;
+        }
+        root.isOpen = true;
+    }
+
+    function _exitPortalMode(closeOverlay: bool): void {
+        const saved = root._portalSavedSession;
+        root._portalSavedSession = null;
+        root._localPortalActive = false;
+        root._localPortalCallback = null;
+        root.portalActive = false;
+        root.portalRequest = null;
+        root.portalFilters = [];
+        root.portalActiveFilterIndex = 0;
+        root.portalSaveName = "";
+        root.portalChoiceValues = ({});
+        root._pendingRevealPath = "";
+        root.closeQuickLook();
+
+        if (saved && typeof saved === "object") {
+            const savedTabs = root._asArray(saved.tabs);
+            if (savedTabs.length > 0)
+                root.tabs = savedTabs;
+            root.activeTab = Number(saved.activeTab ?? 0);
+            root.currentPath = String(saved.currentPath ?? root.homePath);
+            root.secondaryPath = String(saved.secondaryPath ?? root.currentPath);
+            root.activeIsSecondary = Boolean(saved.activeIsSecondary);
+            root.filterText = String(saved.filterText ?? "");
+            root.recursiveSearch = Boolean(saved.recursiveSearch);
+            root.selectedPaths = root._asArray(saved.selectedPaths);
+            if (typeof saved.overlayMode === "boolean")
+                root.overlayMode = saved.overlayMode;
+        }
+
+        const shouldClose = closeOverlay && !(saved && saved.wasOpen === true);
+        if (shouldClose && root.isOpen) {
+            root._portalClosingInternally = true;
+            root.isOpen = false;
+            root._portalClosingInternally = false;
+        }
+
+        if (saved && typeof saved === "object" && root.isOpen && root.daemonReady && root.currentPath.length > 0) {
+            root._loadDirFor(root.currentPath, false, "primary");
+            if (root.splitOpen && root.secondaryPath.length > 0)
+                root._loadDirFor(root.secondaryPath, false, "secondary");
+        }
+    }
+
+    function _handlePortalCancelEvent(data): void {
+        if (!root.portalActive)
+            return;
+        const incomingId = String(data?.request_id ?? "");
+        const curId = String(root.portalRequest?.request_id ?? "");
+        if (incomingId.length > 0 && curId.length > 0 && incomingId !== curId)
+            return;
+        root._exitPortalMode(true);
+    }
+
+    function setPortalFilterIndex(idx: int): void {
+        const filters = root._asArray(root.portalFilters);
+        if (!root.portalActive || filters.length === 0)
+            return;
+        const clamped = Math.max(0, Math.min(filters.length - 1, idx));
+        if (root.portalActiveFilterIndex === clamped)
+            return;
+        root.portalActiveFilterIndex = clamped;
+        root._loadDirFor(root.currentPath, false, "primary");
+    }
+
+    function setPortalChoiceValue(choiceId: string, val: string): void {
+        const next = Object.assign({}, root.portalChoiceValues ?? ({}));
+        next[String(choiceId ?? "")] = String(val ?? "");
+        root.portalChoiceValues = next;
+    }
+
+    function checkPortalSavePaths(dir: string, names: var, singleFile: bool, cb): void {
+        root._sendRpc("portal_check_paths", {
+            dir: String(dir ?? ""),
+            names: root._asArray(names),
+            single_file: Boolean(singleFile)
+        }, cb, { silentError: true });
+    }
+
+    function submitPortalSelection(paths: var): void {
+        if (!root.portalActive || !root.portalRequest)
+            return;
+        const reqId = String(root.portalRequest.request_id ?? "");
+        const isLocal = root._localPortalActive;
+        const localCb = root._localPortalCallback;
+        root._localPortalActive = false;
+        root._localPortalCallback = null;
+        const pathList = root._asArray(paths)
+            .map(p => String(p ?? ""))
+            .filter(p => p.trim().length > 0);
+        if (!isLocal) {
+            const filters = root._asArray(root.portalFilters);
+            const currentFilter = (root.portalActiveFilterIndex >= 0
+                && root.portalActiveFilterIndex < filters.length)
+                ? filters[root.portalActiveFilterIndex]
+                : null;
+            const choices = [];
+            const rawSubmitChoices = root._asArray(root.portalRequest.choices);
+            for (const ch of rawSubmitChoices) {
+                const cid = String(ch?.id ?? "");
+                if (cid.length === 0)
+                    continue;
+                const cval = String(root.portalChoiceValues?.[cid] ?? ch.initial ?? "");
+                choices.push([cid, cval]);
+            }
+            root._sendRpc("portal_respond", {
+                request_id: reqId,
+                response: 0,
+                paths: pathList,
+                current_filter: currentFilter,
+                choices: choices
+            }, null, { silentError: true });
+        }
+        root._exitPortalMode(true);
+        if (isLocal && typeof localCb === "function") {
+            try { localCb(pathList, false); } catch (_e) {}
+        }
+    }
+
+    function cancelPortalPicker(): void {
+        if (!root.portalActive || !root.portalRequest)
+            return;
+        const reqId = String(root.portalRequest.request_id ?? "");
+        const isLocal = root._localPortalActive;
+        const localCb = root._localPortalCallback;
+        root._localPortalActive = false;
+        root._localPortalCallback = null;
+        if (!isLocal) {
+            root._sendRpc("portal_respond", {
+                request_id: reqId,
+                response: 1
+            }, null, { silentError: true });
+        }
+        root._exitPortalMode(true);
+        if (isLocal && typeof localCb === "function") {
+            try { localCb([], true); } catch (_e) {}
+        }
     }
 
     // ── Split View & Pane Routing ─────────────────────────────────────────
@@ -1638,6 +1976,8 @@ Item {
         if (root.inspectorOpen === next)
             return;
         root.inspectorOpen = next;
+        if (!next)
+            root.clearInspectorPreview();
         root._saveConfigFields({ inspector_open_default: root.inspectorOpen });
     }
 
@@ -1665,6 +2005,34 @@ Item {
         paneSizeSaveTimer.restart();
     }
 
+    function _isHeavyRootDir(path: string): bool {
+        const raw = String(path ?? "").trim();
+        if (raw.length === 0)
+            return false;
+        const norm = raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+        if (["/", "/usr", "/var", "/opt", "/srv", "/proc", "/sys", "/dev", "/run", "/mnt", "/media"].includes(norm))
+            return true;
+        const home = String(root.homePath ?? "").trim();
+        const homeNorm = home.length > 1 ? home.replace(/\/+$/, "") : home;
+        return homeNorm.length > 0 && norm === homeNorm;
+    }
+
+    function requestPropsDirSize(): void {
+        const clean = String(root.propsTargetPath ?? "").trim();
+        if (clean.length === 0 || root.propsDirLoading)
+            return;
+        const seq = root._propsGen;
+        root.propsDirRequiresDemand = false;
+        root.propsDirLoading = true;
+        root._sendRpc("properties_dir_size", { path: clean }, (d2, e2) => {
+            if (seq !== root._propsGen)
+                return;
+            root.propsDirLoading = false;
+            if (!e2 && d2 && !d2.cancelled)
+                root.propsDirTotals = d2;
+        }, { silentError: true });
+    }
+
     function loadProperties(path: string, gitStatus: string): void {
         const clean = String(path ?? "").trim();
         const seq = ++root._propsGen;
@@ -1674,6 +2042,7 @@ Item {
             root.propsLoading = false;
             root.propsDirTotals = null;
             root.propsDirLoading = false;
+            root.propsDirRequiresDemand = false;
             root.propsChecksums = ({});
             root.propsChecksumBusy = ({});
             return;
@@ -1682,6 +2051,7 @@ Item {
         root.propsLoading = true;
         root.propsDirTotals = null;
         root.propsDirLoading = false;
+        root.propsDirRequiresDemand = false;
         root.propsChecksums = ({});
         root.propsChecksumBusy = ({});
 
@@ -1699,14 +2069,18 @@ Item {
             }
             root.propsData = data.properties;
             if (Boolean(data.properties.is_dir) && !Boolean(data.properties.is_broken_symlink)) {
-                root.propsDirLoading = true;
-                root._sendRpc("properties_dir_size", { path: clean }, (d2, e2) => {
-                    if (seq !== root._propsGen)
-                        return;
-                    root.propsDirLoading = false;
-                    if (!e2 && d2 && !d2.cancelled)
-                        root.propsDirTotals = d2;
-                }, { silentError: true });
+                if (root._isHeavyRootDir(clean)) {
+                    root.propsDirRequiresDemand = true;
+                } else {
+                    root.propsDirLoading = true;
+                    root._sendRpc("properties_dir_size", { path: clean }, (d2, e2) => {
+                        if (seq !== root._propsGen)
+                            return;
+                        root.propsDirLoading = false;
+                        if (!e2 && d2 && !d2.cancelled)
+                            root.propsDirTotals = d2;
+                    }, { silentError: true });
+                }
             }
         }, { silentError: true });
     }
@@ -1796,12 +2170,21 @@ Item {
         if (root.recursiveSearch && root.filterText.trim().length > 0) {
             const sgen = ++root._searchGen;
             root.searchBusy = true;
-            root._sendRpc("search", {
+            const searchParams = {
                 path: root.activePath,
                 query: root.filterText.trim(),
                 show_hidden: root.showHidden,
                 max_results: 300
-            }, null, { pane: targetPane, gen: sgen });
+            };
+            if (root.portalActive && targetPane === "primary") {
+                const portalFlt = root._activePortalFilterParams();
+                const portalPatterns = root._asArray(portalFlt.filter_patterns);
+                if (portalFlt.directory_only === true)
+                    searchParams.directory_only = true;
+                else if (portalPatterns.length > 0)
+                    searchParams.filter_patterns = portalPatterns;
+            }
+            root._sendRpc("search", searchParams, null, { pane: targetPane, gen: sgen });
         } else {
             root._searchGen++;
             root.searchBusy = false;
@@ -2399,18 +2782,211 @@ Item {
         root._sendRpc("thumb", { path: path, kind: kind, size: 192, pane: paneTag }, null, { silentError: true });
     }
 
-    function openQuickLook(entry: var): void {
+    Timer {
+        id: officePreviewDebounceTimer
+        interval: 140
+        repeat: false
+        onTriggered: {
+            const args = root._pendingOfficePreviewArgs;
+            root._pendingOfficePreviewArgs = null;
+            if (!args || !root._live)
+                return;
+            if (args.seq !== root._inspectorPreviewGen || args.path !== root.inspectorPreviewPath)
+                return;
+            root._fetchInspectorDocPage(args.path, args.page, args.seq);
+        }
+    }
+
+    function _pathExtLower(rawPath: string): string {
+        const s = String(rawPath ?? "").trim();
+        const slash = s.lastIndexOf("/");
+        const base = slash >= 0 ? s.slice(slash + 1) : s;
+        const dot = base.lastIndexOf(".");
+        return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+    }
+
+    function entrySupportsDocPreview(entry: var): bool {
+        if (!entry || Boolean(entry.is_dir) || Boolean(entry.is_broken_symlink))
+            return false;
+        if (Boolean(entry.supports_doc_preview))
+            return true;
+        const k = String(entry.kind ?? "");
+        if (k === "Pdf")
+            return true;
+        const ext = root._pathExtLower(String(entry.path ?? entry.name ?? ""));
+        return [
+            "pdf", "docx", "doc", "docm", "dotx", "odt", "fodt", "rtf",
+            "pptx", "ppt", "pptm", "ppsx", "odp", "fodp",
+            "xlsx", "xls", "xlsm", "ods", "fods"
+        ].includes(ext);
+    }
+
+    function entryIsOfficeDoc(entry: var): bool {
+        return root.entrySupportsDocPreview(entry) && root._pathExtLower(String(entry?.path ?? entry?.name ?? "")) !== "pdf";
+    }
+
+    function entrySupportsTextPreview(entry: var): bool {
+        if (!entry || Boolean(entry.is_dir) || Boolean(entry.is_broken_symlink))
+            return false;
+        const k = String(entry.kind ?? "");
+        if (k === "Text" || k === "Code" || k === "Markdown")
+            return true;
+        return root._pathExtLower(String(entry.path ?? entry.name ?? "")) === "csv";
+    }
+
+    function clearInspectorPreview(): void {
+        officePreviewDebounceTimer.stop();
+        root._pendingOfficePreviewArgs = null;
+        root._inspectorPreviewGen++;
+        const hadDoc = root.inspectorPreviewMode === "doc" && (root.inspectorDocLoading || root.inspectorPreviewPath.length > 0);
+        root.inspectorPreviewPath = "";
+        root.inspectorPreviewMode = "";
+        root.inspectorDocPage = 1;
+        root.inspectorDocPages = 1;
+        root.inspectorDocImagePath = "";
+        root.inspectorDocLoading = false;
+        root.inspectorDocConverting = false;
+        root.inspectorDocUnavailable = false;
+        root.inspectorTextPreview = "";
+        root._inspectorPreviewSig = "";
+        if (hadDoc && root.daemonReady)
+            root._sendRpc("cancel_doc_preview", { slot: "inspector" }, null, { silentError: true });
+    }
+
+    function loadInspectorPreview(entry: var): void {
+        if (!entry || Boolean(entry.is_dir) || Boolean(entry.is_broken_symlink)) {
+            root.clearInspectorPreview();
+            return;
+        }
+        const p = String(entry.path ?? "").trim();
+        if (p.length === 0) {
+            root.clearInspectorPreview();
+            return;
+        }
+        const sig = p + "|" + String(entry.modified_ms ?? "") + "|" + String(entry.size ?? "");
+        if (sig === root._inspectorPreviewSig
+                && root.inspectorPreviewPath === p
+                && (root.inspectorPreviewMode === "doc" || root.inspectorPreviewMode === "text")) {
+            return;
+        }
+
+        officePreviewDebounceTimer.stop();
+        root._pendingOfficePreviewArgs = null;
+        const seq = ++root._inspectorPreviewGen;
+        root._inspectorPreviewSig = sig;
+        root.inspectorPreviewPath = p;
+        root.inspectorTextPreview = "";
+
+        const k = String(entry.kind ?? "");
+        if (root.entrySupportsDocPreview(entry)) {
+            const isOffice = root.entryIsOfficeDoc(entry);
+            root.inspectorPreviewMode = "doc";
+            root.inspectorDocPage = 1;
+            root.inspectorDocPages = 1;
+            root.inspectorDocImagePath = "";
+            root.inspectorDocLoading = true;
+            root.inspectorDocConverting = isOffice;
+            root.inspectorDocUnavailable = false;
+            if (isOffice) {
+                root._pendingOfficePreviewArgs = { path: p, page: 1, seq: seq };
+                officePreviewDebounceTimer.restart();
+            } else {
+                root._fetchInspectorDocPage(p, 1, seq);
+            }
+            return;
+        }
+
+        if (root.daemonReady)
+            root._sendRpc("cancel_doc_preview", { slot: "inspector" }, null, { silentError: true });
+
+        root.inspectorDocPage = 1;
+        root.inspectorDocPages = 1;
+        root.inspectorDocImagePath = "";
+        root.inspectorDocLoading = false;
+        root.inspectorDocConverting = false;
+        root.inspectorDocUnavailable = false;
+
+        if (k === "Image" || k === "Video") {
+            root.inspectorPreviewMode = "image";
+            root.requestThumb(p, k);
+        } else if (root.entrySupportsTextPreview(entry)) {
+            root.inspectorPreviewMode = "text";
+            root._sendRpc("read_text_preview", { path: p, max_bytes: 3072 }, (data, _err) => {
+                if (seq !== root._inspectorPreviewGen || root.inspectorPreviewPath !== p)
+                    return;
+                if (data && !Boolean(data.binary) && String(data.path ?? "") === p)
+                    root.inspectorTextPreview = String(data.text ?? "").replace(/\r/g, "");
+            }, { silentError: true });
+        } else {
+            root.inspectorPreviewMode = "art";
+        }
+    }
+
+    function _fetchInspectorDocPage(path: string, pageNum: int, seq: int): void {
+        if (!root._live || !root.daemonReady)
+            return;
+        root._sendRpc("doc_preview_page", {
+            path: path,
+            page: pageNum,
+            size: 768,
+            slot: "inspector"
+        }, (data, err) => {
+            if (seq !== root._inspectorPreviewGen || root.inspectorPreviewPath !== path)
+                return;
+            if (data?.cancelled)
+                return;
+            root.inspectorDocLoading = false;
+            root.inspectorDocConverting = false;
+            if (err || !data || Boolean(data.unavailable) || String(data.thumb_path ?? "").length === 0) {
+                if (root.inspectorDocImagePath.length === 0)
+                    root.inspectorDocUnavailable = true;
+                return;
+            }
+            const total = Math.max(1, Math.round(Number(data.pages ?? 1)));
+            root.inspectorDocPages = total;
+            root.inspectorDocPage = Math.max(1, Math.min(total, Math.round(Number(data.page ?? pageNum))));
+            root.inspectorDocImagePath = String(data.thumb_path);
+            root.inspectorDocUnavailable = false;
+        }, { silentError: true });
+    }
+
+    function loadInspectorDocPage(pageNum: int): void {
+        if (root.inspectorPreviewMode !== "doc" || root.inspectorPreviewPath.length === 0)
+            return;
+        officePreviewDebounceTimer.stop();
+        root._pendingOfficePreviewArgs = null;
+        const p = root.inspectorPreviewPath;
+        const maxP = Math.max(1, root.inspectorDocPages);
+        const clamped = Math.max(1, Math.min(maxP, Math.round(pageNum)));
+        const seq = root._inspectorPreviewGen;
+        root.inspectorDocPage = clamped;
+        root.inspectorDocLoading = true;
+        root.inspectorDocConverting = false;
+        root._fetchInspectorDocPage(p, clamped, seq);
+    }
+
+    function stepInspectorDocPage(delta: int): void {
+        if (root.inspectorPreviewMode !== "doc" || root.inspectorDocPages <= 1)
+            return;
+        const next = Math.max(1, Math.min(root.inspectorDocPages, root.inspectorDocPage + Math.round(delta)));
+        if (next !== root.inspectorDocPage)
+            root.loadInspectorDocPage(next);
+    }
+
+    function openQuickLook(entry: var, initialPage = 1): void {
         if (!entry) return;
         const seq = ++root._quickLookGen;
+        const startPage = Math.max(1, Math.round(Number(initialPage ?? 1)));
         root.quickLookEntry = entry;
         root.quickLookText = "";
         root.quickLookLoading = false;
+        root.quickLookIsDoc = false;
         root.quickLookPdfPage = 1;
         root.quickLookPdfPages = 1;
         root.quickLookPdfImagePath = "";
         const k = String(entry.kind ?? "");
         const p = String(entry.path ?? "");
-        if (k === "Text" || k === "Code" || k === "Markdown") {
+        if (root.entrySupportsTextPreview(entry)) {
             root.quickLookLoading = true;
             root._sendRpc("read_text_preview", { path: p }, (data, _err) => {
                 if (seq !== root._quickLookGen)
@@ -2419,54 +2995,71 @@ Item {
                 if (data && root.quickLookEntry?.path === data.path)
                     root.quickLookText = String(data.text ?? "");
             }, { silentError: true });
-        } else if (k === "Pdf") {
+        } else if (root.entrySupportsDocPreview(entry)) {
+            root.quickLookIsDoc = true;
+            root.quickLookPdfPage = startPage;
             root.quickLookLoading = true;
-            root._sendRpc("pdf_info", { path: p }, (data, _err) => {
-                if (seq !== root._quickLookGen)
-                    return;
-                if (data && typeof data.pages === "number")
-                    root.quickLookPdfPages = Math.max(1, Math.round(data.pages));
-            }, { silentError: true });
-            root.loadQuickLookPdfPage(1);
+            root._fetchQuickLookDocPage(p, startPage, seq);
         } else if (k === "Video" || k === "Image") {
             root.requestThumb(p, k);
         }
     }
 
-    function loadQuickLookPdfPage(pageNum: int): void {
-        if (!root.quickLookEntry || String(root.quickLookEntry.kind ?? "") !== "Pdf")
+    function _fetchQuickLookDocPage(path: string, pageNum: int, seq: int): void {
+        if (!root._live || !root.daemonReady)
             return;
-        const p = String(root.quickLookEntry.path ?? "");
-        const clamped = Math.max(1, Math.min(Math.max(1, root.quickLookPdfPages), Math.round(pageNum)));
-        const seq = root._quickLookGen;
-        root.quickLookPdfPage = clamped;
-        root.quickLookLoading = true;
-        root._sendRpc("pdf_page", { path: p, page: clamped, size: 1200 }, (data, _err) => {
-            if (seq !== root._quickLookGen)
+        root._sendRpc("doc_preview_page", {
+            path: path,
+            page: pageNum,
+            size: 1440,
+            slot: "quicklook"
+        }, (data, _err) => {
+            if (seq !== root._quickLookGen || String(root.quickLookEntry?.path ?? "") !== path)
+                return;
+            if (data?.cancelled)
                 return;
             root.quickLookLoading = false;
-            if (data && String(data.path ?? "") === p && Number(data.page ?? clamped) === root.quickLookPdfPage) {
-                root.quickLookPdfImagePath = String(data.thumb_path ?? "");
+            if (data && String(data.thumb_path ?? "").length > 0) {
+                const total = Math.max(1, Math.round(Number(data.pages ?? 1)));
+                root.quickLookPdfPages = total;
+                root.quickLookPdfPage = Math.max(1, Math.min(total, Math.round(Number(data.page ?? pageNum))));
+                root.quickLookPdfImagePath = String(data.thumb_path);
             }
         }, { silentError: true });
     }
 
-    function stepQuickLookPdfPage(delta: int): void {
-        if (!root.quickLookEntry || String(root.quickLookEntry.kind ?? "") !== "Pdf")
+    function loadQuickLookPdfPage(pageNum: int): void {
+        if (!root.quickLookEntry || !root.quickLookIsDoc)
             return;
-        const next = Math.max(1, Math.min(root.quickLookPdfPages, root.quickLookPdfPage + delta));
+        const p = String(root.quickLookEntry.path ?? "");
+        const maxKnown = root.quickLookPdfPages > 1 ? root.quickLookPdfPages : Math.max(1, Math.round(pageNum));
+        const clamped = Math.max(1, Math.min(maxKnown, Math.round(pageNum)));
+        const seq = root._quickLookGen;
+        root.quickLookPdfPage = clamped;
+        root.quickLookLoading = true;
+        root._fetchQuickLookDocPage(p, clamped, seq);
+    }
+
+    function stepQuickLookPdfPage(delta: int): void {
+        if (!root.quickLookEntry || !root.quickLookIsDoc)
+            return;
+        const next = Math.max(1, Math.min(root.quickLookPdfPages, root.quickLookPdfPage + Math.round(delta)));
         if (next !== root.quickLookPdfPage)
             root.loadQuickLookPdfPage(next);
     }
 
     function closeQuickLook(): void {
+        const hadDoc = root.quickLookIsDoc;
         root._quickLookGen++;
         root.quickLookEntry = null;
         root.quickLookText = "";
         root.quickLookPdfImagePath = "";
+        root.quickLookIsDoc = false;
         root.quickLookPdfPage = 1;
         root.quickLookPdfPages = 1;
         root.quickLookLoading = false;
+        if (hadDoc && root.daemonReady)
+            root._sendRpc("cancel_doc_preview", { slot: "quicklook" }, null, { silentError: true });
     }
 
     // ── Power Tools & Alis Ecosystem Actions (Tiers 1–3) ──────────────────
@@ -2859,6 +3452,7 @@ Item {
 
     Loader {
         id: hostWindowLoader
+        asynchronous: status !== Loader.Ready && Quickshell?.env?.("QT_QUICK_BACKEND") !== "software"
         active: Boolean(root._live && (root._hostWarmed || root.isOpen) && Quickshell?.env?.("ALIS_FILES_HEADLESS_SERVICE_ONLY") !== "1")
         source: "../modules/files/AlisFilesHost.qml"
         onLoaded: {

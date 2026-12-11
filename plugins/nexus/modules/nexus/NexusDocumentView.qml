@@ -27,6 +27,27 @@ ColumnLayout {
     property int _slashStartPos: -1
     property string _hoveredPreviewTarget: ""
 
+    readonly property string _currentNoteKind: String(root.nexus?.currentDoc?.noteKind ?? "standard")
+    readonly property bool _expectsCustomView: _currentNoteKind === "movie"
+        || _currentNoteKind === "tvseries"
+        || _currentNoteKind === "game"
+        || _currentNoteKind === "website"
+        || _currentNoteKind === "place"
+        || _currentNoteKind === "book"
+        || _currentNoteKind === "clipping"
+        || _currentNoteKind === "settings"
+        || _currentNoteKind === "contact"
+        || _currentNoteKind === "teaching"
+        || _currentNoteKind === "journal"
+        || _currentNoteKind === "cornell"
+        || _currentNoteKind === "zettelkasten"
+        || _currentNoteKind === "recipe"
+        || _currentNoteKind === "finance"
+        || _currentNoteKind === "exercise"
+        || _currentNoteKind === "vocabulary"
+    readonly property bool _isCustomViewDocument: documentViewRoot._expectsCustomView
+        || Boolean(nexusCustomViewsLoader.item?.isCustomViewNote)
+
     function _insertAtEditor(editor, textStr: string, replaceStart: int, replaceEnd: int, cursorBackOffset: int): void {
         if (!editor)
             return;
@@ -316,13 +337,20 @@ ColumnLayout {
 
     // Document Header (Title + Metadata + Tags + Fold Controls; hidden in hybrid mode for Custom View notes where showInlineTitle: false)
     RowLayout {
-        visible: !(Boolean(nexusCustomViewsLoader.item?.isCustomViewNote) && (root.nexus?.editorMode ?? "hybrid") === "hybrid")
+        visible: !(documentViewRoot._isCustomViewDocument && (root.nexus?.editorMode ?? "hybrid") === "hybrid")
+        opacity: visible && documentViewRoot.width > 120 ? 1 : 0
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: 8
 
         StyledText {
             Layout.fillWidth: true
-            text: String(root.nexus?.currentDoc?.title ?? "")
+            text: {
+                const raw = String(root.nexus?.currentDoc?.title ?? "");
+                if ((root.nexus?.currentDoc?.category ?? "") === "pdf" && raw.indexOf(" ") < 0 && raw.indexOf("_") >= 0)
+                    return raw.replace(/_/g, " ").replace(/\.pdf$/i, "");
+                return raw;
+            }
             font.pixelSize: 22
             font.weight: Font.Bold
             color: settledColors.colOnLayer1
@@ -341,7 +369,7 @@ ColumnLayout {
                 StyledText {
                     id: docTagText
                     anchors.centerIn: parent
-                    text: "#" + String(modelData)
+                    text: "#" + String(modelData).replace(/^#+/, "").toLowerCase()
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     color: settledColors.colPrimary
                 }
@@ -780,7 +808,9 @@ ColumnLayout {
                 Image {
                     width: parent.contentWidth
                     height: parent.contentHeight
-                    source: (root.nexus?.currentDoc?.category === "image" && root.nexus?.currentDoc?.absPath) ? ("file://" + root.nexus.currentDoc.absPath) : ""
+                    source: (root.nexus?.currentDoc?.category === "image")
+                        ? String(root.nexus?.currentDoc?.fileUrl || (root.nexus?.currentDoc?.absPath ? ("file://" + root.nexus.currentDoc.absPath) : ""))
+                        : ""
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     cache: false
@@ -843,6 +873,9 @@ ColumnLayout {
             ColumnLayout {
                 id: outlinerColumn
                 width: outlinerFlickable.width
+                readonly property bool _geometrySettled: outlinerFlickable.width > 120
+                    && (!documentViewRoot._expectsCustomView || Boolean(nexusCustomViewsLoader.item?.activeViewReady))
+                opacity: _geometrySettled ? 1 : 0
                 spacing: 6
 
                 // All 13 Vault Custom Views (Journal Daily Folio, Movies, TV, Games, Books, Recipes, Exercises, Places, Cornell, Zettelkasten, Finance, Clippings, Settings, Website)
@@ -850,11 +883,13 @@ ColumnLayout {
                     id: nexusCustomViewsLoader
                     objectName: "nexusCustomViewsLoader"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredHeight: item ? item.implicitHeight : 0
                     Layout.bottomMargin: (item && item.implicitHeight > 0) ? 8 : 0
                     asynchronous: Quickshell.env("QT_QUICK_BACKEND") !== "software"
                     active: Boolean(root.nexus?.currentDoc?.category === "markdown")
                     visible: Boolean(root.nexus?.currentDoc?.category === "markdown")
+                    onLoaded: if (item) item.width = Qt.binding(() => nexusCustomViewsLoader.width)
                     sourceComponent: Component {
                         NexusCustomViews {
                             nexus: root.nexus
@@ -867,10 +902,11 @@ ColumnLayout {
                 Rectangle {
                     id: standardNotePaperCard
                     objectName: "nexusStandardNotePaperCard"
-                    readonly property bool isStandardSheet: !Boolean(nexusCustomViewsLoader.item?.isCustomViewNote)
+                    readonly property bool isStandardSheet: !documentViewRoot._isCustomViewDocument
                     readonly property int minSheetHeight: isStandardSheet ? Math.max(360, outlinerFlickable.height - 32) : 0
                     visible: isStandardSheet || (root.nexus?.editorMode ?? "hybrid") === "split"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     implicitHeight: isStandardSheet
                         ? Math.max(minSheetHeight, standardNoteInnerCol.implicitHeight + 36)
                         : outlinerBlocksCol.implicitHeight
@@ -1178,13 +1214,14 @@ ColumnLayout {
                             id: outlinerBlocksCol
                             objectName: "nexusOutlinerBlocksCol"
                             visible: (!standardNotePaperCard.isStandardSheet || !root.standardNoteInlineEditing)
-                                && (!Boolean(nexusCustomViewsLoader.item?.isCustomViewNote) || (root.nexus?.editorMode ?? "hybrid") === "split")
+                                && (!documentViewRoot._isCustomViewDocument || (root.nexus?.editorMode ?? "hybrid") === "split")
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 6
 
                 Repeater {
                     id: blocksRepeater
-                    model: (Boolean(nexusCustomViewsLoader.item?.isCustomViewNote) && (root.nexus?.editorMode ?? "hybrid") !== "split")
+                    model: (documentViewRoot._isCustomViewDocument && (root.nexus?.editorMode ?? "hybrid") !== "split")
                         ? []
                         : (root.nexus?.currentDoc?.blocks ?? [])
                     delegate: Item {
@@ -1192,13 +1229,14 @@ ColumnLayout {
                         required property var modelData
                         required property int index
                         readonly property bool hiddenByFold: root.nexus ? root.nexus.isBlockHiddenByFold(index) : false
-                        readonly property bool hiddenByCustomView: Boolean(nexusCustomViewsLoader.item?.isCustomViewNote) && (root.nexus?.editorMode ?? "hybrid") !== "split"
+                        readonly property bool hiddenByCustomView: documentViewRoot._isCustomViewDocument && (root.nexus?.editorMode ?? "hybrid") !== "split"
                         readonly property bool isFolded: Boolean(root.nexus?.foldedBlocks?.[modelData.id])
                         readonly property bool isEditingThisBlock: (root.nexus?.editingBlockId ?? -1) === modelData.id
                         property bool blockCollapsed: Boolean(modelData?.defaultCollapsed ?? false)
 
                         visible: !hiddenByFold && !hiddenByCustomView
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: (hiddenByFold || hiddenByCustomView) ? 0 : (isEditingThisBlock ? 72 : blockRow.implicitHeight + 8)
 
                         Rectangle {
@@ -1379,6 +1417,7 @@ ColumnLayout {
                                 // Block Body Content
                                 ColumnLayout {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     spacing: 4
 
                                     // Callout / Collapsible Toggle title header
@@ -1612,6 +1651,7 @@ ColumnLayout {
                                             && !(blockDelegate.modelData.kind === "heading" && Boolean(blockDelegate.modelData.calloutType))
                                             && !blockDelegate.blockCollapsed
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         textFormat: Text.RichText
                                         text: {
                                             const b = blockDelegate.modelData || {};

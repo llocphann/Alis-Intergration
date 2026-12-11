@@ -405,6 +405,9 @@ pub struct PaneCallbacks {
     pub on_open_new_tab: Rc<dyn Fn(PathBuf)>,
 }
 
+pub type EntryFilterFn = Rc<dyn Fn(&FileEntry) -> bool>;
+type EntryPredicate = Rc<RefCell<Option<EntryFilterFn>>>;
+
 #[derive(Clone)]
 pub struct BrowserPane {
     pub root: gtk4::Box,
@@ -425,6 +428,9 @@ pub struct BrowserPane {
     active_tab: Rc<Cell<usize>>,
     entries: Rc<RefCell<Vec<FileEntry>>>,
     visible_entries: Rc<RefCell<Vec<FileEntry>>>,
+    entry_predicate: EntryPredicate,
+    single_selection_only: Rc<Cell<bool>>,
+    enforcing_single_sel: Rc<Cell<bool>>,
     git_branch: Rc<RefCell<Option<String>>>,
     cursor_index: Rc<Cell<Option<usize>>>,
     mark_mode: Rc<Cell<bool>>,
@@ -581,6 +587,9 @@ impl BrowserPane {
             active_tab: Rc::new(Cell::new(0)),
             entries: Rc::new(RefCell::new(Vec::new())),
             visible_entries: Rc::new(RefCell::new(Vec::new())),
+            entry_predicate: Rc::new(RefCell::new(None)),
+            single_selection_only: Rc::new(Cell::new(false)),
+            enforcing_single_sel: Rc::new(Cell::new(false)),
             git_branch: Rc::new(RefCell::new(None)),
             cursor_index: Rc::new(Cell::new(None)),
             mark_mode: Rc::new(Cell::new(false)),
@@ -694,6 +703,22 @@ impl BrowserPane {
             pane.selection_model
                 .connect_selection_changed(move |_, _, _| {
                     let indices = p.selected_indices();
+                    if p.single_selection_only.get()
+                        && !p.enforcing_single_sel.get()
+                        && indices.len() > 1
+                    {
+                        let prev_cursor = p.cursor_index.get();
+                        let keep = indices
+                            .iter()
+                            .copied()
+                            .find(|&idx| Some(idx) != prev_cursor)
+                            .unwrap_or(indices[0]);
+                        p.enforcing_single_sel.set(true);
+                        p.cursor_index.set(Some(keep));
+                        p.selection_model.select_item(keep as u32, true);
+                        p.enforcing_single_sel.set(false);
+                        return;
+                    }
                     match indices.len() {
                         0 => p.cursor_index.set(None),
                         1 => p.cursor_index.set(Some(indices[0])),
@@ -1693,6 +1718,14 @@ impl BrowserPane {
     }
 
     pub fn navigate_to(&self, dir: PathBuf) {
+        self.navigate_to_internal(dir, None);
+    }
+
+    pub fn navigate_to_and_select(&self, dir: PathBuf, select_target: PathBuf) {
+        self.navigate_to_internal(dir, Some(select_target));
+    }
+
+    fn navigate_to_internal(&self, dir: PathBuf, select_target: Option<PathBuf>) {
         let target = if dir.is_dir() {
             dir
         } else if is_trash_dir(&dir) {
@@ -1720,7 +1753,11 @@ impl BrowserPane {
         self.recursive_toggle.set_active(false);
         self.filter_revealer.set_reveal_child(false);
         self.rebuild_tabs();
-        self.reload();
+        if let Some(sel) = select_target {
+            self.reload_and_select(Some(sel));
+        } else {
+            self.reload();
+        }
         (self.callbacks.on_state_changed)();
     }
 
@@ -1797,6 +1834,29 @@ impl BrowserPane {
                 self.cursor_index.set(None);
             }
             self.reload();
+        }
+    }
+
+    pub fn set_entry_predicate(&self, predicate: Option<EntryFilterFn>) {
+        *self.entry_predicate.borrow_mut() = predicate;
+        self.apply_filter_or_search();
+    }
+
+    pub fn set_single_selection_only(&self, single: bool) {
+        self.single_selection_only.set(single);
+        if single {
+            let indices = self.selected_indices();
+            if indices.len() > 1 {
+                let keep = self
+                    .cursor_index
+                    .get()
+                    .filter(|c| self.selection_model.is_selected(*c as u32))
+                    .unwrap_or(indices[0]);
+                self.enforcing_single_sel.set(true);
+                self.cursor_index.set(Some(keep));
+                self.selection_model.select_item(keep as u32, true);
+                self.enforcing_single_sel.set(false);
+            }
         }
     }
 
@@ -2124,6 +2184,10 @@ impl BrowserPane {
                 }
                 match rx.try_recv() {
                     Ok(mut hits) => {
+                        let pred = pane_ui.entry_predicate.borrow().clone();
+                        if let Some(ref f) = pred {
+                            hits.retain(|e| f(e));
+                        }
                         let (field, order, dirs_first) = pane_ui.sort_config();
                         sort_entries(&mut hits, field, order, dirs_first);
                         *pane_ui.visible_entries.borrow_mut() = hits;
@@ -2138,11 +2202,15 @@ impl BrowserPane {
         }
 
         let q_lower = query.trim().to_lowercase();
+        let pred = self.entry_predicate.borrow().clone();
         let mut filtered: Vec<FileEntry> = self
             .entries
             .borrow()
             .iter()
-            .filter(|e| q_lower.is_empty() || e.name.to_lowercase().contains(&q_lower))
+            .filter(|e| {
+                (q_lower.is_empty() || e.name.to_lowercase().contains(&q_lower))
+                    && pred.as_ref().is_none_or(|f| f(e))
+            })
             .cloned()
             .collect();
 
@@ -2198,11 +2266,15 @@ impl BrowserPane {
 
         if items.is_empty() {
             self.list_store.remove_all();
-            self.empty_label.set_text(if self.filter_entry.text().is_empty() {
-                "This folder is empty"
-            } else {
-                "No matching items"
-            });
+            let predicate_active = self.entry_predicate.borrow().is_some();
+            let dir_has_entries = !self.entries.borrow().is_empty();
+            self.empty_label.set_text(
+                if !self.filter_entry.text().is_empty() || (predicate_active && dir_has_entries) {
+                    "No matching items"
+                } else {
+                    "This folder is empty"
+                },
+            );
             self.view_stack.set_visible_child_name("empty");
             (self.callbacks.on_selection_changed)(Vec::new());
             (self.callbacks.on_state_changed)();
@@ -2474,6 +2546,9 @@ impl BrowserPane {
     }
 
     pub fn select_all(&self) {
+        if self.single_selection_only.get() {
+            return;
+        }
         self.selection_model.select_all();
     }
 

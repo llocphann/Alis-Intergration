@@ -183,10 +183,17 @@ Rectangle {
                 }
                 MouseArea {
                     anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
+                    readonly property var rawLyricTime: ambLyrDel.modelData?.time
+                    readonly property bool canSeek: rawLyricTime !== null
+                        && rawLyricTime !== undefined
+                        && rawLyricTime !== ""
+                        && typeof rawLyricTime !== "boolean"
+                        && Number.isFinite(Number(rawLyricTime))
+                        && Number(rawLyricTime) >= 0
+                    cursorShape: canSeek ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: {
-                        if (ambLyrDel.modelData?.time !== undefined)
-                            root._safeSeek(Number(ambLyrDel.modelData.time));
+                        if (canSeek)
+                            root._safeSeek(Number(rawLyricTime));
                     }
                 }
             }

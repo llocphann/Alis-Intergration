@@ -84,14 +84,16 @@ GridLayout {
                 Image {
                     id: recipeHeroImg
                     objectName: "nexusRecipeHeroImage"
+                    readonly property string rawUrl: String(root.rView.coverUrl || root.dossier.posterUrl || "")
                     anchors.fill: parent
-                    source: visible ? String(root.rView.coverUrl || root.dossier.posterUrl || "") : ""
+                    visible: rawUrl.length > 0
+                    source: parent.visible ? rawUrl : ""
+                    opacity: status === Image.Ready ? 1 : 0
                     sourceSize: Qt.size(960, 540)
                     fillMode: Image.PreserveAspectCrop
-                    scale: String(source).indexOf("spoonacular-") !== -1 ? 1.18 : 1.02
+                    scale: rawUrl.indexOf("spoonacular-") !== -1 ? 1.18 : 1.02
                     asynchronous: true
                     cache: false
-                    visible: status === Image.Ready
                 }
 
                 // Placeholder when image is missing or loading
@@ -297,7 +299,9 @@ GridLayout {
 
             Rectangle {
                 objectName: "nexusRecipeSyncApiButton"
-                visible: root.recipeEditingField !== "recipe_category" && root.recipeEditingField !== "cuisine"
+                visible: root.recipeEditingField !== "recipe_category"
+                    && root.recipeEditingField !== "cuisine"
+                    && Boolean(root.service?.metadataSyncFailedByPath?.[String(root.doc?.relPath ?? "")])
                 radius: 5
                 color: recipeApiFetchHover.containsMouse ? root.cardHoverBg : root.cardRaisedBg
                 border.width: 1

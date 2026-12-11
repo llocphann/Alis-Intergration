@@ -612,6 +612,9 @@ def migrate_notepad_json(
             continue
 
         _revalidate_source(source, raw, "while importing tabs")
+        nexus_attach_dir = source.parent / "quick-notes-attachments"
+        legacy_attach_dir = source.parent / "notepad-attachments"
+        attach_root = str(nexus_attach_dir if nexus_attach_dir.is_dir() else legacy_attach_dir)
         result = capture(
             vault_path,
             folder,
@@ -619,7 +622,7 @@ def migrate_notepad_json(
             entry["body"],
             clean_type,
             import_id=entry["importId"],
-            attachment_root=str(source.parent / "notepad-attachments"),
+            attachment_root=attach_root,
             config_path=config_path,
         )
         created_paths.append(result["notePath"])
@@ -659,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--folder", default=DEFAULT_FOLDER)
     parser.add_argument("--title", default="")
     parser.add_argument("--body", default="")
+    parser.add_argument("--body-stdin", action="store_true")
     parser.add_argument("--type", default=DEFAULT_TYPE)
     parser.add_argument("--preview-notepad", default="")
     parser.add_argument("--migrate-notepad", default="")
@@ -685,11 +689,12 @@ def main(argv: list[str] | None = None) -> int:
                 config_path=args.config_path,
             )
         else:
+            body_text = sys.stdin.read() if args.body_stdin else args.body
             payload = capture(
                 args.vault,
                 args.folder,
                 args.title,
-                args.body,
+                body_text,
                 args.type,
                 attachment_root=args.attachment_root,
                 config_path=args.config_path,

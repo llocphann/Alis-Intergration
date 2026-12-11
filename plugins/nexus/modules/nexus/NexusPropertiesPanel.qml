@@ -53,7 +53,7 @@ Item {
 
     Timer {
         id: propLeaveGraceTimer
-        interval: 180
+        interval: 850
         repeat: false
         onTriggered: propRoot._graceHold = false
     }
@@ -86,8 +86,26 @@ Item {
         const target = String(targetRelPath || propRoot.doc?.relPath || "").trim();
         if (!nexus || !key || !target)
             return;
+        let nextVal = val;
+        const lowKey = String(key).trim().toLowerCase();
+        if (lowKey === "tags" || lowKey === "tag") {
+            if (Array.isArray(val)) {
+                const seen = Object.create(null);
+                const out = [];
+                for (let i = 0; i < val.length; ++i) {
+                    const cleaned = String(val[i] ?? "").trim().replace(/^#+/, "").replace(/^\/+|\/+$/g, "").toLowerCase();
+                    if (cleaned.length > 0 && !seen[cleaned]) {
+                        seen[cleaned] = true;
+                        out.push(cleaned);
+                    }
+                }
+                nextVal = out;
+            } else if (typeof val === "string") {
+                nextVal = val.trim().replace(/^#+/, "").replace(/^\/+|\/+$/g, "").toLowerCase();
+            }
+        }
         const patch = {};
-        patch[key] = val;
+        patch[key] = nextVal;
         nexus.updateNoteFrontmatter(patch, target);
     }
 
@@ -475,7 +493,7 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            const tag = supertagInput.text.trim().replace(/^#+/, "");
+                            const tag = supertagInput.text.trim().replace(/^#+/, "").toLowerCase();
                             if (!tag || !propRoot.nexus) return;
                             const fields = propRoot.fmKeys
                                 .filter(k => k !== "tags" && k !== "aliases")
@@ -504,7 +522,7 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            const tag = supertagInput.text.trim().replace(/^#+/, "");
+                            const tag = supertagInput.text.trim().replace(/^#+/, "").toLowerCase();
                             if (!tag || !propRoot.nexus) return;
                             propRoot.nexus.applySupertag(propRoot.nexus.currentPath, tag);
                             supertagInput.text = "";

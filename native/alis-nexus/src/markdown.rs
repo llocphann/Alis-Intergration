@@ -126,14 +126,33 @@ pub fn extract_wikilinks_from_line(line: &str) -> Vec<(String, String)> {
 
 pub fn extract_tags_from_line(line: &str) -> Vec<String> {
     let mut out = Vec::new();
-    // Strip inline code `...`
+    // Strip inline code `...` and markdown link targets `](...)` so anchor links like [Jump](#sec-1) never create tags.
+    let raw_chars: Vec<char> = line.chars().collect();
     let mut cleaned = String::with_capacity(line.len());
     let mut in_code = false;
-    for ch in line.chars() {
+    let mut k = 0usize;
+    while k < raw_chars.len() {
+        let ch = raw_chars[k];
         if ch == '`' {
             in_code = !in_code;
+            k += 1;
+        } else if !in_code && ch == ']' && k + 1 < raw_chars.len() && raw_chars[k + 1] == '(' {
+            cleaned.push(']');
+            k += 2;
+            let mut depth = 1usize;
+            while k < raw_chars.len() && depth > 0 {
+                if raw_chars[k] == '(' {
+                    depth += 1;
+                } else if raw_chars[k] == ')' {
+                    depth -= 1;
+                }
+                k += 1;
+            }
         } else if !in_code {
             cleaned.push(ch);
+            k += 1;
+        } else {
+            k += 1;
         }
     }
     let chars: Vec<char> = cleaned.chars().collect();
@@ -149,7 +168,7 @@ pub fn extract_tags_from_line(line: &str) -> Vec<String> {
                     j += 1;
                 }
                 if j > i + 1 {
-                    let candidate: String = chars[i + 1..j].iter().collect();
+                    let candidate: String = chars[i + 1..j].iter().collect::<String>().to_lowercase();
                     // Reject pure hex/numbers like #123456
                     let has_alpha = candidate.chars().any(|c| c.is_alphabetic());
                     if has_alpha {
@@ -460,10 +479,11 @@ pub fn render_inline_rich_html(line: &str) -> String {
                 if j > i + 1 {
                     let candidate: String = chars[i + 1..j].iter().collect();
                     if candidate.chars().any(|c| c.is_alphabetic()) {
+                        let lower = candidate.to_lowercase();
                         result.push_str(&format!(
                             "<a href=\"tag:{}\" style=\"color:#38bdf8;text-decoration:none;\">#{}</a>",
-                            html_escape(&candidate),
-                            html_escape(&candidate)
+                            html_escape(&lower),
+                            html_escape(&lower)
                         ));
                         i = j;
                         continue;
@@ -718,6 +738,7 @@ pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<Str
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        let indent = line.len() - line.trim_start().len();
         if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
             let item = rest.trim().trim_matches('"').trim_matches('\'').to_string();
             if !item.is_empty() && !current_list_key.is_empty() {
@@ -729,7 +750,7 @@ pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<Str
                     existing.push_str(&item);
                 }
                 if current_list_key == "tags" || current_list_key == "tag" {
-                    let clean_tag = item.trim_start_matches('#').to_string();
+                    let clean_tag = item.trim_start_matches('#').to_lowercase();
                     if !clean_tag.is_empty() && !tags.contains(&clean_tag) {
                         tags.push(clean_tag);
                     }
@@ -737,6 +758,13 @@ pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<Str
                     && !aliases.contains(&item) {
                         aliases.push(item);
                     }
+            }
+            continue;
+        }
+        if indent > 0 {
+            // Skip indented nested YAML mapping keys/continuations so they never overwrite top-level keys.
+            if trimmed.contains(':') {
+                current_list_key.clear();
             }
             continue;
         }
@@ -754,7 +782,7 @@ pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<Str
                 props.insert(key.clone(), items.join(", "));
                 if key == "tags" || key == "tag" {
                     for it in items {
-                        let clean = it.trim_start_matches('#').to_string();
+                        let clean = it.trim_start_matches('#').to_lowercase();
                         if !clean.is_empty() && !tags.contains(&clean) {
                             tags.push(clean);
                         }
@@ -771,7 +799,7 @@ pub fn parse_frontmatter(lines: &[String]) -> (BTreeMap<String, String>, Vec<Str
                 props.insert(key.clone(), clean_val.clone());
                 if key == "tags" || key == "tag" {
                     for part in clean_val.split(|c: char| c == ',' || c.is_whitespace()) {
-                        let clean = part.trim().trim_start_matches('#').to_string();
+                        let clean = part.trim().trim_start_matches('#').to_lowercase();
                         if !clean.is_empty() && !tags.contains(&clean) {
                             tags.push(clean);
                         }

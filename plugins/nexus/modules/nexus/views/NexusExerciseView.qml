@@ -33,7 +33,26 @@ readonly property string forceDisplayStr: root.exerciseDisplayText(root.eView.fo
 readonly property string mechanicDisplayStr: root.exerciseDisplayText(root.eView.mechanic || root.dossier.mechanic, "Unspecified")
 readonly property string exerciseIdStr: String(root.eView.id || root.doc?.title || "—")
 property string anatomyStageMode: "demo"
-onExerciseIdStrChanged: anatomyStageMode = "demo"
+property string selectedAnatomyMuscle: ""
+property string targetMuscleModeOverride: ""
+readonly property var _exercisesTracker: HostServices.AlisIntergration?.exercisesTracker
+    ?? HostServices.AlisIntergration?.session?.exercisesTracker
+    ?? null
+readonly property bool use2DTargetMuscle: (targetMuscleModeOverride.length > 0
+    ? targetMuscleModeOverride
+    : String(_exercisesTracker?.preferences?.targetMuscleDisplayMode ?? "3d")) === "2d"
+function _demandExercisesTracker(): void {
+    if (visible && HostServices.AlisIntergration
+            && typeof HostServices.AlisIntergration.demandExercisesTracker === "function") {
+        HostServices.AlisIntergration.demandExercisesTracker()
+    }
+}
+Component.onCompleted: _demandExercisesTracker()
+onVisibleChanged: _demandExercisesTracker()
+onExerciseIdStrChanged: {
+    anatomyStageMode = "demo"
+    selectedAnatomyMuscle = ""
+}
 readonly property var activePrimaryMusclesList: (root.eView.primaryMuscles && root.eView.primaryMuscles.length > 0)
     ? root.eView.primaryMuscles
     : (root.dossier.muscleGroup ? String(root.dossier.muscleGroup).split(",") : [])
@@ -803,7 +822,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             elide: Text.ElideRight
-                            text: "3D TARGET MAP & DEMO"
+                            text: "TARGET MUSCLE & DEMO"
                             font.family: Appearance.font.family.monospace
                             font.pixelSize: 9
                             font.weight: Font.Bold
@@ -880,7 +899,7 @@ ColumnLayout {
                 )
                 clip: true
 
-                readonly property bool compactStageBar: exAnatomyStage.width < 320
+                readonly property bool compactStageBar: exAnatomyStage.width < 365
 
                 // Mode A (Default): 3D Exercise Demo with live theme-colored primary/secondary muscles & step cues
                 ExComp.ExerciseDemoStage {
@@ -892,7 +911,7 @@ ColumnLayout {
                     embedded: true
                     hideTopToolbar: true
                     prefer3DArchetype: true
-                    gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
+                    gender: String(exerciseCustomView._exercisesTracker?.bodyProfile?.gender ?? "male")
                     topSafeInset: 38
                     exerciseMeta: ({
                         id: String(root.eView.id || ""),
@@ -925,16 +944,16 @@ ColumnLayout {
                     onTogglePlayRequested: root.exerciseShowAnimation = !root.exerciseShowAnimation
                 }
 
-                // Mode B: Interactive 360° 3D Target Muscle Map
+                // Mode B (3D): Interactive 360° 3D Target Muscle Map
                 ExComp.BodyMannequin3DCanvas {
                     id: exAnatomyCanvas
                     objectName: "nexusExerciseBodyMapCanvas"
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.topMargin: 28
-                    visible: exerciseCustomView.anatomyStageMode === "orbit"
+                    visible: exerciseCustomView.anatomyStageMode === "orbit" && !exerciseCustomView.use2DTargetMuscle
                     mode: "muscle"
-                    gender: String(HostServices.AlisIntergration?.exercisesTracker?.bodyProfile?.gender ?? "male")
+                    gender: String(exerciseCustomView._exercisesTracker?.bodyProfile?.gender ?? "male")
                     primaryMuscles: exerciseCustomView.activePrimaryMusclesList
                     secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
                     surfaceColor: root.cardSubtleBg
@@ -946,7 +965,32 @@ ColumnLayout {
                     labelBgColor: root.cardDeepBg
                 }
 
-                // Top-left floating mode switcher: 3D Demo | 360° Map
+                // Mode B (2D): Upgraded Interactive Dual-View 2D Target Muscle Map
+                ExComp.TargetMuscle2DCanvas {
+                    id: exTargetMuscle2D
+                    objectName: "nexusExerciseTargetMuscle2D"
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    anchors.topMargin: 38
+                    visible: exerciseCustomView.anatomyStageMode === "orbit" && exerciseCustomView.use2DTargetMuscle
+                    anatomyData: ExerciseAnatomyData
+                    gender: String(exerciseCustomView._exercisesTracker?.bodyProfile?.gender ?? "male")
+                    primaryMuscles: exerciseCustomView.activePrimaryMusclesList
+                    secondaryMuscles: exerciseCustomView.activeSecondaryMusclesList
+                    selectedMuscle: exerciseCustomView.selectedAnatomyMuscle
+                    primaryColor: root.accentColor
+                    secondaryColor: root.exerciseSecondaryMuscleColor
+                    surfaceColor: root.cardSubtleBg
+                    textColor: root.textStrong
+                    subtextColor: root.textSecondary
+                    borderColor: root.borderSubtle
+                    accentForegroundColor: root.onAccentColor
+                    onMuscleClicked: muscleKey => {
+                        exerciseCustomView.selectedAnatomyMuscle = (exerciseCustomView.selectedAnatomyMuscle === muscleKey) ? "" : muscleKey
+                    }
+                }
+
+                // Top-left floating mode switcher: Demo | Target Muscle
                 Rectangle {
                     id: nxStageModeToggle
                     objectName: "nexusExerciseStageModeToggle"
@@ -995,14 +1039,14 @@ ColumnLayout {
                                     StyledText {
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: !exAnatomyStage.compactStageBar
-                                        text: "3D Demo"
+                                        text: "Demo"
                                         font.pixelSize: 10
                                         font.weight: nxModeDemoBtn.toggled ? Font.Bold : Font.Medium
                                         color: nxModeDemoBtn.toggled ? root.onAccentColor : root.textStrong
                                     }
                                 }
                             }
-                            StyledToolTip { text: "3D animated exercise demonstration" }
+                            StyledToolTip { text: "Animated exercise demonstration" }
                         }
 
                         RippleButton {
@@ -1026,21 +1070,25 @@ ColumnLayout {
                                     spacing: 4
                                     MaterialSymbol {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: "360"
+                                        text: "accessibility_new"
                                         iconSize: 14
                                         color: nxModeOrbitBtn.toggled ? root.onAccentColor : root.textSecondary
                                     }
                                     StyledText {
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: !exAnatomyStage.compactStageBar
-                                        text: "360° Map"
+                                        text: "Target Muscle"
                                         font.pixelSize: 10
                                         font.weight: nxModeOrbitBtn.toggled ? Font.Bold : Font.Medium
                                         color: nxModeOrbitBtn.toggled ? root.onAccentColor : root.textStrong
                                     }
                                 }
                             }
-                            StyledToolTip { text: "Inspect 360° target muscle anatomy" }
+                            StyledToolTip {
+                                text: exerciseCustomView.use2DTargetMuscle
+                                    ? "Inspect interactive 2D target muscle anatomy"
+                                    : "Inspect 3D target muscle anatomy"
+                            }
                         }
                     }
                 }
@@ -1137,11 +1185,11 @@ ColumnLayout {
                     }
                 }
 
-                // Top-right floating 360° Orbit Controls (visible in 360° Map mode)
+                // Top-right floating 360° Orbit Controls (visible in 3D Target Muscle mode only)
                 ExComp.BodyOrbitControls {
                     objectName: "nexusExerciseOrbitControls"
                     target: exAnatomyCanvas
-                    visible: exerciseCustomView.anatomyStageMode === "orbit"
+                    visible: exerciseCustomView.anatomyStageMode === "orbit" && !exerciseCustomView.use2DTargetMuscle
                     z: 12
                     anchors.top: parent.top
                     anchors.right: parent.right

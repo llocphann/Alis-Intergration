@@ -41,7 +41,9 @@ ShellRoot {
    check(findChild(page.item,"nexusVaultConfigPath")===null,"obsolete nexusVaultConfigPath should be removed")
    check(findChild(page.item,"nexusApplicationConfigPath")===null,"obsolete nexusApplicationConfigPath should be removed")
    check(!hasText(page.item,"Follow Alis colors"),"obsolete Follow Alis colors auto-theme control should be removed")
-   check(findChild(page.item,"openNexusOverlayButton")!==null,"openNexusOverlayButton missing")
+   check(findChild(page.item,"openNexusOverlayButton")===null,"obsolete openNexusOverlayButton should be removed")
+   check(findChild(page.item,"openNexusWindowButton")===null,"obsolete openNexusWindowButton should be removed")
+   check(findChild(page.item,"openNexusDailyButton")===null,"obsolete openNexusDailyButton should be removed")
    check(findChild(page.item,"nexusOverlayModeSwitch")!==null,"nexusOverlayModeSwitch missing")
    check(findChild(page.item,"nexusVimModeSwitch")!==null,"nexusVimModeSwitch missing")
    check(findChild(page.item,"openNexusShortcutsTabButton")!==null,"openNexusShortcutsTabButton missing")
@@ -49,7 +51,7 @@ ShellRoot {
    vault.text="  new shared vault  ";vault.editingFinished();wait(80)
    check(Config.options.todo.nexus.vaultPath==="new shared vault" && Config.options.notes.zettelkasten.vaultPath==="" && Todo.sharedVaultPath==="new shared vault","new field lost canonical shared vault migration")
    vault.text="";vault.editingFinished();wait(60)
-   check(Todo.sharedVaultPath==="","clearing shared field resurrected legacy vault "+JSON.stringify({canonical:Config.options.todo.nexus.vaultPath,legacy:Config.options.notes.zettelkasten.vaultPath,field:vault.text}))
+   check(Config.options.todo.nexus.vaultPath==="" && Config.options.notes.zettelkasten.vaultPath==="" && Todo.sharedVaultPath===Directories.defaultNexusVaultPath,"clearing shared field resurrected legacy vault "+JSON.stringify({canonical:Config.options.todo.nexus.vaultPath,legacy:Config.options.notes.zettelkasten.vaultPath,shared:Todo.sharedVaultPath,def:Directories.defaultNexusVaultPath,field:vault.text}))
    console.info("NEXUS_PATH_UI_PASS single vault/browse control, obsolete obsidian theming removed, canonical migration and clear")
   }catch(e){console.error("NEXUS_PATH_UI_FAIL",e.message,e.stack)}Qt.quit()}
  }

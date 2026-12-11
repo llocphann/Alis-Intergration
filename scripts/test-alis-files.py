@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -32,14 +34,23 @@ def test_plugin_layout_and_qml() -> None:
         "modules/files/qmldir",
         "modules/files/AlisFilesHost.qml",
         "modules/files/AlisFilesOverlayWorkspace.qml",
+        "modules/files/components/AlisFilesInspectorPane.qml",
+        "modules/files/components/AlisFilesQuickLook.qml",
+        "modules/files/components/AlisFilesPromptModal.qml",
+        "modules/files/components/AlisFilesPortalBar.qml",
         "modules/settings/AlisFilesSettings.qml",
         "assets/org.alis.Files.desktop",
         "assets/org.freedesktop.FileManager1.service",
+        "assets/org.freedesktop.impl.portal.desktop.alis.service",
+        "assets/alis.portal",
         "assets/org.alis.Files.svg",
         "scripts/install_alis_files.py",
         "native/Cargo.toml",
         "native/src/main.rs",
+        "native/src/doc_preview.rs",
         "native/src/overlay_daemon.rs",
+        "native/src/portal.rs",
+        "native/src/ui/picker.rs",
     ):
         assert (PLUGIN_DIR / rel).is_file(), f"missing {rel}"
 
@@ -49,6 +60,10 @@ def test_plugin_layout_and_qml() -> None:
             "services/AlisFilesService.qml",
             "modules/files/AlisFilesHost.qml",
             "modules/files/AlisFilesOverlayWorkspace.qml",
+            "modules/files/components/AlisFilesInspectorPane.qml",
+            "modules/files/components/AlisFilesQuickLook.qml",
+            "modules/files/components/AlisFilesPromptModal.qml",
+            "modules/files/components/AlisFilesPortalBar.qml",
             "modules/settings/AlisFilesSettings.qml",
         ):
             subprocess.run(
@@ -77,54 +92,98 @@ def test_installer_assets_and_uninstall() -> None:
         base = Path(tmp)
         bin_dir = base / "bin"
         data_home = base / "share"
+        config_home = base / "config"
         cache_home = base / "cache"
         bin_dir.mkdir(parents=True)
+        niri_conf = config_home / "xdg-desktop-portal/niri-portals.conf"
+        niri_conf.parent.mkdir(parents=True, exist_ok=True)
+        niri_conf.write_text(
+            "[preferred]\n"
+            "default = gnome;gtk\n"
+            "org.freedesktop.impl.portal.ScreenCast = gnome\n"
+            "org.freedesktop.impl.portal.FileChooser = gtk\n",
+            encoding="utf-8",
+        )
         fake_bin = bin_dir / "alis-files"
         fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_bin.chmod(0o755)
 
         rep = installer.build_and_install(
-            bin_dir, data_home, cache_home, assets_only=True, set_mime=False
+            bin_dir,
+            data_home,
+            cache_home,
+            config_home=config_home,
+            assets_only=True,
+            set_mime=False,
         )
-        assert rep["ok"] is True and rep["installed"] is True
+        assert rep["ok"] is True and rep["installed"] is True and rep["portalConfigured"] is True
         desktop = data_home / "applications/org.alis.Files.desktop"
         dbus = data_home / "dbus-1/services/org.freedesktop.FileManager1.service"
+        portal_dbus = data_home / "dbus-1/services/org.freedesktop.impl.portal.desktop.alis.service"
+        portal_entry = data_home / "xdg-desktop-portal/portals/alis.portal"
+        legacy_dropin = config_home / "systemd/user/xdg-desktop-portal.service.d/alis-portal.conf"
         icon = data_home / "icons/hicolor/scalable/apps/org.alis.Files.svg"
         assert desktop.is_file() and f"Exec={fake_bin}" in desktop.read_text(encoding="utf-8")
         assert dbus.is_file() and f"Exec={fake_bin} --dbus-service" in dbus.read_text(encoding="utf-8")
+        assert portal_dbus.is_file() and f"Exec={fake_bin} --portal-service" in portal_dbus.read_text(encoding="utf-8")
+        assert portal_entry.is_file() and "org.freedesktop.impl.portal.FileChooser" in portal_entry.read_text(encoding="utf-8")
+        assert not legacy_dropin.exists()
+        niri_text = niri_conf.read_text(encoding="utf-8")
+        assert "org.freedesktop.impl.portal.ScreenCast = gnome" in niri_text
+        assert "org.freedesktop.impl.portal.FileChooser = alis;gtk" in niri_text
         assert icon.is_file()
 
-        st = installer.status(bin_dir, data_home)
-        assert st["installed"] and st["desktopInstalled"] and st["dbusInstalled"]
+        st = installer.status(bin_dir, data_home, config_home)
+        assert (
+            st["installed"]
+            and st["desktopInstalled"]
+            and st["dbusInstalled"]
+            and st["portalDbusInstalled"]
+            and st["portalEntryInstalled"]
+            and st["portalConfigured"]
+        ), st
 
-        rem = installer.uninstall(bin_dir, data_home)
-        assert rem["ok"] is True
-        assert not desktop.exists() and not dbus.exists() and not fake_bin.exists()
+        rem = installer.uninstall(bin_dir, data_home, config_home)
+        assert rem["ok"] is True and rem["niriPortalsRestored"] is True
+        assert not desktop.exists() and not dbus.exists() and not portal_dbus.exists()
+        assert not portal_entry.exists() and not fake_bin.exists()
+        restored_text = niri_conf.read_text(encoding="utf-8")
+        assert "org.freedesktop.impl.portal.FileChooser = gtk" in restored_text
+        assert "org.freedesktop.impl.portal.ScreenCast = gnome" in restored_text
 
     # Verify paths with spaces are properly quoted in generated .desktop & D-Bus .service files.
     with tempfile.TemporaryDirectory(prefix="alis-files-spaces-") as tmp:
         base = Path(tmp)
         bin_dir = base / "my bin dir"
         data_home = base / "share"
+        config_home = base / "config"
         cache_home = base / "cache"
         bin_dir.mkdir(parents=True)
         fake_bin = bin_dir / "alis-files"
         fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_bin.chmod(0o755)
         rep = installer.build_and_install(
-            bin_dir, data_home, cache_home, assets_only=True, set_mime=False
+            bin_dir,
+            data_home,
+            cache_home,
+            config_home=config_home,
+            assets_only=True,
+            set_mime=False,
         )
         assert rep["ok"] is True
         desktop = (data_home / "applications/org.alis.Files.desktop").read_text(encoding="utf-8")
         dbus = (data_home / "dbus-1/services/org.freedesktop.FileManager1.service").read_text(encoding="utf-8")
+        portal_dbus = (data_home / "dbus-1/services/org.freedesktop.impl.portal.desktop.alis.service").read_text(encoding="utf-8")
         assert f'Exec="{fake_bin}" %U' in desktop, desktop
         assert f'Exec="{fake_bin}" --dbus-service' in dbus, dbus
+        assert f'Exec="{fake_bin}" --portal-service' in portal_dbus, portal_dbus
 
     # Verify third-party org.freedesktop.FileManager1.service without X-Alis-Managed=true is preserved on install & uninstall
     with tempfile.TemporaryDirectory(prefix="alis-files-thirdparty-") as tmp:
         base = Path(tmp)
         bin_dir = base / "bin"
         data_home = base / "share"
+        config_home = base / "config"
         cache_home = base / "cache"
         bin_dir.mkdir(parents=True)
         fake_bin = bin_dir / "alis-files"
@@ -135,11 +194,17 @@ def test_installer_assets_and_uninstall() -> None:
         third_party_content = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/dolphin --daemon\n"
         dbus_file.write_text(third_party_content, encoding="utf-8")
         rep = installer.build_and_install(
-            bin_dir, data_home, cache_home, assets_only=True, set_mime=False
+            bin_dir,
+            data_home,
+            cache_home,
+            config_home=config_home,
+            assets_only=True,
+            set_mime=False,
+            install_portal=False,
         )
         assert rep["dbusSkippedThirdParty"] is True
         assert dbus_file.read_text(encoding="utf-8") == third_party_content
-        rem = installer.uninstall(bin_dir, data_home)
+        rem = installer.uninstall(bin_dir, data_home, config_home)
         assert str(dbus_file) in rem["preserved"]
         assert dbus_file.read_text(encoding="utf-8") == third_party_content
 
@@ -286,10 +351,27 @@ def test_host_builtins_and_default_apps() -> None:
         "alisFilesDiskUsageModal",
         "alisFilesDuplicateFinderModal",
         "alisFilesOpenWithModal",
+        "alisFilesPortalHeader",
+        "alisFilesPortalFilterMenu",
+        "AlisFilesPortalBar",
+        "confirmPortalSelection",
         "autoTransform: true",
     ):
         assert marker in ws_qml, f"missing Alis-Files workspace marker: {marker}"
     assert "ToolTip." not in ws_qml, "raw ToolTip. forbidden in AlisFilesOverlayWorkspace.qml"
+    portal_bar_qml = (PLUGIN_DIR / "modules/files/components/AlisFilesPortalBar.qml").read_text(encoding="utf-8")
+    assert "ToolTip." not in portal_bar_qml, "raw ToolTip. forbidden in AlisFilesPortalBar.qml"
+    inspector_qml = (PLUGIN_DIR / "modules/files/components/AlisFilesInspectorPane.qml").read_text(encoding="utf-8")
+    assert "ToolTip." not in inspector_qml, "raw ToolTip. forbidden in AlisFilesInspectorPane.qml"
+    quicklook_qml = (PLUGIN_DIR / "modules/files/components/AlisFilesQuickLook.qml").read_text(encoding="utf-8")
+    assert "ToolTip." not in quicklook_qml, "raw ToolTip. forbidden in AlisFilesQuickLook.qml"
+    for marker in (
+        "alisFilesInspectorPreviewStage",
+        "alisFilesInspectorPrevPageBtn",
+        "alisFilesInspectorNextPageBtn",
+        "alisFilesInspectorPagePill",
+    ):
+        assert marker in inspector_qml, f"missing Inspector preview marker: {marker}"
     for fn_name in (
         "attachFilesToCompanionChat",
         "sendFilesToCompanionPocket",
@@ -304,6 +386,13 @@ def test_host_builtins_and_default_apps() -> None:
         "followSymlink",
         "findDuplicates",
         "analyzeDiskUsage",
+        "submitPortalSelection",
+        "cancelPortalPicker",
+        "checkPortalSavePaths",
+        "loadInspectorPreview",
+        "clearInspectorPreview",
+        "loadInspectorDocPage",
+        "stepInspectorDocPage",
     ):
         assert f"function {fn_name}(" in svc_qml, f"missing AlisFilesService helper: {fn_name}"
 
@@ -326,7 +415,11 @@ def test_cli_and_overlay_daemon_if_built() -> None:
         return
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
     help_out = subprocess.check_output([str(bin_path), "--help"], env=env, text=True)
-    assert "--overlay-daemon" in help_out and "Usage:" in help_out, help_out
+    assert (
+        "--overlay-daemon" in help_out
+        and "--portal-service" in help_out
+        and "Usage:" in help_out
+    ), help_out
     ver_out = subprocess.check_output([str(bin_path), "--version"], env=env, text=True)
     assert ver_out.startswith("alis-files "), ver_out
 
@@ -432,12 +525,141 @@ def test_cli_and_overlay_daemon_if_built() -> None:
         proc.wait(timeout=5)
 
 
+def _write_two_page_pdf(path: Path) -> None:
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 260] >>\nendobj\n",
+        b"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 260] >>\nendobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for o in objs:
+        offsets.append(len(buf))
+        buf.extend(o)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    path.write_bytes(bytes(buf))
+
+
+def _write_two_page_docx(path: Path) -> None:
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body>"
+        "<w:p><w:r><w:t>Alis Files Contract Test DOCX Page 1</w:t></w:r></w:p>"
+        '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+        "<w:p><w:r><w:t>Alis Files Contract Test DOCX Page 2</w:t></w:r></w:p>"
+        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>'
+        "</w:body>"
+        "</w:document>"
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", rels)
+        zf.writestr("word/document.xml", doc_xml)
+
+
+def test_doc_preview_daemon_rpc_if_built() -> None:
+    bin_path = Path.home() / ".local/bin/alis-files"
+    if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
+        return
+    if not shutil.which("pdftoppm"):
+        return
+    with tempfile.TemporaryDirectory(prefix="alis-files-doc-rpc-") as tmp:
+        base = Path(tmp)
+        env = {
+            **{k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "NIRI_SOCKET")},
+            "XDG_CACHE_HOME": str(base / "cache"),
+        }
+        pdf_path = base / "two_page.pdf"
+        docx_path = base / "two_page.docx"
+        txt_path = base / "plain.txt"
+        bad_pdf = base / "corrupt.pdf"
+        _write_two_page_pdf(pdf_path)
+        _write_two_page_docx(docx_path)
+        txt_path.write_text("hello doc preview\n", encoding="utf-8")
+        bad_pdf.write_bytes(b"corrupted pdf bytes")
+
+        proc = subprocess.Popen(
+            [str(bin_path), "--overlay-daemon"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+
+        def rpc(req_id: int, cmd: str, params: dict) -> dict:
+            proc.stdin.write(json.dumps({"id": req_id, "cmd": cmd, "params": params}) + "\n")
+            proc.stdin.flush()
+            while True:
+                line = proc.stdout.readline()
+                assert line, f"daemon closed stdout waiting for id={req_id}"
+                msg = json.loads(line)
+                if msg.get("id") == req_id:
+                    return msg
+
+        try:
+            r1 = rpc(1, "list", {"path": str(base)})
+            entries = {e["name"]: e for e in r1["data"]["entries"]}
+            assert entries["two_page.pdf"]["supports_doc_preview"] is True, entries["two_page.pdf"]
+            assert entries["two_page.docx"]["supports_doc_preview"] is True, entries["two_page.docx"]
+            assert entries["plain.txt"]["supports_doc_preview"] is False, entries["plain.txt"]
+
+            d2 = rpc(2, "doc_preview_page", {"path": str(pdf_path), "page": 1, "size": 320, "slot": "inspector"})["data"]
+            d3 = rpc(3, "doc_preview_page", {"path": str(pdf_path), "page": 2, "size": 320, "slot": "inspector"})["data"]
+            d4 = rpc(4, "doc_preview_page", {"path": str(pdf_path), "page": 99, "size": 320, "slot": "inspector"})["data"]
+            assert d2["pages"] == 2 and d2["page"] == 1 and Path(d2["thumb_path"]).read_bytes().startswith(b"\x89PNG"), d2
+            assert d3["pages"] == 2 and d3["page"] == 2 and Path(d3["thumb_path"]).read_bytes().startswith(b"\x89PNG"), d3
+            assert d2["thumb_path"] != d3["thumb_path"]
+            assert d4["pages"] == 2 and d4["page"] == 2 and d4["thumb_path"] == d3["thumb_path"], d4
+
+            r5 = rpc(5, "cancel_doc_preview", {"slot": "inspector"})
+            assert r5["ok"] is True
+
+            d6 = rpc(6, "doc_preview_page", {"path": str(bad_pdf), "page": 1, "size": 320, "slot": "inspector"})["data"]
+            assert d6.get("unavailable") is True, d6
+
+            if shutil.which("soffice") or shutil.which("libreoffice"):
+                d7 = rpc(7, "doc_preview_page", {"path": str(docx_path), "page": 1, "size": 320, "slot": "inspector"})["data"]
+                d8 = rpc(8, "doc_preview_page", {"path": str(docx_path), "page": 2, "size": 320, "slot": "inspector"})["data"]
+                assert d7["converted"] is True and d7["pages"] == 2 and d7["page"] == 1, d7
+                assert d8["converted"] is True and d8["pages"] == 2 and d8["page"] == 2, d8
+                assert Path(d7["thumb_path"]).read_bytes().startswith(b"\x89PNG")
+                assert Path(d8["thumb_path"]).read_bytes().startswith(b"\x89PNG")
+                assert d7["thumb_path"] != d8["thumb_path"]
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+
+
 def main() -> None:
     test_plugin_layout_and_qml()
     test_installer_assets_and_uninstall()
     test_host_builtins_and_default_apps()
     test_cli_and_overlay_daemon_if_built()
-    print("ALIS_FILES_CONTRACT_PASS layout, qml, overlay, daemon, assets, builtins, default-apps, ipc-bridges, no-nautilus")
+    test_doc_preview_daemon_rpc_if_built()
+    print("ALIS_FILES_CONTRACT_PASS layout, qml, overlay, daemon, doc-preview, assets, builtins, default-apps, ipc-bridges, no-nautilus")
 
 
 if __name__ == "__main__":

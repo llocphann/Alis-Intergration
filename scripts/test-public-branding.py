@@ -59,7 +59,7 @@ assert manifest['id'] == 'alis-intergration' and manifest['hostApi'] == 1 and ma
 assert (ROOT / 'README.md').read_text().startswith('# Alis-Intergration\n')
 assert 'editing Alis-Intergration.' in (ROOT / 'AGENTS.md').read_text()
 todo = (HOST / 'services/Todo.qml').read_text()
-assert re.search(r'if \(!root\.useNexus\)\s+return "Alis"', todo)
+assert 'readonly property string backend: "nexus"' in todo and 'return "Nexus (Disabled)"' in todo
 assert '?? "Alis/Todo.md"' in todo, 'old saved/default note path lost'
 service = (HOST / 'services/AlisIntergration.qml').read_text()
 for target in ('integrations', 'alis-intergration'):
@@ -96,8 +96,9 @@ for path in ('README.md', 'ARCHITECTURE.md', 'STRUCTURE.md', 'CONTRIBUTING.md'):
 # This exact allowlist is the documented security exception. Even changing a
 # policy's wording requires an explicit compatible security migration.
 expected = {
-    # Updated for boost 0->1 scaling-freq re-apply on AMD CPU_BOOST transitions + noglob validation.
-    'plugins/tlp/assets/helpers/alis-battery-charge-limit': '7e7b98173edec6070891f04a4e2a82bb63b89e9b9d791e3a5ed6d1c72c7821f4',
+    # Updated for supervised --discharge-to / --discharge-cancel & forceDischarge status, boost 0->1 scaling-freq re-apply,
+    # and Round 2 hardening (safe /etc/tlp.conf inline comments & KEY="", tlp_settings_reset rollback backup retention, and cancel_active_discharge PID identity check).
+    'plugins/tlp/assets/helpers/alis-battery-charge-limit': '09208710fd9e052fb5558b7baf8077fcb08deefc006fa2d5df59e1e17dbfecd8',
     # Updated in commit 1898b0a for stale /run/thinkfan.pid cleanup before systemctl enable --now.
     'plugins/thinkfan/assets/helpers/alis-thinkfan': 'b8b2c9cf721aff50b31ea1a0cae6d4f91d18d266d479f185deb86217830f1d67',
     'plugins/tlp/assets/polkit/org.alis.battery-charge-limit.policy': 'a1e82cdf472a6df24fe0539e47012acd70f6e90aaadc328406787eb6917597b0',

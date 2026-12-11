@@ -20,15 +20,16 @@ def _prune_pdf_cache(cache_root: Path, max_files: int = 300, max_bytes: int = 20
         return
     entries = []
     total_bytes = 0
-    for p in cache_root.rglob("*.png"):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        if not p.is_file():
-            continue
-        entries.append((st.st_mtime_ns, st.st_size, p))
-        total_bytes += st.st_size
+    for pattern in ("*.jpg", "*.png"):
+        for p in cache_root.rglob(pattern):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if not p.is_file():
+                continue
+            entries.append((st.st_mtime_ns, st.st_size, p))
+            total_bytes += st.st_size
     if len(entries) <= max_files and total_bytes <= max_bytes:
         return
     entries.sort(key=lambda item: item[0])
@@ -113,7 +114,7 @@ def cmd_render(pdf_path: Path, page: int, dpi: int) -> dict:
     d = max(72, min(288, int(dpi)))
     cdir = _cache_dir_for_pdf(pdf_path)
     prefix = cdir / f"p{p}_d{d}"
-    img_path = Path(f"{prefix}.png")
+    img_path = Path(f"{prefix}.jpg")
     if img_path.is_file():
         try:
             os.utime(img_path, None)
@@ -121,23 +122,23 @@ def cmd_render(pdf_path: Path, page: int, dpi: int) -> dict:
             pass
     else:
         tmp_prefix = cdir / f"p{p}_d{d}.tmp.{os.getpid()}"
-        tmp_png = Path(f"{tmp_prefix}.png")
+        tmp_jpg = Path(f"{tmp_prefix}.jpg")
         res, err = _run_pdf_tool(
-            ["pdftoppm", "-png", "-f", str(p), "-l", str(p), "-r", str(d), "-singlefile", str(pdf_path), str(tmp_prefix)],
+            ["pdftoppm", "-jpeg", "-jpegopt", "quality=92", "-f", str(p), "-l", str(p), "-r", str(d), "-singlefile", str(pdf_path), str(tmp_prefix)],
             tool_name="pdftoppm",
             timeout=30,
-            cleanup_path=tmp_png,
+            cleanup_path=tmp_jpg,
         )
         if res is None:
             return {"ok": False, "error": err}
-        if res.returncode != 0 or not tmp_png.is_file():
-            tmp_png.unlink(missing_ok=True)
+        if res.returncode != 0 or not tmp_jpg.is_file():
+            tmp_jpg.unlink(missing_ok=True)
             return {"ok": False, "error": res.stderr.strip() or "pdftoppm failed"}
         try:
-            os.replace(tmp_png, img_path)
+            os.replace(tmp_jpg, img_path)
             os.utime(img_path, None)
         except OSError as exc:
-            tmp_png.unlink(missing_ok=True)
+            tmp_jpg.unlink(missing_ok=True)
             return {"ok": False, "error": f"Failed committing cached render: {exc}"}
         _prune_pdf_cache(_pdf_cache_root())
     return {

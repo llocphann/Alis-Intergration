@@ -53,7 +53,7 @@ for (let i = 0; i < all.length; ++i) {
 return filtered.length > 0 ? filtered : all;
 }
 
-readonly property string currencyStr: String(root.fSummary.currency || root.doc?.frontmatter?.BookCurrency || root.doc?.frontmatter?.currency || "VND")
+readonly property string currencyStr: String(root.fSummary.currency || root.doc?.frontmatter?.bookcurrency || root.doc?.frontmatter?.BookCurrency || root.doc?.frontmatter?.currency || "VND")
 readonly property real totalIncomeVal: {
 const txs = activeTransactions;
 if (txs.length === 0)

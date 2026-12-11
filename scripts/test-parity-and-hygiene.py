@@ -32,6 +32,7 @@ def main() -> int:
         "ExerciseDemo3dThumb.qml",
         "ExerciseDemoEngine.js",
         "ExerciseDemoStage.qml",
+        "TargetMuscle2DCanvas.qml",
     ):
         et_shared = PLUGINS_DIR / "exercises_tracker/modules/dashboard/components" / shared_name
         nx_shared = PLUGINS_DIR / "nexus/modules/nexus/components" / shared_name

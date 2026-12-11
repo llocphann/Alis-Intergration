@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs
 import qs.modules.common
 import qs.services as HostServices
 
@@ -12,8 +13,8 @@ Item {
         root._servePending = ({});
         root._serveSendQueue = [];
         const procs = [serveProc, scanProc, docProc, calendarProc, searchProc, apiSearchProc,
-            secondaryDocProc, previewProc, queryProc, historyProc, assetProc, pdfProc, pdfTextProc,
-            pdfPrefetchProc, pdfSearchProc, conflictCheckProc, preWriteProbeProc,
+            metaSyncProc, secondaryDocProc, previewProc, queryProc, historyProc, assetProc, pdfProc, pdfTextProc,
+            pdfPrefetchProc, pdfSearchProc, pdfHighlightProc, conflictCheckProc, preWriteProbeProc,
             externalImportProc, journalAppendProc, plannerRangeProc, plannerTaskToggleProc];
         for (const p of procs) {
             if (p && p.running) {
@@ -25,9 +26,12 @@ Item {
         plannerRangeTimer.stop();
         const timers = [
             openRefreshTimer, treeRebuildTimer, prewarmTimer,
+            metaSyncTimeout, docTimeout,
             preWriteProbeFlushTimer, conflictCheckFlushTimer,
             secondaryDocFlushTimer, previewFlushTimer, queryFlushTimer,
             historyFlushTimer, assetFlushTimer, pdfFlushTimer, pdfTextFlushTimer,
+            pdfPrefetchFlushTimer, pdfSearchTimeout, pdfSearchFlushTimer,
+            pdfHighlightTimeout, pdfHighlightFlushTimer,
             plannerRangeFlushTimer, journalAppendFlushTimer,
             workspacePrefsReloadTimer
         ];
@@ -56,7 +60,9 @@ Item {
         if (zk.length > 0)
             return root._expandHome(zk);
         const cfgDir = String(Config.options?.integrations?.nexus?.configPath ?? "").trim().replace(/\/+\.(obsidian|nexus)\/?$/, "");
-        return root._expandHome(cfgDir);
+        if (cfgDir.length > 0)
+            return root._expandHome(cfgDir);
+        return String(Directories.nexusVaultPath ?? "");
     }
     readonly property bool vaultConfigured: configuredVaultPath.length > 0
     readonly property string dailyFolder: {
@@ -117,12 +123,15 @@ Item {
     property int pdfCurrentPage: 1
     property int _pendingPdfInitialPage: 0
     property int pdfDpi: 150
+    property real pdfPageAspect: 1.414
+    property int pdfCacheRevision: 0
     property string pdfPageImageUrl: ""
     property string pdfExtractedText: ""
     property bool pdfBusy: false
     property string pdfLastTarget: ""
     property var _pdfPageCache: ({})
     property var _pdfPageCacheOrder: []
+    property var _pdfRenderQueue: []
     property var pdfSearchResults: []
     property bool pdfSearchBusy: false
     property string _pdfSearchTarget: ""
@@ -298,7 +307,7 @@ Item {
         { "id": "toggleRightSidebar", "obsidianId": "app:toggle-right-sidebar", "obsidianCommand": "app:toggle-right-sidebar", "title": "Toggle Right Sidebar", "category": "Workspace", "defaultKey": "Alt+E", "description": "Show or hide the right Calendar, Graph & Context column" },
         { "id": "toggleWindowMode", "obsidianId": "workspaces:save-and-load", "obsidianCommand": "workspaces:save-and-load", "title": "Toggle Overlay / Window Mode", "category": "Workspace", "defaultKey": "Alt+P", "description": "Switch between bottom Screen Edge overlay and floating window" },
         { "id": "resetWorkspaceLayout", "obsidianId": "workspaces:open-modal", "obsidianCommand": "workspaces:open-modal", "title": "Reset Workspace Layout", "category": "Workspace", "defaultKey": "Alt+Shift+P", "description": "Reset sidebar widths and card positions to defaults" },
-        { "id": "closeNexus", "obsidianId": "workspace:close", "obsidianCommand": "workspace:close", "title": "Close Note / Close Nexus", "category": "Workspace", "defaultKey": "Alt+W", "description": "Return to Homepage from note, or close Nexus" },
+        { "id": "closeNexus", "obsidianId": "workspace:close", "obsidianCommand": "workspace:close", "title": "Close Active Tab / Close Nexus", "category": "Workspace", "defaultKey": "Alt+W", "description": "Close active tab, return to Homepage, or close Nexus" },
         { "id": "reopenClosedTab", "obsidianId": "workspace:undo-close-pane", "obsidianCommand": "workspace:undo-close-pane", "title": "Reopen Closed Tab", "category": "Workspace", "defaultKey": "Ctrl+Shift+T", "description": "Reopen the most recently closed note tab" },
         { "id": "openSettings", "obsidianId": "app:open-settings", "obsidianCommand": "app:open-settings", "title": "Open Nexus Settings", "category": "Workspace", "defaultKey": "Alt+,", "description": "Open Alis Settings on the Integrations → Nexus page" },
         { "id": "newNote", "obsidianId": "workspace:new-tab", "obsidianCommand": "workspace:new-tab", "title": "Create New Note", "category": "Notes", "defaultKey": "Ctrl+T", "description": "Create a new Markdown note (also Alt+Shift+N)" },
@@ -592,7 +601,7 @@ Item {
         const rawList = Array.isArray(root.tagsList) ? root.tagsList : [];
         const next = {};
         for (let i = 0; i < rawList.length; ++i) {
-            const rawName = String(rawList[i]?.name ?? rawList[i]?.tag ?? "").trim().replace(/^#+/, "");
+            const rawName = String(rawList[i]?.name ?? rawList[i]?.tag ?? "").trim().replace(/^#+/, "").toLowerCase();
             const parts = rawName.split("/").filter(p => p.length > 0);
             for (let d = 0; d < parts.length - 1; ++d)
                 next[parts.slice(0, d + 1).join("/")] = true;
@@ -620,7 +629,7 @@ Item {
             const item = rawList[i];
             if (!item)
                 continue;
-            const rawName = String(item.name ?? item.tag ?? "").trim().replace(/^#+/, "");
+            const rawName = String(item.name ?? item.tag ?? "").trim().replace(/^#+/, "").toLowerCase();
             if (rawName.length === 0)
                 continue;
             const parts = rawName.split("/").filter(p => p.length > 0);
@@ -745,6 +754,9 @@ Item {
     property var _activeDocReq: null
     property bool _rescanAfterDoc: false
     property bool _rescanQueued: false
+    property string _pendingEditorModeForOpen: ""
+    property int _pdfRequestGen: 0
+    property string _pdfActiveRenderKey: ""
     property var _deleteRollbackSnapshots: ({})
     property string _loadedVaultPath: ""
     property bool _calendarLoadedFromCli: false
@@ -764,6 +776,8 @@ Item {
     signal noteSaved(string relPath)
     signal focusFileFilterRequested()
     signal focusVaultSearchRequested()
+    signal pdfScrollToPageRequested(int page)
+    signal pdfFindRequested()
     signal clipboardImagePasted(string markdownEmbed, string relPath)
     signal pdfHighlightCaptured(string noteRelPath, int page)
     signal noteHistoryRestored(string relPath)
@@ -952,11 +966,11 @@ Item {
             : (root._activeDocReq?.kind === "daily-checkin" ? root._activeDocReq : null);
         if (lastDaily && Array.isArray(lastDaily.args) && JSON.stringify(lastDaily.args) === JSON.stringify(args))
             return false;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "daily-checkin",
             "relPath": String(tj.relPath ?? ""),
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": args
         });
@@ -1134,6 +1148,15 @@ Item {
         if (mode !== "hybrid" && mode !== "raw" && mode !== "split")
             return;
         root.editorMode = mode;
+        if (mode === "split" || mode === "raw") {
+            root._pendingEditorModeForOpen = mode;
+            Qt.callLater(() => {
+                if (root._live)
+                    root._pendingEditorModeForOpen = "";
+            });
+        } else {
+            root._pendingEditorModeForOpen = "";
+        }
     }
 
     function setVimEnabled(enabled: bool): void {
@@ -1271,13 +1294,15 @@ Item {
             ],
             "edges": []
         }, null, 2);
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "write",
             "relPath": cleaned,
             "recordHistory": true,
+            "openAfterWrite": true,
+            "rescan": true,
             "useStdin": true,
             "stdinPayload": starter,
+            "sentContent": starter,
             "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", cleaned]
         });
     }
@@ -1290,14 +1315,18 @@ Item {
             "nodes": Array.isArray(canvasObj.nodes) ? canvasObj.nodes : [],
             "edges": Array.isArray(canvasObj.edges) ? canvasObj.edges : []
         }, null, 2);
-        root.draftContent = jsonStr;
-        root._rescanAfterDoc = false;
+        const isCurrent = cleaned === root.currentPath;
+        if (isCurrent)
+            root.draftContent = jsonStr;
         root._enqueueDocOp({
             "kind": "write",
             "relPath": cleaned,
             "recordHistory": false,
+            "background": !isCurrent,
+            "rescan": false,
             "useStdin": true,
             "stdinPayload": jsonStr,
+            "sentContent": jsonStr,
             "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", cleaned]
         });
     }
@@ -1413,12 +1442,24 @@ Item {
         return true;
     }
 
+    function _flushDirtyCurrentNoteBackground(): void {
+        if (!root.vaultConfigured || !root.isDirty || root.currentPath.length === 0)
+            return;
+        if (root.externalConflictDetected && root.externalConflictPath === root.currentPath)
+            return;
+        root.saveCurrentNote(root.draftContent, false, false, true);
+    }
+
     function closeTab(relPath: string): void {
         const clean = String(relPath ?? "").trim();
         const list = Array.isArray(root.openTabs) ? root.openTabs : [];
         const idx = list.findIndex(t => String(t?.relPath ?? "") === clean);
         if (idx === -1)
             return;
+        if (root.currentPath === clean && root.isDirty) {
+            root._flushDirtyCurrentNoteBackground();
+            root.isDirty = false;
+        }
         root._pushClosedTab(String(list[idx]?.relPath ?? clean));
         const next = list.slice();
         next.splice(idx, 1);
@@ -1652,7 +1693,7 @@ Item {
             for (let i = 0; i < node.children.length; ++i) {
                 const c = node.children[i];
                 if (!c) continue;
-                if (filter.length > 0 && !c.isDir && !childMatchesFilter(c))
+                if (filter.length > 0 && !childMatchesFilter(c))
                     continue;
                 visibleKids.push(c);
             }
@@ -1899,11 +1940,11 @@ Item {
         const cleaned = String(relPath ?? root.currentPath ?? "").trim();
         if (!root.vaultConfigured || cleaned.length === 0)
             return false;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "duplicate",
             "relPath": cleaned,
             "recordHistory": true,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "duplicate", "--vault", root.configuredVaultPath, "--path", cleaned]
         });
@@ -1964,7 +2005,7 @@ Item {
         const filesSvc = HostServices.AlisIntergration?.alisFiles ?? HostServices.AlisIntergration?.session?.alisFiles ?? null;
         if (HostServices.AlisIntergration?.alisFilesEnabled && filesSvc && typeof filesSvc.revealPath === "function") {
             filesSvc.revealPath(absTarget);
-            root.statusMessage = "Revealed in Alis Files: " + (cleaned.length > 0 ? cleaned : root.vaultName);
+            root.vimStatusMessage = "Revealed in Alis Files: " + (cleaned.length > 0 ? cleaned : root.vaultName);
             return;
         }
         root.openExternally(absDir, "Revealed in File Manager: " + (folderRel.length > 0 ? folderRel : root.vaultName));
@@ -2139,7 +2180,6 @@ Item {
         const finalDoc = hasFrontmatter
             ? bodyText
             : (`---\ntitle: "${candTitle.replace(/"/g, '\\"')}"\nsource: ${cleanSource}\n---\n\n# ${candTitle}\n\n${bodyText.trim()}\n`);
-        root._rescanAfterDoc = true;
         const preserveDirtyBuffer = Boolean(root.isDirty && root.currentPath.length > 0);
         root._enqueueDocOp({
             "kind": "write",
@@ -2147,8 +2187,10 @@ Item {
             "recordHistory": !preserveDirtyBuffer,
             "openCreated": !preserveDirtyBuffer,
             "backgroundCreate": preserveDirtyBuffer,
+            "rescan": true,
             "useStdin": true,
             "stdinPayload": finalDoc,
+            "sentContent": finalDoc,
             "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", candRel]
         });
         return candRel;
@@ -2194,18 +2236,18 @@ Item {
 
     // ─── Tag Wrangler+ Operations (atomic vault-wide rename, merge, remove, tag page) ───
     function renameTag(fromTag: string, toTag: string, includeSubtags = true): bool {
-        const cleanFrom = String(fromTag ?? "").trim().replace(/^#+/, "");
-        const cleanTo = String(toTag ?? "").trim().replace(/^#+/, "");
+        const cleanFrom = String(fromTag ?? "").trim().replace(/^#+/, "").toLowerCase();
+        const cleanTo = String(toTag ?? "").trim().replace(/^#+/, "").toLowerCase();
         if (!root.vaultConfigured || cleanFrom.length === 0 || cleanTo.length === 0)
             return false;
         root._forceFreshScan = true;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "tag-rename",
             "fromTag": cleanFrom,
             "toTag": cleanTo,
             "relPath": root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [
                 root.binaryPath, "tag-rename",
@@ -2223,11 +2265,10 @@ Item {
     }
 
     function removeTag(tagName: string, relPath = "", includeSubtags = false): bool {
-        const cleanTag = String(tagName ?? "").trim().replace(/^#+/, "");
+        const cleanTag = String(tagName ?? "").trim().replace(/^#+/, "").toLowerCase();
         if (!root.vaultConfigured || cleanTag.length === 0)
             return false;
         root._forceFreshScan = true;
-        root._rescanAfterDoc = true;
         const args = [
             root.binaryPath, "tag-remove",
             "--vault", root.configuredVaultPath,
@@ -2244,6 +2285,7 @@ Item {
             "tag": cleanTag,
             "relPath": cleanRel || root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": args
         });
@@ -2251,15 +2293,15 @@ Item {
     }
 
     function openOrCreateTagPage(tagName: string): bool {
-        const cleanTag = String(tagName ?? "").trim().replace(/^#+/, "");
+        const cleanTag = String(tagName ?? "").trim().replace(/^#+/, "").toLowerCase();
         if (!root.vaultConfigured || cleanTag.length === 0)
             return false;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "tag-page",
             "tag": cleanTag,
             "relPath": "",
             "recordHistory": true,
+            "rescan": true,
             "useStdin": false,
             "args": [
                 root.binaryPath, "tag-page",
@@ -2450,6 +2492,8 @@ Item {
     }
 
     function _enqueueDocOp(req): void {
+        if (req && req.kind !== "read" && req.relPath)
+            root._cancelMetaSyncForPath(String(req.relPath));
         root._docQueue = root._docQueue.concat([req]);
         root._runNextDocOp();
     }
@@ -2473,7 +2517,12 @@ Item {
         if (!probePayload?.ok || expectedSha.length === 0 || diskSha.length === 0 || diskSha === expectedSha)
             return false;
         const targetRel = String(req?.relPath ?? "");
-        if (targetRel === root.currentPath && typeof req?.stdinPayload === "string")
+        const isCurrentTarget = targetRel.length > 0 && targetRel === root.currentPath && req?.background !== true;
+        if (!isCurrentTarget) {
+            root.vimStatusMessage = "Skipped background save for " + targetRel + " (changed externally)";
+            return true;
+        }
+        if (typeof req?.stdinPayload === "string")
             root.draftContent = req.stdinPayload;
         root.externalConflictDetected = true;
         root.externalConflictPath = targetRel;
@@ -2611,7 +2660,10 @@ Item {
         if (rel.length === 0)
             return false;
         const p = Math.max(0, Math.round(Number(page) || 0));
-        if (rel === root.currentPath && root.activeView === "pdf" && p > 0) {
+        const curIsPdf = Boolean(root.currentDoc?.isPdf)
+            || String(root.currentDoc?.category ?? "") === "pdf"
+            || root.activeView === "pdf";
+        if (rel === root.currentPath && curIsPdf && p > 0) {
             root._pendingPdfInitialPage = 0;
             root.open();
             root.pdfLoadPage(p, root.pdfDpi);
@@ -2706,10 +2758,18 @@ Item {
         }
     }
 
-    function openFile(relPath: string, recordHistory = true): void {
+    function openFile(relPath: string, recordHistory = true, desiredEditorMode = ""): void {
         const cleaned = String(relPath ?? "").trim();
         if (!root.vaultConfigured || cleaned.length === 0)
             return;
+        const explicitMode = (desiredEditorMode === "split" || desiredEditorMode === "raw" || desiredEditorMode === "hybrid")
+            ? desiredEditorMode
+            : root._pendingEditorModeForOpen;
+        root._pendingEditorModeForOpen = "";
+        if (root.isDirty && root.currentPath.length > 0 && cleaned !== root.currentPath) {
+            root._flushDirtyCurrentNoteBackground();
+            root.isDirty = false;
+        }
         const lower = cleaned.toLowerCase();
         if (lower === "homepage.md" || lower.endsWith("/homepage.md")) {
             root.openHomepage();
@@ -2742,6 +2802,8 @@ Item {
             "kind": "read",
             "relPath": cleaned,
             "recordHistory": Boolean(recordHistory),
+            "desiredEditorMode": explicitMode,
+            "rescan": false,
             "useStdin": false,
             "args": [root.binaryPath, "read", "--vault", root.configuredVaultPath, "--path", cleaned]
         });
@@ -3011,49 +3073,56 @@ Item {
             root.saveCurrentNote(root.draftContent, false, true);
     }
 
-    function saveCurrentNote(newContent = null, skipSnapshot = false, forceOverwrite = false): void {
+    function saveCurrentNote(newContent = null, skipSnapshot = false, forceOverwrite = false, background = false): void {
         if (!root.vaultConfigured || root.currentPath.length === 0)
             return;
+        const targetPath = root.currentPath;
         const body = newContent !== null ? String(newContent) : root.draftContent;
-        if (!forceOverwrite && root.externalConflictDetected && root.externalConflictPath === root.currentPath) {
-            root.draftContent = body;
-            root.isDirty = true;
-            root.vimStatusMessage = "External file change detected — Reload or Keep & Save";
+        if (!forceOverwrite && root.externalConflictDetected && root.externalConflictPath === targetPath) {
+            if (!background) {
+                root.draftContent = body;
+                root.isDirty = true;
+                root.vimStatusMessage = "External file change detected — Reload or Keep & Save";
+            }
             return;
         }
         const prevOnDisk = String(root.currentDoc?.content ?? "");
         if (!skipSnapshot)
-            root.pushDocUndo(root.currentPath, prevOnDisk, body);
-        root.draftContent = body;
-        root._rescanAfterDoc = false;
+            root.pushDocUndo(targetPath, prevOnDisk, body);
+        if (!background)
+            root.draftContent = body;
         if (!skipSnapshot && root._live && root.currentDoc
-                && String(root.currentDoc.relPath ?? "") === root.currentPath
+                && String(root.currentDoc.relPath ?? "") === targetPath
                 && prevOnDisk !== body
                 && String(root.currentDoc.category ?? "markdown") !== "pdf"
                 && Quickshell.env("ALIS_NEXUS_DISABLE_SNAPSHOT") !== "1"
                 && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1") {
             root._enqueueDocOp({
                 "kind": "history-snapshot",
-                "relPath": root.currentPath,
+                "relPath": targetPath,
                 "recordHistory": false,
+                "rescan": false,
                 "useStdin": false,
-                "args": [root.binaryPath, "history-snapshot", "--vault", root.configuredVaultPath, "--path", root.currentPath, "--label", "Auto-save snapshot"]
+                "args": [root.binaryPath, "history-snapshot", "--vault", root.configuredVaultPath, "--path", targetPath, "--label", "Auto-save snapshot"]
             });
         }
         const docCategory = String(root.currentDoc?.category ?? "markdown");
         const expectedSha = (!forceOverwrite && !skipSnapshot
-                && root._loadedDocPath === root.currentPath
+                && root._loadedDocPath === targetPath
                 && root._loadedDocSha.length > 0
                 && docCategory !== "pdf" && docCategory !== "canvas")
             ? root._loadedDocSha : "";
         root._enqueueDocOp({
             "kind": "write",
-            "relPath": root.currentPath,
+            "relPath": targetPath,
             "recordHistory": false,
+            "background": Boolean(background),
+            "rescan": false,
             "useStdin": true,
             "stdinPayload": body,
+            "sentContent": body,
             "expectedSha": expectedSha,
-            "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", root.currentPath]
+            "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", targetPath]
         });
     }
 
@@ -3293,7 +3362,7 @@ Item {
 
     function applySupertag(relPath: string, tagName: string): bool {
         const target = String(relPath ?? root.currentPath ?? "").trim();
-        const tag = String(tagName ?? "").trim().replace(/^#+/, "");
+        const tag = String(tagName ?? "").trim().replace(/^#+/, "").toLowerCase();
         if (!root.vaultConfigured || !target || !tag)
             return false;
         const schema = root.supertagSchemas?.[tag.toLowerCase()] ?? [];
@@ -3441,9 +3510,23 @@ Item {
         if (root.pdfLastTarget !== clean) {
             root._pdfPageCache = ({});
             root._pdfPageCacheOrder = [];
+            root.pdfCacheRevision += 1;
         }
+        root._pdfRenderQueue = [];
+        root._pdfActiveRenderKey = "";
+        root._pdfRequestGen += 1;
+        const reqGen = root._pdfRequestGen;
+        if (pdfPrefetchProc.running)
+            pdfPrefetchProc.running = false;
+        if (pdfTextProc.running)
+            pdfTextProc.running = false;
+        if (pdfSearchProc.running)
+            pdfSearchProc.running = false;
+        pdfSearchTimeout.stop();
+        pdfSearchFlushTimer.stop();
         root.pdfLastTarget = clean;
         root.pdfInfo = null;
+        root.pdfPageAspect = 1.414;
         root.pdfPageImageUrl = "";
         root.pdfExtractedText = "";
         root.pdfSearchResults = [];
@@ -3453,6 +3536,8 @@ Item {
         if (pdfProc.running)
             pdfProc.running = false;
         pdfProc.opKind = "info";
+        pdfProc._target = clean;
+        pdfProc._gen = reqGen;
         pdfProc.command = ["python3", root.pdfHelperPath, "info", "--pdf", clean];
         pdfProc.running = true;
         pdfTimeout.restart();
@@ -3466,27 +3551,96 @@ Item {
         const order = (Array.isArray(root._pdfPageCacheOrder) ? root._pdfPageCacheOrder : []).filter(k => k !== key);
         order.push(key);
         next[key] = url;
-        while (order.length > 24) {
+        while (order.length > 48) {
             const oldest = order.shift();
             delete next[oldest];
         }
         root._pdfPageCacheOrder = order;
         root._pdfPageCache = next;
+        root.pdfCacheRevision += 1;
+    }
+
+    function pdfPageUrlFor(page: int): string {
+        void(root.pdfCacheRevision);
+        const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
+        if (!target)
+            return "";
+        const key = target + "|" + String(Math.max(1, Math.round(Number(page) || 1))) + "|" + String(root.pdfDpi);
+        return String(root._pdfPageCache?.[key] ?? "");
+    }
+
+    function _pumpPdfRenderQueue(): void {
+        if (!root._live || pdfPrefetchProc.running)
+            return;
+        const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
+        if (!target)
+            return;
+        const queue = Array.isArray(root._pdfRenderQueue) ? root._pdfRenderQueue.slice() : [];
+        const d = root.pdfDpi;
+        while (queue.length > 0) {
+            const nextP = queue.shift();
+            const key = target + "|" + String(nextP) + "|" + String(d);
+            if ((root._pdfPageCache && root._pdfPageCache[key]) || key === root._pdfActiveRenderKey)
+                continue;
+            root._pdfRenderQueue = queue;
+            pdfPrefetchProc._target = target;
+            pdfPrefetchProc._page = nextP;
+            pdfPrefetchProc._dpi = d;
+            pdfPrefetchProc.command = ["python3", root.pdfHelperPath, "render", "--pdf", target, "--page", String(nextP), "--dpi", String(d)];
+            pdfPrefetchProc.running = true;
+            return;
+        }
+        root._pdfRenderQueue = [];
+    }
+
+    function pdfRequestPageRender(page: int, priority = false): void {
+        const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
+        const maxPages = Math.max(1, Number(root.pdfInfo?.pages ?? 9999));
+        const p = Math.max(1, Math.min(maxPages, Math.round(Number(page) || 1)));
+        if (!target)
+            return;
+        const key = target + "|" + String(p) + "|" + String(root.pdfDpi);
+        if ((root._pdfPageCache && root._pdfPageCache[key]) || key === root._pdfActiveRenderKey)
+            return;
+        if (pdfProc.running && pdfProc.opKind === "render" && pdfProc._target === target && pdfProc._page === p && pdfProc._dpi === root.pdfDpi)
+            return;
+        const queue = (Array.isArray(root._pdfRenderQueue) ? root._pdfRenderQueue : []).filter(q => q !== p);
+        if (priority)
+            queue.unshift(p);
+        else
+            queue.push(p);
+        if (queue.length > 16)
+            queue.length = 16;
+        root._pdfRenderQueue = queue;
+        root._pumpPdfRenderQueue();
     }
 
     function _prefetchNextPdfPage(target: string, page: int, dpi: int): void {
         const maxPages = Math.max(1, Number(root.pdfInfo?.pages ?? 1));
-        if (!target || page >= maxPages || pdfPrefetchProc.running)
+        if (!target || maxPages <= 1)
             return;
-        const nextP = page + 1;
-        const key = target + "|" + String(nextP) + "|" + String(dpi);
-        if (root._pdfPageCache && root._pdfPageCache[key])
+        if (page + 1 <= maxPages)
+            root.pdfRequestPageRender(page + 1, false);
+        if (page - 1 >= 1)
+            root.pdfRequestPageRender(page - 1, false);
+        if (page + 2 <= maxPages)
+            root.pdfRequestPageRender(page + 2, false);
+    }
+
+    function pdfSyncVisiblePage(page: int): void {
+        const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
+        if (!target)
             return;
-        pdfPrefetchProc._target = target;
-        pdfPrefetchProc._page = nextP;
-        pdfPrefetchProc._dpi = dpi;
-        pdfPrefetchProc.command = ["python3", root.pdfHelperPath, "render", "--pdf", target, "--page", String(nextP), "--dpi", String(dpi)];
-        pdfPrefetchProc.running = true;
+        const maxPages = Math.max(1, Number(root.pdfInfo?.pages ?? 9999));
+        const p = Math.max(1, Math.min(maxPages, Math.round(Number(page) || 1)));
+        if (root.pdfCurrentPage !== p)
+            root.pdfCurrentPage = p;
+        const cacheKey = target + "|" + String(p) + "|" + String(root.pdfDpi);
+        if (root._pdfPageCache && root._pdfPageCache[cacheKey])
+            root.pdfPageImageUrl = root._pdfPageCache[cacheKey];
+        else
+            root.pdfRequestPageRender(p, true);
+        root._prefetchNextPdfPage(target, p, root.pdfDpi);
     }
 
     function pdfLoadPage(page = 1, dpi = -1): void {
@@ -3496,15 +3650,28 @@ Item {
         const maxPages = Math.max(1, Number(root.pdfInfo?.pages ?? 9999));
         const p = Math.max(1, Math.min(maxPages, Math.round(Number(page) || 1)));
         const d = dpi > 0 ? Math.max(72, Math.min(288, Math.round(Number(dpi)))) : root.pdfDpi;
+        const dpiChanged = d !== root.pdfDpi;
+        const cacheKey = target + "|" + String(p) + "|" + String(d);
+        const hasCache = Boolean(root._pdfPageCache && root._pdfPageCache[cacheKey]);
+        if (dpiChanged) {
+            root._pdfRenderQueue = [];
+            if (pdfPrefetchProc.running && pdfPrefetchProc._dpi !== d)
+                pdfPrefetchProc.running = false;
+        }
+        // Mark the primary target render key BEFORE mutating pdfDpi so delegate on_ActiveDpiChanged
+        // does not duplicate-queue the exact same page onto pdfPrefetchProc.
+        root._pdfActiveRenderKey = hasCache ? "" : cacheKey;
         root.pdfCurrentPage = p;
         root.pdfDpi = d;
-        const cacheKey = target + "|" + String(p) + "|" + String(d);
-        if (root._pdfPageCache && root._pdfPageCache[cacheKey]) {
+        root.pdfScrollToPageRequested(p);
+        if (hasCache) {
             root.pdfPageImageUrl = root._pdfPageCache[cacheKey];
             root.pdfBusy = false;
             root._prefetchNextPdfPage(target, p, d);
             return;
         }
+        root._pdfRequestGen += 1;
+        const reqGen = root._pdfRequestGen;
         root.pdfBusy = true;
         if (pdfProc.running)
             pdfProc.running = false;
@@ -3512,6 +3679,7 @@ Item {
         pdfProc._target = target;
         pdfProc._page = p;
         pdfProc._dpi = d;
+        pdfProc._gen = reqGen;
         pdfProc.command = ["python3", root.pdfHelperPath, "render", "--pdf", target, "--page", String(p), "--dpi", String(d)];
         pdfProc.running = true;
         pdfTimeout.restart();
@@ -3521,6 +3689,10 @@ Item {
         const target = String(root.pdfLastTarget || root.currentDoc?.absPath || "").trim();
         const q = String(query ?? "").trim();
         if (!target || q.length < 2) {
+            if (pdfSearchProc.running)
+                pdfSearchProc.running = false;
+            pdfSearchTimeout.stop();
+            pdfSearchFlushTimer.stop();
             root.pdfSearchResults = [];
             root.pdfSearchBusy = false;
             return;
@@ -3529,9 +3701,11 @@ Item {
         root._pdfSearchTarget = target;
         if (pdfSearchProc.running)
             pdfSearchProc.running = false;
+        pdfSearchFlushTimer.stop();
         pdfSearchProc._target = target;
         pdfSearchProc.command = ["python3", root.pdfHelperPath, "search", "--pdf", target, "--query", q];
         pdfSearchProc.running = true;
+        pdfSearchTimeout.restart();
     }
 
     function pdfExtractPageText(page = -1): void {
@@ -3554,25 +3728,24 @@ Item {
         if (!root.vaultConfigured || !pdfRel || !quote)
             return;
         const p = page > 0 ? Math.round(Number(page)) : root.pdfCurrentPage;
-        root.pdfBusy = true;
-        if (pdfProc.running)
-            pdfProc.running = false;
-        pdfProc.opKind = "capture-highlight";
+        if (pdfHighlightProc.running)
+            pdfHighlightProc.running = false;
+        pdfHighlightFlushTimer.stop();
         const args = ["python3", root.pdfHelperPath, "capture-highlight", "--vault", root.configuredVaultPath, "--pdf-rel", pdfRel, "--page", String(p), "--quote", quote];
         if (noteRelPath && String(noteRelPath).trim().length > 0) {
             args.push("--note-rel");
             args.push(String(noteRelPath).trim());
         }
-        pdfProc.command = args;
-        pdfProc.running = true;
-        pdfTimeout.restart();
+        pdfHighlightProc._page = p;
+        pdfHighlightProc.command = args;
+        pdfHighlightProc.running = true;
+        pdfHighlightTimeout.restart();
     }
 
     function createNote(relPath: string, title = "", template = "standard"): void {
         const cleaned = String(relPath ?? "").trim();
         if (!root.vaultConfigured || cleaned.length === 0)
             return;
-        root._rescanAfterDoc = true;
         const args = [root.binaryPath, "create", "--vault", root.configuredVaultPath, "--path", cleaned, "--template", template];
         if (String(title).trim().length > 0) {
             args.push("--title");
@@ -3582,6 +3755,7 @@ Item {
             "kind": "create",
             "relPath": cleaned,
             "recordHistory": true,
+            "rescan": true,
             "useStdin": false,
             "args": args
         });
@@ -3790,11 +3964,11 @@ Item {
         const folder = (String(customFolder ?? "").trim() || root.inferFolderForKind(tpl)).replace(/^\/+|\/+$/g, "");
         const relPath = root._dedupeNewNotePath(folder, rawTitle);
         root.closeNewNoteModal();
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "create",
             "relPath": relPath,
             "recordHistory": true,
+            "rescan": true,
             "useStdin": false,
             "args": [
                 root.binaryPath,
@@ -3910,30 +4084,225 @@ Item {
             "--updates",
             JSON.stringify(updatesObj)
         ];
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "set-frontmatter",
             "relPath": target,
             "recordHistory": false,
+            "background": target !== root.currentPath,
+            "rescan": true,
             "useStdin": false,
             "args": args
         });
         return true;
     }
 
-    function syncNoteApi(relPath: string, apiKind: string): bool {
+    property var _autoSyncedMetadataPaths: ({})
+    property var _metadataSyncInFlight: ({})
+    property var metadataSyncFailedByPath: ({})
+    property var _metaSyncQueue: []
+
+    function _clearMetaSyncInFlight(relPath: string): void {
+        const target = String(relPath ?? "").trim();
+        if (target.length === 0 || !root._metadataSyncInFlight[target])
+            return;
+        const next = Object.assign({}, root._metadataSyncInFlight);
+        delete next[target];
+        root._metadataSyncInFlight = next;
+    }
+
+    function _cancelMetaSyncForPath(relPath: string): void {
+        const target = String(relPath ?? "").trim();
+        if (target.length === 0)
+            return;
+        if (root._metaSyncQueue.length > 0) {
+            const kept = root._metaSyncQueue.filter(item => String(item?.relPath ?? "") !== target);
+            if (kept.length !== root._metaSyncQueue.length) {
+                root._metaSyncQueue = kept;
+                root._clearMetaSyncInFlight(target);
+            }
+        }
+        if (metaSyncProc.request && String(metaSyncProc.request.relPath ?? "") === target) {
+            metaSyncProc.superseded = true;
+            if (metaSyncProc.running)
+                metaSyncProc.running = false;
+            root._clearMetaSyncInFlight(target);
+        }
+    }
+
+    function _startNextMetaSync(): void {
+        if (!root._live || metaSyncProc.running || metaSyncProc.inFlight || root._metaSyncQueue.length === 0)
+            return;
+        if (docProc.running || preWriteProbeProc.running || root._activeDocServeId > 0 || root._docQueue.length > 0)
+            return;
+        const req = root._metaSyncQueue[0];
+        root._metaSyncQueue = root._metaSyncQueue.slice(1);
+        if (!req || !req.args) {
+            Qt.callLater(() => { if (root._live) root._startNextMetaSync(); });
+            return;
+        }
+        metaSyncProc.request = req;
+        metaSyncProc.started = false;
+        metaSyncProc.superseded = false;
+        metaSyncProc.inFlight = true;
+        metaSyncProc.command = req.args;
+        metaSyncProc.running = true;
+        metaSyncTimeout.restart();
+    }
+
+    function _finishMetaSyncOp(req, payload, parseFailed: bool): void {
+        const syncTarget = String(payload?.relPath || req?.relPath || "").trim();
+        root._clearMetaSyncInFlight(syncTarget);
+        if (!root._live || !req || req.superseded) {
+            Qt.callLater(() => { if (root._live) root._startNextMetaSync(); });
+            return;
+        }
+        if (parseFailed || !payload || !payload.ok) {
+            if (syncTarget.length > 0)
+                root._setMetadataSyncFailed(syncTarget, true);
+            root.vimStatusMessage = String(payload?.error ?? ("Auto-sync failed for " + syncTarget));
+        } else {
+            const syncMatched = payload.syncMatched === true
+                || payload.syncChanged === true
+                || !root._docNeedsAutoMetadataSync(payload);
+            root._setMetadataSyncFailed(syncTarget, !syncMatched);
+            if (payload.syncChanged === true) {
+                root.noteSaved(syncTarget);
+                if (!docProc.running && root._docQueue.length === 0) {
+                    root._forceFreshScan = true;
+                    root._lastAppliedScanDigest = "";
+                    root.refreshVault();
+                    root.refreshCalendar(root.calendarYear, root.calendarMonth);
+                } else {
+                    root._rescanAfterDoc = true;
+                }
+            }
+            if (root.currentPath === syncTarget && !root.isDirty && !root.docBusy) {
+                root.currentDoc = payload;
+                root.draftContent = String(payload.content ?? "");
+                root._loadedDocPath = syncTarget;
+                root._loadedDocSha = String(payload.sha256 ?? "");
+                root._loadedDocMtime = Number(payload.mtimeSecs ?? 0);
+            }
+            root.vimStatusMessage = syncMatched
+                ? ("Synced metadata: " + syncTarget)
+                : ("Auto-sync couldn't match metadata — manual sync available");
+        }
+        Qt.callLater(() => { if (root._live) root._startNextMetaSync(); });
+    }
+
+    function _setMetadataSyncFailed(relPath: string, failed: bool): void {
+        const target = String(relPath ?? "").trim();
+        if (target.length === 0)
+            return;
+        const prev = Boolean(root.metadataSyncFailedByPath[target]);
+        if (prev === failed)
+            return;
+        const next = Object.assign({}, root.metadataSyncFailedByPath);
+        if (failed)
+            next[target] = true;
+        else
+            delete next[target];
+        root.metadataSyncFailedByPath = next;
+    }
+
+    function _docNeedsAutoMetadataSync(doc): bool {
+        if (!doc || String(doc.category ?? "") !== "markdown")
+            return false;
+        const nk = String(doc.noteKind ?? "").trim().toLowerCase();
+        const apiKind = root.apiKindForNoteKind(nk);
+        if (!apiKind || apiKind === "weather")
+            return false;
+        const d = doc.dossier ?? ({});
+        const fm = doc.frontmatter ?? ({});
+        const rv = doc.recipeView ?? ({});
+        const hasRemoteMedia = [d.posterUrl, fm.cover, fm.Cover, fm.poster, fm.backdrop, fm.Backdrop, fm.image, rv.coverUrl]
+            .some(v => /^https?:\/\//i.test(String(v ?? "").trim()));
+        if (hasRemoteMedia)
+            return true;
+        const hasCover = String(d.posterUrl || fm.cover || fm.Cover || fm.poster || "").trim().length > 0;
+        if (nk === "book") {
+            const hasMeta = String(d.author || fm.author || fm.Author || "").trim().length > 0
+                || String(fm.publisher || fm.Publisher || "").trim().length > 0
+                || Number(d.pages ?? 0) > 0;
+            return !hasCover || !hasMeta;
+        }
+        if (nk === "movie" || nk === "tvseries") {
+            const hasMeta = String(d.onlineRating || d.director || d.year || d.plot || d.description || "").trim().length > 0;
+            return !hasCover || !hasMeta;
+        }
+        if (nk === "game") {
+            const hasMeta = String(d.developer || d.publisher || d.onlineRating || d.releaseDate || d.description || "").trim().length > 0;
+            return !hasCover || !hasMeta;
+        }
+        if (nk === "place") {
+            const hasCoords = Boolean(d.hasCoordinates)
+                || String(d.coordinates || fm.coordinates || fm.Coordinates || "").trim().length > 0;
+            const hasLoc = String(d.country || d.city || d.address || d.description || "").trim().length > 0;
+            return !hasCoords || !hasLoc;
+        }
+        if (nk === "recipe") {
+            const rvCover = String(rv.coverUrl || "").trim().length > 0;
+            const hasIng = Array.isArray(rv.ingredients) && rv.ingredients.length > 0;
+            const hasIns = Array.isArray(rv.instructions) && rv.instructions.length > 0;
+            return (!hasCover && !rvCover) || (!hasIng && !hasIns);
+        }
+        return false;
+    }
+
+    function _maybeAutoSyncNoteMetadata(payload): void {
+        if (!payload || !root.vaultConfigured)
+            return;
+        const relPath = String(payload.relPath ?? "").trim();
+        const nk = String(payload.noteKind ?? "").trim().toLowerCase();
+        const apiKind = root.apiKindForNoteKind(nk);
+        if (relPath.length === 0 || apiKind.length === 0 || apiKind === "weather")
+            return;
+        if (!root._docNeedsAutoMetadataSync(payload)) {
+            root._setMetadataSyncFailed(relPath, false);
+            return;
+        }
+        if (root._autoSyncedMetadataPaths[relPath] || root._metadataSyncInFlight[relPath])
+            return;
+        const seen = Object.assign({}, root._autoSyncedMetadataPaths);
+        seen[relPath] = true;
+        root._autoSyncedMetadataPaths = seen;
+        root.syncNoteApi(relPath, apiKind, true);
+    }
+
+    function syncNoteApi(relPath: string, apiKind: string, autoTriggered = false): bool {
         const target = String(relPath ?? root.currentPath ?? "").trim();
         const kind = String(apiKind ?? "").trim();
         if (!root.vaultConfigured || target.length === 0 || kind.length === 0)
             return false;
+        if (root._metadataSyncInFlight[target])
+            return false;
+        const inFlight = Object.assign({}, root._metadataSyncInFlight);
+        inFlight[target] = true;
+        root._metadataSyncInFlight = inFlight;
+        const args = [root.binaryPath, "sync-api", "--vault", root.configuredVaultPath, "--path", target, "--kind", kind];
+        if (autoTriggered) {
+            root._metaSyncQueue = root._metaSyncQueue.concat([{
+                "kind": "sync-api",
+                "relPath": target,
+                "apiKind": kind,
+                "autoTriggered": true,
+                "superseded": false,
+                "args": args
+            }]);
+            Qt.callLater(() => {
+                if (root._live)
+                    root._startNextMetaSync();
+            });
+            return true;
+        }
         root.vimStatusMessage = "Syncing " + kind + " metadata for " + target + "…";
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "sync-api",
             "relPath": target,
+            "autoTriggered": false,
             "recordHistory": false,
             "useStdin": false,
-            "args": [root.binaryPath, "sync-api", "--vault", root.configuredVaultPath, "--path", target, "--kind", kind]
+            "args": args
         });
         return true;
     }
@@ -4155,7 +4524,6 @@ Item {
             return;
         }
         root.pushDocUndo(destPath, raw, combined);
-        root._rescanAfterDoc = false;
         if (root._live && raw !== combined
                 && Quickshell.env("ALIS_NEXUS_DISABLE_SNAPSHOT") !== "1"
                 && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1") {
@@ -4163,6 +4531,7 @@ Item {
                 "kind": "history-snapshot",
                 "relPath": destPath,
                 "recordHistory": false,
+                "rescan": false,
                 "useStdin": false,
                 "args": [root.binaryPath, "history-snapshot", "--vault", root.configuredVaultPath, "--path", destPath, "--label", "Auto-save snapshot"]
             });
@@ -4171,8 +4540,11 @@ Item {
             "kind": "write",
             "relPath": destPath,
             "recordHistory": false,
+            "background": true,
+            "rescan": false,
             "useStdin": true,
             "stdinPayload": combined,
+            "sentContent": combined,
             "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", destPath]
         });
     }
@@ -4233,11 +4605,11 @@ Item {
             return false;
         const rType = String(recordType ?? "transaction").trim() || "transaction";
         const amt = String(amount ?? "0").trim() || "0";
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "finance-add",
             "relPath": root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [
                 root.binaryPath,
@@ -4266,11 +4638,11 @@ Item {
             return;
         const targetDate = String(dateStr ?? "").trim() || Qt.formatDate(new Date(), "yyyy-MM-dd");
         root.selectedDateStr = targetDate;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "daily",
             "relPath": "",
             "recordHistory": true,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "daily", "--vault", root.configuredVaultPath, "--date", targetDate, "--folder", root.dailyFolder, "--format", root.dailyFormat]
         });
@@ -4279,11 +4651,11 @@ Item {
     function toggleBlockTodo(line1Based: int): void {
         if (!root.vaultConfigured || root.currentPath.length === 0 || line1Based < 1)
             return;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "toggle-todo",
             "relPath": root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "toggle-todo", "--vault", root.configuredVaultPath, "--path", root.currentPath, "--line", String(line1Based)]
         });
@@ -4293,11 +4665,11 @@ Item {
         if (!root.vaultConfigured || root.currentPath.length === 0 || lineStart1Based < 1)
             return;
         root.editingBlockId = -1;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "update-block",
             "relPath": root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "update-block", "--vault", root.configuredVaultPath, "--path", root.currentPath, "--start", String(lineStart1Based), "--end", String(Math.max(lineStart1Based, lineEnd1Based)), "--content", String(replacement)]
         });
@@ -4306,11 +4678,11 @@ Item {
     function linkUnlinkedMention(sourceRelPath: string, line1Based: int, targetTitle: string): void {
         if (!root.vaultConfigured || !sourceRelPath || line1Based < 1 || !targetTitle)
             return;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "link-mention",
             "relPath": root.currentPath,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "link-mention", "--vault", root.configuredVaultPath, "--source", sourceRelPath, "--line", String(line1Based), "--target", targetTitle]
         });
@@ -4661,7 +5033,10 @@ Item {
         const sr = HostServices.AlisIntergration?.spacedRepetition ?? HostServices.AlisIntergration?.session?.spacedRepetition ?? null;
         const deckName = String(root.currentDoc?.title ?? "Nexus").trim() || "Nexus";
         const sourceRel = String(root.currentPath || root.currentDoc?.relPath || "").trim();
-        const sourcePg = (root.activeView === "pdf" || sourceRel.toLowerCase().endsWith(".pdf"))
+        const sourcePg = (Boolean(root.currentDoc?.isPdf)
+                || String(root.currentDoc?.category ?? "") === "pdf"
+                || root.activeView === "pdf"
+                || sourceRel.toLowerCase().endsWith(".pdf"))
             ? Math.max(1, Number(root.pdfCurrentPage || 1))
             : 0;
         const srcMeta = sourceRel.length > 0 ? ({ sourceRelPath: sourceRel, sourcePage: sourcePg }) : null;
@@ -4847,6 +5222,18 @@ Item {
         root.recentNotes = snap.recentNotes;
         root.collections = snap.collections;
         root.historyBack = snap.historyBack;
+        if (Array.isArray(snap.historyForward))
+            root.historyForward = snap.historyForward;
+        if (Array.isArray(snap.openTabs))
+            root.openTabs = snap.openTabs;
+        if (Array.isArray(snap.closedTabs))
+            root.closedTabs = snap.closedTabs;
+        if (typeof snap.secondaryPath === "string")
+            root.secondaryPath = snap.secondaryPath;
+        if (snap.secondaryDoc !== undefined)
+            root.secondaryDoc = snap.secondaryDoc;
+        if (typeof snap.splitPaneOpen === "boolean")
+            root.splitPaneOpen = snap.splitPaneOpen;
         root.currentPath = snap.currentPath;
         root.currentDoc = snap.currentDoc;
         root.draftContent = snap.draftContent;
@@ -4871,6 +5258,12 @@ Item {
             "recentNotes": root.recentNotes,
             "collections": root.collections,
             "historyBack": root.historyBack,
+            "historyForward": root.historyForward,
+            "openTabs": root.openTabs,
+            "closedTabs": root.closedTabs,
+            "secondaryPath": root.secondaryPath,
+            "secondaryDoc": root.secondaryDoc,
+            "splitPaneOpen": root.splitPaneOpen,
             "currentPath": root.currentPath,
             "currentDoc": root.currentDoc,
             "draftContent": root.draftContent,
@@ -4884,7 +5277,16 @@ Item {
         root.flatFiles = (Array.isArray(root.flatFiles) ? root.flatFiles : []).filter(f => !isMatch(f?.relPath));
         root.recentNotes = (Array.isArray(root.recentNotes) ? root.recentNotes : []).filter(f => !isMatch(f?.relPath));
         root.historyBack = (Array.isArray(root.historyBack) ? root.historyBack : []).filter(m => !isMatch(m));
+        root.historyForward = (Array.isArray(root.historyForward) ? root.historyForward : []).filter(m => !isMatch(m));
+        const prevTabs = Array.isArray(root.openTabs) ? root.openTabs : [];
+        const keptTabs = prevTabs.filter(t => !isMatch(t?.relPath));
+        if (keptTabs.length !== prevTabs.length) {
+            root.openTabs = keptTabs;
+            root._saveWorkspacePrefs();
+        }
         root.closedTabs = (Array.isArray(root.closedTabs) ? root.closedTabs : []).filter(p => !isMatch(p));
+        if (isMatch(root.secondaryPath))
+            root.closeSecondaryPane();
         const prevCols = root.collections ?? ({});
         const nextCols = {};
         const colKeys = Object.keys(prevCols);
@@ -4912,11 +5314,11 @@ Item {
             args.push("--cache-file");
             args.push(root.vaultCacheFsPath);
         }
-        root._rescanAfterDoc = false;
         root._enqueueDocOp({
             "kind": "delete",
             "relPath": target,
             "recordHistory": false,
+            "rescan": false,
             "useStdin": false,
             "args": args
         });
@@ -4930,11 +5332,11 @@ Item {
         const to = (newRel || "").trim();
         if (from.length === 0 || to.length === 0 || from === to)
             return false;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "rename",
             "relPath": to,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "rename", "--vault", root.configuredVaultPath, "--from", from, "--to", to]
         });
@@ -4947,11 +5349,11 @@ Item {
         const target = (relPath || "").trim();
         if (target.length === 0)
             return false;
-        root._rescanAfterDoc = true;
         root._enqueueDocOp({
             "kind": "create-folder",
             "relPath": target,
             "recordHistory": false,
+            "rescan": true,
             "useStdin": false,
             "args": [root.binaryPath, "create-folder", "--vault", root.configuredVaultPath, "--path", target]
         });
@@ -5020,8 +5422,11 @@ Item {
             keyName = "Escape";
         else if (k === Qt.Key_Space)
             keyName = "Space";
-        else if (k === Qt.Key_Tab || k === Qt.Key_Backtab)
+        else if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
             keyName = "Tab";
+            if (k === Qt.Key_Backtab && parts.indexOf("Shift") === -1)
+                parts.push("Shift");
+        }
         else if (k === Qt.Key_Backspace)
             keyName = "Backspace";
         else if (k === Qt.Key_Delete)
@@ -5147,7 +5552,10 @@ Item {
                 addSeq(item.defaultKey, item.id);
         }
 
-        // 3. Secondary aliases (Alt+Left/Right, Alt+C, Alt+G, Alt+N, Alt+D, Alt+Shift+1..6, Ctrl+P, Ctrl+O, Ctrl+S)
+        // 3. Secondary aliases (Alt+Left/Right, Alt+C, Alt+G, Alt+N, Alt+D, Alt+Shift+1..6, Ctrl+P, Ctrl+O, Ctrl+S, Ctrl+Tab)
+        addSeq("Ctrl+Tab", "nextTab");
+        addSeq("Ctrl+Shift+Tab", "prevTab");
+        addSeq("Ctrl+Backtab", "prevTab");
         addSeq("Ctrl+S", "saveNote");
         addSeq("Ctrl+Alt+Left", "navigateBack");
         addSeq("Alt+Left", "navigateBack");
@@ -5212,12 +5620,21 @@ Item {
             root.commandPaletteOpen = true;
             return true;
         case "cycleView":
-            if (root.activeView === "homepage")
+            if ((root.activeView === "document" || root.activeView === "canvas") && Array.isArray(root.openTabs) && root.openTabs.length > 1) {
+                root.cycleTab(1);
+            } else if (root.activeView === "homepage") {
                 root.activeView = root.currentDoc ? "document" : "graph";
-            else if (root.activeView === "document")
+            } else if (root.activeView === "document") {
                 root.openGraphView();
-            else
+            } else {
                 root.openHomepage();
+            }
+            return true;
+        case "nextTab":
+            root.cycleTab(1);
+            return true;
+        case "prevTab":
+            root.cycleTab(-1);
             return true;
         case "gotoTab1":
             root.openHomepage();
@@ -5267,6 +5684,22 @@ Item {
         case "closeNexus":
             if (root.commandPaletteOpen) {
                 root.commandPaletteOpen = false;
+            } else if (root.historyModalOpen) {
+                root.historyModalOpen = false;
+            } else if (root.findBarOpen) {
+                root.findBarOpen = false;
+            } else if (root.activeView === "document" || root.activeView === "canvas") {
+                const activePath = String(root.currentPath ?? "").trim();
+                const tabs = Array.isArray(root.openTabs) ? root.openTabs : [];
+                if (activePath.length > 0 && tabs.some(t => String(t?.relPath ?? "") === activePath)) {
+                    root.closeTab(activePath);
+                } else {
+                    root.currentPath = "";
+                    root.currentDoc = null;
+                    root.draftContent = "";
+                    root.isDirty = false;
+                    root.openHomepage();
+                }
             } else if (root.activeView !== "homepage") {
                 root.openHomepage();
             } else {
@@ -5277,7 +5710,8 @@ Item {
             root.reopenClosedTab();
             return true;
         case "openSettings":
-            HostServices.SettingsNavigation.openSection("alis-intergration", "Alis Nexus", "");
+            if (typeof GlobalStates !== "undefined" && GlobalStates && typeof GlobalStates.openSettingsSection === "function")
+                GlobalStates.openSettingsSection(38, "nexus");
             return true;
         case "newNote": {
             const stamp = Qt.formatDateTime(new Date(), "yyyyMMdd-hhmmss");
@@ -5297,6 +5731,8 @@ Item {
             root.saveCurrentNote();
             return true;
         case "deleteNote":
+            if (root.activeView !== "document" && root.activeView !== "canvas")
+                return false;
             return root.deleteCurrentNote();
         case "togglePreviewMode":
             root.setEditorMode(root.editorMode === "raw" ? "hybrid" : "raw");
@@ -5329,6 +5765,10 @@ Item {
         case "heading6":
             return root.formatHeadingLevel(6);
         case "findInNote":
+            if (root.activeView === "document" && String(root.currentDoc?.category ?? "") === "pdf") {
+                root.pdfFindRequested();
+                return true;
+            }
             root.findBarReplaceMode = false;
             root.findBarOpen = true;
             return true;
@@ -5418,6 +5858,10 @@ Item {
             return root.triggerShortcutAction("commandPalette");
         if (lower === "ctrl+o")
             return root.triggerShortcutAction("quickSwitcher");
+        if (lower === "ctrl+tab")
+            return root.triggerShortcutAction("nextTab");
+        if (lower === "ctrl+shift+tab")
+            return root.triggerShortcutAction("prevTab");
         return false;
     }
 
@@ -5998,6 +6442,13 @@ Item {
     }
 
     function _finishDocOp(req, payload, parseFailed: bool): void {
+        const isSyncApiReq = Boolean(req && req.kind === "sync-api");
+        const syncReqPath = isSyncApiReq ? String(req.relPath ?? "").trim() : "";
+        if (isSyncApiReq && syncReqPath.length > 0 && root._metadataSyncInFlight[syncReqPath]) {
+            const pendingMeta = Object.assign({}, root._metadataSyncInFlight);
+            delete pendingMeta[syncReqPath];
+            root._metadataSyncInFlight = pendingMeta;
+        }
         if (req && req.kind === "journal-weather") {
             const pending = Object.assign({}, root._weatherSyncInFlight);
             const remaining = Math.max(0, Number(pending[req.relPath] ?? 0) - 1);
@@ -6009,11 +6460,24 @@ Item {
             if (!(req && req.kind === "history-snapshot")) {
                 if (req && req.kind === "delete" && req.relPath)
                     root._restoreDeleteSnapshot(String(req.relPath));
-                root.errorMessage = "Could not parse document response";
-                root.vimStatusMessage = root.errorMessage;
+                if (isSyncApiReq) {
+                    if (syncReqPath.length > 0)
+                        root._setMetadataSyncFailed(syncReqPath, true);
+                    if (req.autoTriggered) {
+                        root.vimStatusMessage = "Auto-sync couldn't fetch metadata for " + syncReqPath + " — manual sync available";
+                    } else {
+                        root.errorMessage = "Could not parse document response";
+                        root.vimStatusMessage = root.errorMessage;
+                    }
+                } else {
+                    root.errorMessage = "Could not parse document response";
+                    root.vimStatusMessage = root.errorMessage;
+                }
             }
         } else if (!(req && req.kind === "history-snapshot")) {
             if (payload && payload.ok) {
+                if (req && req.rescan === true)
+                    root._rescanAfterDoc = true;
                 if (req && req.kind === "delete") {
                     const delPath = String(payload.deletedPath ?? req.relPath ?? "");
                     if (root._deleteRollbackSnapshots?.[delPath] || root._deleteRollbackSnapshots?.[req.relPath]) {
@@ -6021,6 +6485,23 @@ Item {
                         delete nextSnaps[delPath];
                         delete nextSnaps[req.relPath];
                         root._deleteRollbackSnapshots = nextSnaps;
+                    }
+                    const isDelMatch = p => {
+                        const s = String(p ?? "");
+                        return delPath.length > 0 && (s === delPath || (s.length > delPath.length && s.startsWith(delPath + "/")));
+                    };
+                    if (delPath.length > 0) {
+                        const prevTabs = Array.isArray(root.openTabs) ? root.openTabs : [];
+                        const keptTabs = prevTabs.filter(t => !isDelMatch(t?.relPath));
+                        if (keptTabs.length !== prevTabs.length) {
+                            root.openTabs = keptTabs;
+                            root._saveWorkspacePrefs();
+                        }
+                        root.historyBack = (Array.isArray(root.historyBack) ? root.historyBack : []).filter(m => !isDelMatch(m));
+                        root.historyForward = (Array.isArray(root.historyForward) ? root.historyForward : []).filter(m => !isDelMatch(m));
+                        root.closedTabs = (Array.isArray(root.closedTabs) ? root.closedTabs : []).filter(p => !isDelMatch(p));
+                        if (isDelMatch(root.secondaryPath))
+                            root.closeSecondaryPane();
                     }
                     root.vimStatusMessage = "Moved to .trash: " + delPath;
                     if (root.currentPath === delPath || (root.currentPath.length > delPath.length && root.currentPath.startsWith(delPath + "/"))) {
@@ -6049,6 +6530,33 @@ Item {
                             }
                             return next;
                         });
+                        const prevTabs = Array.isArray(root.openTabs) ? root.openTabs : [];
+                        let tabsChanged = false;
+                        const nextTabs = prevTabs.map(t => {
+                            const oldRel = String(t?.relPath ?? "");
+                            const updRel = retarget(oldRel);
+                            if (updRel !== oldRel) {
+                                tabsChanged = true;
+                                const leaf = updRel.split("/").pop().replace(/\.md$/i, "");
+                                return Object.assign({}, t, { "relPath": updRel, "title": leaf || String(t?.title ?? "") });
+                            }
+                            return t;
+                        });
+                        if (tabsChanged) {
+                            root.openTabs = nextTabs;
+                            root._saveWorkspacePrefs();
+                        }
+                        root.historyBack = (Array.isArray(root.historyBack) ? root.historyBack : []).map(m => retarget(String(m ?? "")));
+                        root.historyForward = (Array.isArray(root.historyForward) ? root.historyForward : []).map(m => retarget(String(m ?? "")));
+                        root.closedTabs = (Array.isArray(root.closedTabs) ? root.closedTabs : []).map(p => retarget(String(p ?? "")));
+                        if (root.secondaryPath === oldPath || root.secondaryPath.startsWith(oldPath + "/")) {
+                            const renamedSec = retarget(root.secondaryPath);
+                            root.secondaryPath = renamedSec;
+                            if (root.splitPaneOpen)
+                                root.openInSecondaryPane(renamedSec);
+                            else if (root.secondaryDoc)
+                                root.secondaryDoc = Object.assign({}, root.secondaryDoc, { "relPath": renamedSec, "absPath": root.configuredVaultPath + "/" + renamedSec });
+                        }
                     }
                     if (oldPath.length > 0 && (root.currentPath === oldPath || root.currentPath.startsWith(oldPath + "/"))) {
                         const renamedCurrentPath = newPath + root.currentPath.slice(oldPath.length);
@@ -6166,19 +6674,13 @@ Item {
                         root.noteSaved(createdRel);
                         root.vimStatusMessage = "Saved " + createdRel;
                     }
-                } else {
-                    const prevPath = root._currentHistoryMarker();
-                    const newRel = String(payload.relPath ?? "");
-                    if (req && req.recordHistory && prevPath.length > 0 && prevPath !== newRel) {
-                        const back = root.historyBack.slice();
-                        back.push(prevPath);
-                        if (back.length > 50)
-                            back.shift();
-                        root.historyBack = back;
-                        root.historyForward = [];
-                    }
-                    const switchingFile = root.currentPath !== newRel;
-                    const isSaveOnly = Boolean(req && !req.openCreated && (req.kind === "write" || req.kind === "toggle-todo" || req.kind === "update-block" || req.kind === "set-frontmatter" || req.kind === "sync-api"));
+                } else if (req && (req.kind === "write" || req.kind === "set-frontmatter")
+                        && (req.background === true
+                            || (String(req.relPath ?? "").length > 0
+                                && String(req.relPath) !== root.currentPath
+                                && !req.openAfterWrite
+                                && !req.openCreated))) {
+                    const bgRel = String(payload.relPath ?? req.relPath ?? "");
                     if (String(payload.noteKind ?? "") === "journal" && payload.journalView) {
                         const jDateIso = String(payload.journalView.dateIso ?? "").trim();
                         const jMood = String(payload.journalView.mood ?? "").trim();
@@ -6188,7 +6690,7 @@ Item {
                             root.todayJournalInfo = {
                                 "date": jDateIso,
                                 "exists": true,
-                                "relPath": newRel,
+                                "relPath": bgRel,
                                 "mood": jMood,
                                 "energy": jEnergy,
                                 "weight": jWeight,
@@ -6196,73 +6698,160 @@ Item {
                                 "hasEnergy": payload.journalView.hasEnergy,
                                 "hasWeight": payload.journalView.hasWeight
                             };
-                            const hasMood = payload.journalView.hasMood === undefined ? jMood.length > 0 || isSaveOnly : Boolean(payload.journalView.hasMood);
-                            const hasEnergy = payload.journalView.hasEnergy === undefined ? jEnergy.length > 0 || isSaveOnly : Boolean(payload.journalView.hasEnergy);
-                            const hasWeight = payload.journalView.hasWeight === undefined ? jWeight.length > 0 || isSaveOnly : Boolean(payload.journalView.hasWeight);
-                            if (hasMood || hasEnergy || hasWeight) {
+                            const hasMood = payload.journalView.hasMood === undefined ? true : Boolean(payload.journalView.hasMood);
+                            const hasEnergy = payload.journalView.hasEnergy === undefined ? true : Boolean(payload.journalView.hasEnergy);
+                            const hasWeight = payload.journalView.hasWeight === undefined ? true : Boolean(payload.journalView.hasWeight);
+                            if (hasMood || hasEnergy || hasWeight)
                                 root._syncJournalToCompanion(jDateIso, hasMood ? jMood : undefined, hasEnergy ? jEnergy : undefined, hasWeight ? jWeight : undefined);
-                            }
-                        }
-                        const existingWeather = String(payload.journalView.weather ?? "").trim();
-                        if (existingWeather.length === 0) {
-                            const liveSummary = root.formatAlisWeatherSummary();
-                            Qt.callLater(() => root._syncAvailableJournalWeather(newRel));
-                            if (liveSummary.length === 0 && Quickshell.env("ALIS_NEXUS_DISABLE_XDG_OPEN") !== "1" && typeof HostServices.Weather?.getData === "function") {
-                                HostServices.Weather.getData();
-                            }
                         }
                     }
-                    root.currentPath = newRel;
-                    root.currentDoc = payload;
-                    root.draftContent = String(payload.content ?? "");
-                    root.isDirty = false;
-                    root._loadedDocPath = newRel;
-                    root._loadedDocSha = String(payload.sha256 ?? "");
-                    root._loadedDocMtime = Number(payload.mtimeSecs ?? 0);
-                    root.externalConflictDetected = false;
-                    root.externalConflictPath = "";
-                    root.externalConflictDiskContent = "";
-                    root.externalConflictDiskSha = "";
-                    root.externalConflictDiskMtime = 0;
-                    const docCategory = String(payload.category ?? "markdown");
-                    if (!isSaveOnly)
-                        root.activeView = (docCategory === "canvas") ? "canvas" : "document";
-                    root._registerOpenTab(newRel, String(payload.title ?? ""), docCategory);
-                    if (!isSaveOnly && docCategory === "pdf" && String(payload.absPath ?? "").length > 0) {
-                        const absPdf = String(payload.absPath);
-                        Qt.callLater(() => {
-                            if (root._live)
-                                root.pdfLoadInfo(absPdf);
-                        });
+                    if (bgRel.length > 0 && root.secondaryPath === bgRel)
+                        root.secondaryDoc = payload;
+                    if (bgRel.length > 0)
+                        root.noteSaved(bgRel);
+                } else {
+                    const newRel = String(payload.relPath ?? "");
+                    const syncTarget = isSyncApiReq ? (newRel.length > 0 ? newRel : syncReqPath) : newRel;
+                    const syncMatched = isSyncApiReq
+                        ? (payload.syncMatched === true || payload.syncChanged === true || !root._docNeedsAutoMetadataSync(payload))
+                        : false;
+                    if (isSyncApiReq) {
+                        root._setMetadataSyncFailed(syncTarget, !syncMatched);
+                        if (payload.syncChanged === true)
+                            root._rescanAfterDoc = true;
                     }
-                    if (switchingFile) {
-                        root.foldedBlocks = ({});
-                        root.editingBlockId = -1;
-                        root.editorMode = "hybrid";
-                        root.vimMode = "NORMAL";
-                        root.vimCountBuffer = "";
-                        root.vimKeyBuffer = "";
-                        root.vimVisualAnchor = -1;
-                    }
-                    if (req && (req.kind === "write" || req.kind === "toggle-todo" || req.kind === "update-block" || req.kind === "set-frontmatter" || req.kind === "sync-api")) {
-                        root.noteSaved(newRel);
-                        root.vimStatusMessage = req.kind === "sync-api" ? ("Synced metadata: " + newRel) : ("Saved " + newRel);
+                    if (isSyncApiReq && (root.currentPath !== syncTarget || root.isDirty)) {
+                        if (payload.syncChanged === true)
+                            root.noteSaved(syncTarget);
                     } else {
-                        root.vimStatusMessage = newRel;
+                        const prevPath = root._currentHistoryMarker();
+                        if (req && req.recordHistory && prevPath.length > 0 && prevPath !== newRel) {
+                            const back = root.historyBack.slice();
+                            back.push(prevPath);
+                            if (back.length > 50)
+                                back.shift();
+                            root.historyBack = back;
+                            root.historyForward = [];
+                        }
+                        const switchingFile = root.currentPath !== newRel;
+                        const isSaveOnly = Boolean(req && !req.openCreated && !req.openAfterWrite && (req.kind === "write" || req.kind === "toggle-todo" || req.kind === "update-block" || req.kind === "set-frontmatter" || req.kind === "sync-api"));
+                        if (String(payload.noteKind ?? "") === "journal" && payload.journalView) {
+                            const jDateIso = String(payload.journalView.dateIso ?? "").trim();
+                            const jMood = String(payload.journalView.mood ?? "").trim();
+                            const jEnergy = String(payload.journalView.energy ?? "").trim();
+                            const jWeight = String(payload.journalView.weight ?? "").trim();
+                            if (jDateIso === Qt.formatDate(new Date(), "yyyy-MM-dd")) {
+                                root.todayJournalInfo = {
+                                    "date": jDateIso,
+                                    "exists": true,
+                                    "relPath": newRel,
+                                    "mood": jMood,
+                                    "energy": jEnergy,
+                                    "weight": jWeight,
+                                    "hasMood": payload.journalView.hasMood,
+                                    "hasEnergy": payload.journalView.hasEnergy,
+                                    "hasWeight": payload.journalView.hasWeight
+                                };
+                                const hasMood = payload.journalView.hasMood === undefined ? jMood.length > 0 || isSaveOnly : Boolean(payload.journalView.hasMood);
+                                const hasEnergy = payload.journalView.hasEnergy === undefined ? jEnergy.length > 0 || isSaveOnly : Boolean(payload.journalView.hasEnergy);
+                                const hasWeight = payload.journalView.hasWeight === undefined ? jWeight.length > 0 || isSaveOnly : Boolean(payload.journalView.hasWeight);
+                                if (hasMood || hasEnergy || hasWeight) {
+                                    root._syncJournalToCompanion(jDateIso, hasMood ? jMood : undefined, hasEnergy ? jEnergy : undefined, hasWeight ? jWeight : undefined);
+                                }
+                            }
+                            const existingWeather = String(payload.journalView.weather ?? "").trim();
+                            if (existingWeather.length === 0) {
+                                const liveSummary = root.formatAlisWeatherSummary();
+                                Qt.callLater(() => root._syncAvailableJournalWeather(newRel));
+                                if (liveSummary.length === 0 && Quickshell.env("ALIS_NEXUS_DISABLE_XDG_OPEN") !== "1" && typeof HostServices.Weather?.getData === "function") {
+                                    HostServices.Weather.getData();
+                                }
+                            }
+                        }
+                        const isForegroundCurrentWrite = Boolean(req && req.kind === "write" && !switchingFile && typeof req.sentContent === "string");
+                        const userEditedDuringWrite = isForegroundCurrentWrite && root.draftContent !== req.sentContent;
+                        root.currentPath = newRel;
+                        root.currentDoc = payload;
+                        if (!userEditedDuringWrite) {
+                            root.draftContent = String(payload.content ?? "");
+                            root.isDirty = false;
+                        }
+                        root._loadedDocPath = newRel;
+                        root._loadedDocSha = String(payload.sha256 ?? "");
+                        root._loadedDocMtime = Number(payload.mtimeSecs ?? 0);
+                        root.externalConflictDetected = false;
+                        root.externalConflictPath = "";
+                        root.externalConflictDiskContent = "";
+                        root.externalConflictDiskSha = "";
+                        root.externalConflictDiskMtime = 0;
+                        const docCategory = String(payload.category ?? "markdown");
+                        if (!isSaveOnly)
+                            root.activeView = (docCategory === "canvas") ? "canvas" : "document";
+                        root._registerOpenTab(newRel, String(payload.title ?? ""), docCategory);
+                        if (!isSaveOnly && docCategory === "pdf" && String(payload.absPath ?? "").length > 0) {
+                            const absPdf = String(payload.absPath);
+                            Qt.callLater(() => {
+                                if (root._live)
+                                    root.pdfLoadInfo(absPdf);
+                            });
+                        }
+                        if (switchingFile) {
+                            root.foldedBlocks = ({});
+                            root.editingBlockId = -1;
+                            const reqMode = String(req?.desiredEditorMode ?? "");
+                            if (reqMode === "split" || reqMode === "raw" || reqMode === "hybrid")
+                                root.editorMode = reqMode;
+                            else
+                                root.editorMode = "hybrid";
+                            root.vimMode = "NORMAL";
+                            root.vimCountBuffer = "";
+                            root.vimKeyBuffer = "";
+                            root.vimVisualAnchor = -1;
+                        }
+                        if (req && (req.kind === "write" || req.kind === "toggle-todo" || req.kind === "update-block" || req.kind === "set-frontmatter")) {
+                            root.noteSaved(newRel);
+                            root.vimStatusMessage = "Saved " + newRel;
+                        } else if (isSyncApiReq) {
+                            if (syncMatched) {
+                                if (payload.syncChanged === true)
+                                    root.noteSaved(newRel);
+                                root.vimStatusMessage = "Synced metadata: " + newRel;
+                            } else {
+                                root.vimStatusMessage = "Auto-sync couldn't match metadata — manual sync available";
+                            }
+                        } else {
+                            root.vimStatusMessage = newRel;
+                        }
+                        root.fileOpened(newRel, docCategory);
+                        if (req && req.kind === "read") {
+                            root.fileRead(newRel);
+                            Qt.callLater(() => {
+                                if (root._live && !root.isDirty && root.currentPath === newRel)
+                                    root._maybeAutoSyncNoteMetadata(payload);
+                            });
+                        }
                     }
-                    root.fileOpened(newRel, docCategory);
-                    if (req && req.kind === "read")
-                        root.fileRead(newRel);
                 }
             } else {
                 if (req && req.kind === "delete" && req.relPath)
                     root._restoreDeleteSnapshot(String(req.relPath));
-                root.errorMessage = String(payload?.error ?? "Document operation failed");
-                root.vimStatusMessage = root.errorMessage;
+                if (isSyncApiReq) {
+                    if (syncReqPath.length > 0)
+                        root._setMetadataSyncFailed(syncReqPath, true);
+                    if (req.autoTriggered) {
+                        root.vimStatusMessage = String(payload?.error ?? ("Auto-sync failed for " + syncReqPath));
+                    } else {
+                        root.errorMessage = String(payload?.error ?? "Document operation failed");
+                        root.vimStatusMessage = root.errorMessage;
+                    }
+                } else {
+                    root.errorMessage = String(payload?.error ?? "Document operation failed");
+                    root.vimStatusMessage = root.errorMessage;
+                }
             }
         }
 
-        if (root._rescanAfterDoc) {
+        if (root._rescanAfterDoc && root._docQueue.length === 0) {
             root._rescanAfterDoc = false;
             root._forceFreshScan = true;
             root._lastAppliedScanDigest = "";
@@ -6272,8 +6861,10 @@ Item {
             }
         }
         Qt.callLater(() => {
-            if (root._live)
+            if (root._live) {
                 root._runNextDocOp();
+                root._startNextMetaSync();
+            }
         });
     }
 
@@ -6304,6 +6895,16 @@ Item {
         repeat: false
         onTriggered: {
             if (docProc.running) {
+                const active = root._activeDocReq;
+                if (active && active.kind === "sync-api" && active.relPath) {
+                    const timedOutPath = String(active.relPath).trim();
+                    if (root._metadataSyncInFlight[timedOutPath]) {
+                        const pendingMeta = Object.assign({}, root._metadataSyncInFlight);
+                        delete pendingMeta[timedOutPath];
+                        root._metadataSyncInFlight = pendingMeta;
+                    }
+                    root._setMetadataSyncFailed(timedOutPath, true);
+                }
                 docProc.running = false;
                 root.errorMessage = "Document operation timed out";
             }
@@ -6474,6 +7075,70 @@ Item {
                     root.searchApiLoading = false;
             }
             Qt.callLater(() => { if (root._live) root._startPendingApiSearch(); });
+        }
+    }
+
+    Timer {
+        id: metaSyncTimeout
+        interval: 10000
+        repeat: false
+        onTriggered: {
+            if (metaSyncProc.running) {
+                const req = metaSyncProc.request;
+                if (req && req.relPath) {
+                    const timedOutPath = String(req.relPath).trim();
+                    root._clearMetaSyncInFlight(timedOutPath);
+                    if (!metaSyncProc.superseded)
+                        root._setMetadataSyncFailed(timedOutPath, true);
+                }
+                metaSyncProc.running = false;
+            }
+        }
+    }
+
+    Process {
+        id: metaSyncProc
+        property bool inFlight: false
+        property bool started: false
+        property bool superseded: false
+        property var request: null
+        onStarted: metaSyncProc.started = true
+        onRunningChanged: if (!running && inFlight && !started) {
+            const req = metaSyncProc.request;
+            Qt.callLater(() => {
+                if (root._live && !metaSyncProc.running && metaSyncProc.inFlight && !metaSyncProc.started
+                    && metaSyncProc.request === req) {
+                    metaSyncTimeout.stop();
+                    metaSyncProc.inFlight = false;
+                    metaSyncProc.request = null;
+                    root._finishMetaSyncOp(req, null, true);
+                }
+            });
+        }
+        stdout: StdioCollector {
+            id: metaSyncStdoutCollector
+        }
+        onExited: (code, status) => {
+            metaSyncTimeout.stop();
+            const req = metaSyncProc.request;
+            const wasSuperseded = metaSyncProc.superseded;
+            metaSyncProc.inFlight = false;
+            metaSyncProc.request = null;
+            metaSyncProc.superseded = false;
+            if (!root._live)
+                return;
+            if (wasSuperseded && req)
+                req.superseded = true;
+            let payload = null;
+            let parseFailed = false;
+            if (!wasSuperseded) {
+                try {
+                    payload = JSON.parse(metaSyncStdoutCollector.text);
+                } catch (_e) {
+                    parseFailed = true;
+                }
+            }
+            root._finishMetaSyncOp(req, payload, parseFailed || code !== 0);
         }
     }
 
@@ -6849,6 +7514,7 @@ Item {
             if (pdfProc.running)
                 pdfProc.running = false;
             pdfFlushTimer.stop();
+            root._pdfActiveRenderKey = "";
             root.pdfBusy = false;
         }
     }
@@ -6871,6 +7537,7 @@ Item {
         property string _target: ""
         property int _page: 1
         property int _dpi: 150
+        property int _gen: 0
         property bool _exited: false
         property int _exitCode: 0
         property bool _stdoutDone: false
@@ -6903,6 +7570,9 @@ Item {
             pdfProc._finalized = true;
             pdfFlushTimer.stop();
             pdfTimeout.stop();
+            if (!root._live || pdfProc._gen !== root._pdfRequestGen || pdfProc._target !== root.pdfLastTarget)
+                return;
+            root._pdfActiveRenderKey = "";
             root.pdfBusy = false;
             try {
                 const payload = JSON.parse(pdfStdout.text);
@@ -6913,13 +7583,22 @@ Item {
                 }
                 if (pdfProc.opKind === "info") {
                     root.pdfInfo = payload;
+                    const psMatch = String(payload.pageSize ?? "").match(/(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/i);
+                    if (psMatch) {
+                        const pw = Number(psMatch[1]);
+                        const ph = Number(psMatch[2]);
+                        if (pw > 10 && ph > 10)
+                            root.pdfPageAspect = Math.max(0.5, Math.min(2.4, ph / pw));
+                    }
                     const maxP = Math.max(1, Number(payload.pages ?? 1));
                     const initP = root._pendingPdfInitialPage > 0
                         ? Math.max(1, Math.min(maxP, root._pendingPdfInitialPage))
                         : 1;
                     root._pendingPdfInitialPage = 0;
+                    const infoGen = pdfProc._gen;
+                    const infoTarget = pdfProc._target;
                     Qt.callLater(() => {
-                        if (root._live)
+                        if (root._live && root._pdfRequestGen === infoGen && root.pdfLastTarget === infoTarget)
                             root.pdfLoadPage(initP, root.pdfDpi);
                     });
                 } else if (pdfProc.opKind === "render") {
@@ -6929,14 +7608,83 @@ Item {
                     root._prefetchNextPdfPage(pdfProc._target, pdfProc._page, pdfProc._dpi);
                 } else if (pdfProc.opKind === "extract-text") {
                     root.pdfExtractedText = String(payload.text ?? "");
-                } else if (pdfProc.opKind === "capture-highlight") {
-                    const noteRel = String(payload.relPath ?? "");
-                    root.vimStatusMessage = "Saved PDF highlight to " + noteRel;
-                    root._rescanAfterDoc = false;
-                    root.refreshVault();
-                    root.pdfHighlightCaptured(noteRel, Number(payload.page ?? root.pdfCurrentPage));
                 }
             } catch (e) {}
+        }
+    }
+
+    Timer {
+        id: pdfHighlightTimeout
+        interval: 12000
+        repeat: false
+        onTriggered: {
+            if (pdfHighlightProc.running)
+                pdfHighlightProc.running = false;
+            pdfHighlightFlushTimer.stop();
+        }
+    }
+
+    Timer {
+        id: pdfHighlightFlushTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (pdfHighlightProc._exited && !pdfHighlightProc._finalized) {
+                pdfHighlightProc._stdoutDone = true;
+                pdfHighlightProc._maybeFinalize();
+            }
+        }
+    }
+
+    Process {
+        id: pdfHighlightProc
+        property int _page: 1
+        property bool _exited: false
+        property int _exitCode: 0
+        property bool _stdoutDone: false
+        property bool _finalized: false
+        stdout: StdioCollector {
+            id: pdfHighlightStdout
+            onStreamFinished: {
+                pdfHighlightProc._stdoutDone = true;
+                pdfHighlightProc._maybeFinalize();
+            }
+        }
+        onStarted: {
+            pdfHighlightProc._exited = false;
+            pdfHighlightProc._exitCode = 0;
+            pdfHighlightProc._stdoutDone = false;
+            pdfHighlightProc._finalized = false;
+            pdfHighlightFlushTimer.stop();
+        }
+        onExited: (code, _status) => {
+            pdfHighlightProc._exited = true;
+            pdfHighlightProc._exitCode = code;
+            if (pdfHighlightProc._stdoutDone)
+                pdfHighlightProc._maybeFinalize();
+            else
+                pdfHighlightFlushTimer.restart();
+        }
+        function _maybeFinalize(): void {
+            if (!pdfHighlightProc._exited || pdfHighlightProc._finalized || !pdfHighlightProc._stdoutDone)
+                return;
+            pdfHighlightProc._finalized = true;
+            pdfHighlightFlushTimer.stop();
+            pdfHighlightTimeout.stop();
+            if (!root._live)
+                return;
+            try {
+                const payload = JSON.parse(pdfHighlightStdout.text);
+                if (!payload || !payload.ok) {
+                    if (payload?.error)
+                        root.vimStatusMessage = String(payload.error);
+                    return;
+                }
+                const noteRel = String(payload.relPath ?? "");
+                root.vimStatusMessage = "Saved PDF highlight to " + noteRel;
+                root.refreshVault();
+                root.pdfHighlightCaptured(noteRel, Number(payload.page ?? pdfHighlightProc._page));
+            } catch (_e) {}
         }
     }
 
@@ -7010,6 +7758,18 @@ Item {
         }
     }
 
+    Timer {
+        id: pdfPrefetchFlushTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (pdfPrefetchProc._exited && !pdfPrefetchProc._finalized) {
+                pdfPrefetchProc._stdoutDone = true;
+                pdfPrefetchProc._maybeFinalize();
+            }
+        }
+    }
+
     Process {
         id: pdfPrefetchProc
         property string _target: ""
@@ -7031,25 +7791,59 @@ Item {
             pdfPrefetchProc._exited = false;
             pdfPrefetchProc._exitCode = -1;
             pdfPrefetchProc._finalized = false;
+            pdfPrefetchFlushTimer.stop();
         }
         onExited: (code, _status) => {
             pdfPrefetchProc._exited = true;
             pdfPrefetchProc._exitCode = code;
-            pdfPrefetchProc._maybeFinalize();
+            if (pdfPrefetchProc._stdoutDone)
+                pdfPrefetchProc._maybeFinalize();
+            else
+                pdfPrefetchFlushTimer.restart();
         }
         function _maybeFinalize(): void {
             if (!pdfPrefetchProc._exited || !pdfPrefetchProc._stdoutDone || pdfPrefetchProc._finalized)
                 return;
             pdfPrefetchProc._finalized = true;
-            if (!root._live || pdfPrefetchProc._exitCode !== 0)
+            pdfPrefetchFlushTimer.stop();
+            if (!root._live)
                 return;
-            try {
-                const payload = JSON.parse(pdfPrefetchOut.text);
-                if (payload && payload.ok) {
-                    const url = String(payload.fileUrl ?? ("file://" + String(payload.imagePath ?? "")));
-                    root._storePdfCache(pdfPrefetchProc._target, pdfPrefetchProc._page, pdfPrefetchProc._dpi, url);
-                }
-            } catch (_e) {}
+            if (pdfPrefetchProc._target !== root.pdfLastTarget)
+                return;
+            if (pdfPrefetchProc._exitCode === 0) {
+                try {
+                    const payload = JSON.parse(pdfPrefetchOut.text);
+                    if (payload && payload.ok) {
+                        const url = String(payload.fileUrl ?? ("file://" + String(payload.imagePath ?? "")));
+                        root._storePdfCache(pdfPrefetchProc._target, pdfPrefetchProc._page, pdfPrefetchProc._dpi, url);
+                    }
+                } catch (_e) {}
+            }
+            Qt.callLater(root._pumpPdfRenderQueue);
+        }
+    }
+
+    Timer {
+        id: pdfSearchTimeout
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (pdfSearchProc.running)
+                pdfSearchProc.running = false;
+            pdfSearchFlushTimer.stop();
+            root.pdfSearchBusy = false;
+        }
+    }
+
+    Timer {
+        id: pdfSearchFlushTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (pdfSearchProc._exited && !pdfSearchProc._finalized) {
+                pdfSearchProc._stdoutDone = true;
+                pdfSearchProc._maybeFinalize();
+            }
         }
     }
 
@@ -7072,21 +7866,27 @@ Item {
             pdfSearchProc._exited = false;
             pdfSearchProc._exitCode = -1;
             pdfSearchProc._finalized = false;
+            pdfSearchFlushTimer.stop();
         }
         onExited: (code, _status) => {
             pdfSearchProc._exited = true;
             pdfSearchProc._exitCode = code;
-            pdfSearchProc._maybeFinalize();
+            if (pdfSearchProc._stdoutDone)
+                pdfSearchProc._maybeFinalize();
+            else
+                pdfSearchFlushTimer.restart();
         }
         function _maybeFinalize(): void {
             if (!pdfSearchProc._exited || !pdfSearchProc._stdoutDone || pdfSearchProc._finalized)
                 return;
             pdfSearchProc._finalized = true;
+            pdfSearchFlushTimer.stop();
+            pdfSearchTimeout.stop();
             if (!root._live)
                 return;
-            root.pdfSearchBusy = false;
-            if (pdfSearchProc._target !== root._pdfSearchTarget)
+            if (pdfSearchProc._target !== root._pdfSearchTarget || pdfSearchProc._target !== root.pdfLastTarget)
                 return;
+            root.pdfSearchBusy = false;
             try {
                 const payload = JSON.parse(pdfSearchOut.text);
                 if (pdfSearchProc._exitCode === 0 && payload && payload.ok && Array.isArray(payload.matches))
@@ -7582,13 +8382,15 @@ Item {
                             req.bodyMarkdown
                         );
                         if (updated !== String(doc.content ?? "")) {
-                            root._rescanAfterDoc = true;
                             root._enqueueDocOp({
                                 "kind": "write",
                                 "relPath": relPath,
                                 "recordHistory": false,
+                                "background": true,
+                                "rescan": true,
                                 "useStdin": true,
                                 "stdinPayload": updated,
+                                "sentContent": updated,
                                 "args": [root.binaryPath, "write", "--vault", root.configuredVaultPath, "--path", relPath]
                             });
                             root.vimStatusMessage = "Logged entry to journal (" + relPath + ")";
@@ -7603,6 +8405,7 @@ Item {
 
     Loader {
         id: hostWindowLoader
+        asynchronous: status !== Loader.Ready && Quickshell.env("QT_QUICK_BACKEND") !== "software"
         active: root._live && Quickshell.env("ALIS_NEXUS_HEADLESS_SERVICE_ONLY") !== "1"
         source: "../modules/nexus/NexusHost.qml"
         onItemChanged: {

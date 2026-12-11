@@ -279,6 +279,7 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "duplicate"
             | "set-frontmatter"
             | "journal-weather"
+            | "localize-media"
             | "sync-api"
             | "finance-add"
             | "tag-rename"
@@ -343,6 +344,12 @@ pub fn handle_serve_line_with_cache(line: &str, cache: &mut ServeCache) -> Value
                 val
             })
         }
+        ("read", Some(vault)) => resolve_vault_root(vault).and_then(|canon| {
+            let rel = parse_flag(&req_args, "--path")
+                .ok_or_else(|| "Missing --path <rel_path>".to_string())?;
+            let snap = cache.get_or_load(&canon);
+            crate::cmd_read_with_snapshot(vault, rel, Some((&snap.flat_files, &snap.notes, &snap.lookup)))
+        }),
         ("search", Some(vault)) => resolve_vault_root(vault).and_then(|canon| {
             let query = parse_flag(&req_args, "--query").unwrap_or("");
             let snap = cache.get_or_load(&canon);

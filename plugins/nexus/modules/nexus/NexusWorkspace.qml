@@ -398,7 +398,7 @@ FocusScope {
                 "onTrigger": () => {
                     if (root.nexus) {
                         root.nexus.setEditorMode("split");
-                        root.nexus.openFile(d.relPath, true);
+                        root.nexus.openFile(d.relPath, true, "split");
                     }
                     root.closeContextMenu();
                 }
@@ -417,14 +417,15 @@ FocusScope {
             const inferredApiKind = root.nexus
                 ? root.nexus.apiKindForNoteKind(String(d.apiKind || d.noteKind || (t === "base-card" ? root.nexus.activeCollection : "") || ""))
                 : "";
-            if (inferredApiKind.length > 0 && inferredApiKind !== "weather") {
+            const syncTargetPath = String(d.relPath || "");
+            if (inferredApiKind.length > 0 && inferredApiKind !== "weather" && Boolean(root.nexus?.metadataSyncFailedByPath?.[syncTargetPath])) {
                 actions.push({
                     "id": "sync-api",
                     "icon": "cloud_download",
-                    "label": "Sync Metadata from API",
+                    "label": "Retry Metadata Sync",
                     "onTrigger": () => {
                         if (root.nexus)
-                            root.nexus.syncNoteMetadataByKind(String(d.relPath || ""), inferredApiKind);
+                            root.nexus.syncNoteMetadataByKind(syncTargetPath, inferredApiKind);
                         root.closeContextMenu();
                     }
                 });
@@ -846,8 +847,8 @@ FocusScope {
         );
     }
 
-    // ── Exercises Tracker <-> Nexus live bridge (service handle + read-only state.json fallback) ──
-    property string exercisesTrackerStatePath: (Directories.stateUserPath ?? "") + "/exercises-tracker/state.json"
+    // ── Exercises Tracker <-> Nexus live bridge (service handle + read-only Nexus DB fallback) ──
+    property string exercisesTrackerStatePath: String(Directories.nexusExercisesTrackerPath ?? "")
     property var _exercisesFallbackState: null
     property int _exercisesBridgeRevision: 0
 
@@ -1772,6 +1773,17 @@ FocusScope {
         if (!root.nexus)
             return false;
         const resolved = root.nexus._resolveActionId ? root.nexus._resolveActionId(actionId) : actionId;
+        if ((resolved === "undoDocument" || resolved === "redoDocument") && root._isEditableTextFocused()) {
+            const activeFocused = Window.activeFocusItem;
+            if (resolved === "undoDocument" && activeFocused && typeof activeFocused.undo === "function") {
+                activeFocused.undo();
+                return true;
+            }
+            if (resolved === "redoDocument" && activeFocused && typeof activeFocused.redo === "function") {
+                activeFocused.redo();
+                return true;
+            }
+        }
         if (resolved === "togglePreviewMode"
             && root.nexus.activeView === "document"
             && (root.nexus.editorMode ?? "hybrid") === "hybrid") {
@@ -2120,7 +2132,7 @@ FocusScope {
 
         Timer {
             id: leaveGraceTimer
-            interval: 150
+            interval: 850
             repeat: false
             onTriggered: hoverTabRoot._graceHold = false
         }
@@ -3168,7 +3180,7 @@ FocusScope {
 
         Timer {
             id: ribbonLeaveGraceTimer
-            interval: 150
+            interval: 850
             repeat: false
             onTriggered: {
                 nexusObsidianRibbonRail._graceHold = false;
@@ -3417,7 +3429,7 @@ FocusScope {
                                         if (root.nexus.currentPath.length > 0)
                                             root.nexus.activeView = "document";
                                         else if (root.nexus.recentNotes.length > 0)
-                                            root.nexus.openFile(root.nexus.recentNotes[0].relPath, true);
+                                            root.nexus.openFile(root.nexus.recentNotes[0].relPath, true, "raw");
                                     }
                                 }
                             }
@@ -3648,7 +3660,7 @@ FocusScope {
 
                     Timer {
                         id: explorerLeaveGraceTimer
-                        interval: 150
+                        interval: 850
                         repeat: false
                         onTriggered: explorerHoverTabRail._graceHold = false
                     }
@@ -3912,7 +3924,7 @@ FocusScope {
                     function _syncLiveFilterQuery(): void {
                         if (!root.nexus)
                             return;
-                        const liveText = _liveFilterText();
+                        const liveText = nexusFileTreeCardSurface._liveFilterText();
                         if (root.nexus.leftSidebarTab === "search") {
                             fileSearchDebounceTimer.restart();
                         } else if (root.nexus.fileFilterQuery !== liveText) {
@@ -3926,7 +3938,7 @@ FocusScope {
                         repeat: false
                         onTriggered: {
                             if (root.nexus && root.nexus.leftSidebarTab === "search")
-                                root.nexus.searchVault(_liveFilterText());
+                                root.nexus.searchVault(nexusFileTreeCardSurface._liveFilterText());
                         }
                     }
 
@@ -3934,7 +3946,7 @@ FocusScope {
                         id: fileFilterPreeditTimer
                         interval: 45
                         repeat: false
-                        onTriggered: _syncLiveFilterQuery()
+                        onTriggered: nexusFileTreeCardSurface._syncLiveFilterQuery()
                     }
 
                 ColumnLayout {
@@ -3988,7 +4000,7 @@ FocusScope {
                                         return;
                                     }
                                     fileFilterPreeditTimer.stop();
-                                    _syncLiveFilterQuery();
+                                    nexusFileTreeCardSurface._syncLiveFilterQuery();
                                 }
                                 onDisplayTextChanged: {
                                     if (!root.nexus)
@@ -3998,19 +4010,19 @@ FocusScope {
                                         return;
                                     }
                                     fileFilterPreeditTimer.stop();
-                                    _syncLiveFilterQuery();
+                                    nexusFileTreeCardSurface._syncLiveFilterQuery();
                                 }
                                 onPreeditTextChanged: fileFilterPreeditTimer.restart()
                                 onInputMethodComposingChanged: {
                                     if (!inputMethodComposing) {
                                         fileFilterPreeditTimer.stop();
-                                        _syncLiveFilterQuery();
+                                        nexusFileTreeCardSurface._syncLiveFilterQuery();
                                     }
                                 }
                                 onAccepted: {
                                     if (inputMethodComposing)
                                         return;
-                                    const qTxt = _liveFilterText();
+                                    const qTxt = nexusFileTreeCardSurface._liveFilterText();
                                     if (root.nexus && qTxt.trim().length > 0) {
                                         root.nexus.leftSidebarTab = "search";
                                         root.nexus.searchVault(qTxt);
@@ -4174,26 +4186,6 @@ FocusScope {
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    // Vault Root Header Row
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        MaterialSymbol {
-                            text: "expand_more"
-                            iconSize: 15
-                            color: settledColors.colSubtext
-                        }
-                        StyledText {
-                            Layout.fillWidth: true
-                            text: root.nexus?.vaultName ?? "Vault"
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            font.weight: Font.DemiBold
-                            color: settledColors.colOnLayer1
-                            elide: Text.ElideRight
                         }
                     }
 
@@ -5218,8 +5210,49 @@ FocusScope {
                 readonly property var activeLocalGraph: {
                     if (!root.transitionSettled && !nexusLocalGraphCard._graphSettledOnce)
                         return { "nodes": [], "edges": [] };
-                    if (root.nexus?.activeView === "document" && root.nexus?.currentDoc?.localGraph?.nodes?.length > 0) {
-                        return root.nexus.currentDoc.localGraph;
+                    const viewKind = String(root.nexus?.activeView ?? "homepage");
+                    if (viewKind === "document") {
+                        const doc = root.nexus?.currentDoc;
+                        if (doc?.localGraph?.nodes?.length > 0)
+                            return doc.localGraph;
+                        if (doc) {
+                            const rawTitle = String(doc.title || doc.relPath || root.nexus?.pdfInfo?.title || "Document").trim();
+                            const prettyTitle = (rawTitle.indexOf(" ") < 0 && rawTitle.indexOf("_") >= 0)
+                                ? rawTitle.replace(/_/g, " ").replace(/\.pdf$/i, "")
+                                : rawTitle;
+                            const rel = String(doc.relPath || root.nexus?.currentPath || "__active_doc__");
+                            return {
+                                "nodes": [{
+                                    "id": rel,
+                                    "title": prettyTitle,
+                                    "relPath": rel,
+                                    "colorHex": "#8dc9d6",
+                                    "hop": 0,
+                                    "isHub": true,
+                                    "x": 0.5,
+                                    "y": 0.5
+                                }],
+                                "edges": []
+                            };
+                        }
+                    } else if (viewKind === "database" || viewKind === "collection") {
+                        const rawLabel = viewKind === "database"
+                            ? String(root.nexus?.databasePath || "Database").split("/").pop().replace(/\.base$/i, "").replace(/_/g, " ")
+                            : String(root.nexus?.activeCollection || "Collection").replace(/_/g, " ");
+                        const focalId = viewKind + ":" + (viewKind === "database" ? String(root.nexus?.databasePath || "all") : String(root.nexus?.activeCollection || "all"));
+                        return {
+                            "nodes": [{
+                                "id": focalId,
+                                "title": rawLabel || "Vault View",
+                                "relPath": String(root.nexus?.databasePath || ""),
+                                "colorHex": "#8dc9d6",
+                                "hop": 0,
+                                "isHub": true,
+                                "x": 0.5,
+                                "y": 0.5
+                            }],
+                            "edges": []
+                        };
                     }
                     return root.nexus?.homepageLocalGraph ?? {
                         "nodes": [],
@@ -5247,42 +5280,6 @@ FocusScope {
                             "icon": "hub",
                             "label": "Local Graph",
                             "active": true
-                        }
-                    ]
-                    trailingText: String(root.nexus?.localGraphDepth ?? 1) + "H · " + String((nexusLocalGraphCard.activeLocalGraph?.nodes ?? []).length)
-                    actions: [
-                        {
-                            "icon": "filter_1",
-                            "tip": "1-Hop",
-                            "active": (root.nexus?.localGraphDepth ?? 1) === 1,
-                            "onClick": () => {
-                                if (root.nexus && typeof root.nexus.setLocalGraphDepth === "function")
-                                    root.nexus.setLocalGraphDepth(1);
-                            }
-                        },
-                        {
-                            "icon": "filter_2",
-                            "tip": "2-Hop",
-                            "active": (root.nexus?.localGraphDepth ?? 1) === 2,
-                            "onClick": () => {
-                                if (root.nexus && typeof root.nexus.setLocalGraphDepth === "function")
-                                    root.nexus.setLocalGraphDepth(2);
-                            }
-                        },
-                        {
-                            "icon": "filter_3",
-                            "tip": "3-Hop",
-                            "active": (root.nexus?.localGraphDepth ?? 1) === 3,
-                            "onClick": () => {
-                                if (root.nexus && typeof root.nexus.setLocalGraphDepth === "function")
-                                    root.nexus.setLocalGraphDepth(3);
-                            }
-                        },
-                        {
-                            "icon": "center_focus_strong",
-                            "tip": "Reset View",
-                            "active": false,
-                            "onClick": () => { if (localGraphCanvas) localGraphCanvas.resetView(); }
                         }
                     ]
                 }
@@ -5429,7 +5426,7 @@ FocusScope {
 
                 Timer {
                     id: mainTabsGraceTimer
-                    interval: 150
+                    interval: 850
                     repeat: false
                     onTriggered: mainOpenTabsHoverRail._graceHold = false
                 }
@@ -5577,7 +5574,9 @@ FocusScope {
                                             MaterialSymbol {
                                                 text: Boolean(tabPill.modelData.pinned)
                                                     ? "push_pin"
-                                                    : (String(tabPill.modelData.relPath ?? "").endsWith(".canvas") ? "space_dashboard" : "description")
+                                                    : (String(tabPill.modelData.relPath ?? "").toLowerCase().endsWith(".pdf")
+                                                        ? "picture_as_pdf"
+                                                        : (String(tabPill.modelData.relPath ?? "").toLowerCase().endsWith(".canvas") ? "space_dashboard" : "description"))
                                                 iconSize: 13
                                                 color: tabPill.isCurrentTab ? settledColors.colPrimary : settledColors.colSubtext
                                             }
@@ -7812,7 +7811,7 @@ FocusScope {
                                                                 if (bf > 0)
                                                                     metrics.push(bf.toFixed(1) + "% BF");
                                                                 if (ckCount > 0)
-                                                                    metrics.push(String(ckCount) + " check-ins");
+                                                                    metrics.push(String(ckCount) + (ckCount === 1 ? " check-in" : " check-ins"));
                                                                 return metrics.join(" · ");
                                                             }
                                                             font.family: Appearance.font.family.monospace
@@ -8173,7 +8172,7 @@ FocusScope {
                                 fullGraphLoader.active = false;
                             if (collectionViewLoader.source.toString().length > 0 && !collectionViewLoader.shouldLoad && collectionViewLoader.lastActiveMs > 0 && (now - collectionViewLoader.lastActiveMs) > idleLimitMs)
                                 collectionViewLoader.source = "";
-                            if (documentViewLoader.source.toString().length > 0 && !documentViewLoader.shouldLoad && !Boolean(documentViewLoader.item?.dirty) && documentViewLoader.lastActiveMs > 0 && (now - documentViewLoader.lastActiveMs) > idleLimitMs)
+                            if (documentViewLoader.source.toString().length > 0 && !documentViewLoader.shouldLoad && !Boolean(root.nexus?.isDirty) && documentViewLoader.lastActiveMs > 0 && (now - documentViewLoader.lastActiveMs) > idleLimitMs)
                                 documentViewLoader.source = "";
                             if (canvasViewLoader.source.toString().length > 0 && !canvasViewLoader.shouldLoad && !Boolean(canvasViewLoader.item?.dirty) && canvasViewLoader.lastActiveMs > 0 && (now - canvasViewLoader.lastActiveMs) > idleLimitMs)
                                 canvasViewLoader.source = "";
@@ -8256,6 +8255,8 @@ FocusScope {
                         readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "collection"
                         property double lastActiveMs: 0
                         visible: shouldLoad
+                        opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
+                        onLoaded: if (item) item.width = Qt.binding(() => collectionViewLoader.width)
                         function _syncSource(): void {
                             lastActiveMs = Date.now();
                             if (shouldLoad && source.toString().length === 0)
@@ -8278,6 +8279,8 @@ FocusScope {
                         readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "document" && Boolean(root.nexus?.currentDoc)
                         property double lastActiveMs: 0
                         visible: shouldLoad
+                        opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
+                        onLoaded: if (item) item.width = Qt.binding(() => documentViewLoader.width)
                         function _syncSource(): void {
                             lastActiveMs = Date.now();
                             if (shouldLoad && source.toString().length === 0)
@@ -8300,6 +8303,7 @@ FocusScope {
                         readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "canvas"
                         property double lastActiveMs: 0
                         visible: shouldLoad
+                        opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
                         function _syncSource(): void {
                             lastActiveMs = Date.now();
                             if (shouldLoad && source.toString().length === 0)
@@ -8328,6 +8332,7 @@ FocusScope {
                         readonly property bool shouldLoad: (root.nexus?.activeView ?? "homepage") === "database"
                         property double lastActiveMs: 0
                         visible: shouldLoad
+                        opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
                         function _syncSource(): void {
                             lastActiveMs = Date.now();
                             if (shouldLoad && source.toString().length === 0)
@@ -8358,6 +8363,7 @@ FocusScope {
                         readonly property bool shouldLoad: Boolean(root.nexus?.splitPaneOpen ?? false)
                         property double lastActiveMs: 0
                         visible: shouldLoad
+                        opacity: (status === Loader.Ready && item && item.width > 120) ? 1 : 0
                         function _syncSource(): void {
                             lastActiveMs = Date.now();
                             if (shouldLoad && source.toString().length === 0)
@@ -9930,7 +9936,7 @@ FocusScope {
                                             anchors.bottom: parent.bottom
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                if (typeof quickPlannerEventInput !== "undefined") {
+                                                if (typeof quickPlannerEventInput !== "undefined" && quickPlannerEventInput.visible) {
                                                     const hh = String(parent.hourNum).padStart(2, "0");
                                                     quickPlannerEventInput.text = hh + ":00 ";
                                                     quickPlannerEventInput.forceActiveFocus();
@@ -10166,7 +10172,7 @@ FocusScope {
                                 // Glowing current-time line
                                 Item {
                                     objectName: "nexusWeeklyPlannerNowLine"
-                                    readonly property var nowDate: new Date()
+                                    readonly property var nowDate: HostServices.DateTime?.minuteDate ?? new Date()
                                     readonly property real fracHour: Math.max(0.0, Math.min(23.98, nowDate.getHours() + nowDate.getMinutes() / 60.0))
                                     y: Math.round(fracHour * weeklyTimelineFlick.hourRowHeight) + 8
                                     width: parent.width

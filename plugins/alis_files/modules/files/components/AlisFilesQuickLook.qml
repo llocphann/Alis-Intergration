@@ -35,18 +35,24 @@ Rectangle {
             spacing: 10
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 2
                 StyledText {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: String(root.files?.quickLookEntry?.name ?? "")
                     font.pixelSize: Appearance.font.pixelSize.normal
                     font.weight: Font.DemiBold
                     color: "#f4f5f7"
-                    elide: Text.ElideMiddle
+                    elide: Text.ElideRight
                 }
                 StyledText {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: String(root.files?.quickLookEntry?.kind_label ?? "") + "  •  " + String(root.files?.quickLookEntry?.size_label ?? "")
                     font.pixelSize: Appearance.font.pixelSize.smaller
                     color: "#b8bac2"
+                    elide: Text.ElideRight
                 }
             }
             DialogButton {
@@ -79,21 +85,23 @@ Rectangle {
 
             readonly property string qlPath: String(root.files?.quickLookEntry?.path ?? "")
             readonly property string qlKind: String(root.files?.quickLookEntry?.kind ?? "")
+            readonly property bool qlIsDoc: Boolean(root.files?.quickLookIsDoc)
+            readonly property bool qlIsText: qlKind === "Text" || qlKind === "Code" || qlKind === "Markdown" || qlPath.toLowerCase().endsWith(".csv")
             readonly property string qlThumb: String(root.files?.thumbMap?.[qlPath] ?? "")
             readonly property string qlPdfImg: String(root.files?.quickLookPdfImagePath ?? "")
             readonly property bool isMedia: qlKind === "Video" || qlKind === "Audio"
 
-            // Images & Multi-page PDFs (properly percent-encoded URL + EXIF autoTransform)
+            // Images & Multi-page Documents (PDF / DOCX / PPTX / XLSX / ODT / RTF)
             Image {
                 anchors.fill: parent
                 anchors.margins: 28
-                anchors.bottomMargin: (parent.qlKind === "Pdf" && (root.files?.quickLookPdfPages ?? 1) > 1) ? 62 : 28
+                anchors.bottomMargin: (parent.qlIsDoc && (root.files?.quickLookPdfPages ?? 1) > 1) ? 62 : 28
                 visible: parent.qlKind === "Image"
-                    || (parent.qlKind === "Pdf" && (parent.qlPdfImg.length > 0 || parent.qlThumb.length > 0))
+                    || (parent.qlIsDoc && (parent.qlPdfImg.length > 0 || parent.qlThumb.length > 0))
                 source: {
                     if (parent.qlKind === "Image")
                         return root._pathToFileUrl(parent.qlPath);
-                    if (parent.qlKind === "Pdf") {
+                    if (parent.qlIsDoc) {
                         const p = parent.qlPdfImg.length > 0 ? parent.qlPdfImg : parent.qlThumb;
                         return p.length > 0 ? root._pathToFileUrl(p) : "";
                     }
@@ -105,11 +113,57 @@ Rectangle {
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
+                opacity: (parent.qlIsDoc && Boolean(root.files?.quickLookLoading) && parent.qlPdfImg.length > 0) ? 0.72 : 1.0
+                Behavior on opacity {
+                    NumberAnimation { duration: 120 }
+                }
             }
 
-            // Multi-page PDF page navigation bar
+            // Initial Document Conversion / Load Indicator in QuickLook
+            ColumnLayout {
+                anchors.centerIn: parent
+                visible: parent.qlIsDoc && Boolean(root.files?.quickLookLoading) && parent.qlPdfImg.length === 0 && parent.qlThumb.length === 0
+                spacing: 12
+                AlisFileArt {
+                    Layout.alignment: Qt.AlignHCenter
+                    entry: root.files?.quickLookEntry
+                    artSize: 88
+                    kindIcon: root.iconForEntry(root.files?.quickLookEntry)
+                    opacity: 0.7
+                }
+                Row {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 8
+                    MaterialSymbol {
+                        id: qlLoadingSpin
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "progress_activity"
+                        iconSize: 18
+                        color: Appearance.colors.colPrimary
+                        onVisibleChanged: {
+                            if (!visible) rotation = 0;
+                        }
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: 900
+                            loops: Animation.Infinite
+                            running: qlLoadingSpin.visible
+                        }
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Translation.tr("Rendering document preview…")
+                        color: "#d4d7e0"
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                    }
+                }
+            }
+
+            // Multi-page Document navigation bar (PDF / DOCX / PPTX / XLSX / ODT / RTF)
             Rectangle {
-                visible: parent.qlKind === "Pdf" && (root.files?.quickLookPdfPages ?? 1) > 1
+                objectName: "alisFilesQuickLookPageBar"
+                visible: parent.qlIsDoc && (root.files?.quickLookPdfPages ?? 1) > 1
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 12
@@ -125,11 +179,16 @@ Rectangle {
                     anchors.centerIn: parent
                     spacing: 8
                     RippleButton {
+                        objectName: "alisFilesQuickLookPrevPageBtn"
                         implicitWidth: 28; implicitHeight: 28; buttonRadius: 14
                         enabled: (root.files?.quickLookPdfPage ?? 1) > 1
                         colBackground: Qt.alpha("#ffffff", 0.08)
                         colBackgroundHover: Qt.alpha("#ffffff", 0.18)
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "navigate_before"; iconSize: 18; color: "#f4f5f7" }
+                        contentItem: Item {
+                            anchors.fill: parent
+                            MaterialSymbol { anchors.centerIn: parent; text: "navigate_before"; iconSize: 18; color: "#f4f5f7" }
+                        }
+                        StyledToolTip { text: Translation.tr("Previous page (PageUp / [)") }
                         onClicked: if (root.files) root.files.stepQuickLookPdfPage(-1)
                     }
                     StyledText {
@@ -139,11 +198,16 @@ Rectangle {
                         color: "#f4f5f7"
                     }
                     RippleButton {
+                        objectName: "alisFilesQuickLookNextPageBtn"
                         implicitWidth: 28; implicitHeight: 28; buttonRadius: 14
                         enabled: (root.files?.quickLookPdfPage ?? 1) < (root.files?.quickLookPdfPages ?? 1)
                         colBackground: Qt.alpha("#ffffff", 0.08)
                         colBackgroundHover: Qt.alpha("#ffffff", 0.18)
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "navigate_next"; iconSize: 18; color: "#f4f5f7" }
+                        contentItem: Item {
+                            anchors.fill: parent
+                            MaterialSymbol { anchors.centerIn: parent; text: "navigate_next"; iconSize: 18; color: "#f4f5f7" }
+                        }
+                        StyledToolTip { text: Translation.tr("Next page (PageDown / ])") }
                         onClicked: if (root.files) root.files.stepQuickLookPdfPage(1)
                     }
                 }
@@ -286,7 +350,7 @@ Rectangle {
             ScrollView {
                 anchors.fill: parent
                 anchors.margins: 24
-                visible: parent.qlKind === "Text" || parent.qlKind === "Code" || parent.qlKind === "Markdown"
+                visible: parent.qlIsText
                 TextArea {
                     id: quickLookTextArea
                     readOnly: true
@@ -301,9 +365,8 @@ Rectangle {
 
             ColumnLayout {
                 anchors.centerIn: parent
-                visible: parent.qlKind !== "Image" && parent.qlKind !== "Text" && parent.qlKind !== "Code"
-                    && parent.qlKind !== "Markdown" && !parent.isMedia
-                    && !(parent.qlKind === "Pdf" && (parent.qlPdfImg.length > 0 || parent.qlThumb.length > 0))
+                visible: parent.qlKind !== "Image" && !parent.qlIsText && !parent.isMedia
+                    && !(parent.qlIsDoc && (parent.qlPdfImg.length > 0 || parent.qlThumb.length > 0 || Boolean(root.files?.quickLookLoading)))
                 spacing: 10
                 AlisFileArt {
                     Layout.alignment: Qt.AlignHCenter

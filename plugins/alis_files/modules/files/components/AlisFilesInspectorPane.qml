@@ -90,7 +90,7 @@ Item {
             TapHandler {
                 onTapped: root.focusRegion("preview")
             }
-            readonly property int minTopH: 164
+            readonly property int minTopH: 204
             readonly property int minBotH: 180
             readonly property int availH: Math.max(minTopH + minBotH, inspSplitCol.height - inspVertDivider.height)
             readonly property int maxTopH: Math.max(minTopH, availH - minBotH)
@@ -109,17 +109,110 @@ Item {
                     spacing: 6
 
                     Rectangle {
+                        id: previewStage
+                        objectName: "alisFilesInspectorPreviewStage"
+                        readonly property string targetPath: root.activeEntry ? String(root.activeEntry.path ?? "") : ""
+                        readonly property bool matchesService: targetPath.length > 0 && String(root.files?.inspectorPreviewPath ?? "") === targetPath
+                        readonly property bool isDocPreview: matchesService && String(root.files?.inspectorPreviewMode ?? "") === "doc"
+                        readonly property string docImagePath: isDocPreview ? String(root.files?.inspectorDocImagePath ?? "") : ""
+                        readonly property int docPage: isDocPreview ? Math.max(1, Number(root.files?.inspectorDocPage ?? 1)) : 1
+                        readonly property int docPages: isDocPreview ? Math.max(1, Number(root.files?.inspectorDocPages ?? 1)) : 1
+                        readonly property bool docLoading: isDocPreview && Boolean(root.files?.inspectorDocLoading)
+                        readonly property bool docConverting: isDocPreview && Boolean(root.files?.inspectorDocConverting)
+                        readonly property bool isTextPreview: matchesService && String(root.files?.inspectorPreviewMode ?? "") === "text"
+                        readonly property string textSnippet: isTextPreview ? String(root.files?.inspectorTextPreview ?? "") : ""
+                        readonly property string thumbPreviewPath: targetPath.length > 0 ? String(root.files?.thumbMap?.[targetPath] ?? "") : ""
+                        readonly property bool hasPageNav: isDocPreview && docPages > 1
+                        readonly property int navBtnSize: width < 224 ? 24 : 28
+                        readonly property int metaFooterH: Math.max(76, previewTitleText.implicitHeight + previewKindText.implicitHeight + previewActionsRow.implicitHeight + 16)
+                        property bool navExpanded: false
+
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(72, Math.min(144, previewHalf.height - 108))
+                        Layout.preferredHeight: Math.max(120, Math.min(460, previewHalf.height - metaFooterH - 22))
                         radius: 12
                         color: Appearance.colors.colLayer2
                         clip: true
-                        readonly property string previewPath: root.activeEntry ? String(root.files?.thumbMap?.[String(root.activeEntry.path)] ?? "") : ""
 
+                        Timer {
+                            id: previewNavHoldTimer
+                            interval: 550
+                            repeat: false
+                            onTriggered: {
+                                if (!previewStageHover.hovered)
+                                    previewStage.navExpanded = false;
+                            }
+                        }
+
+                        HoverHandler {
+                            id: previewStageHover
+                            onHoveredChanged: {
+                                if (hovered) {
+                                    previewNavHoldTimer.stop();
+                                    previewStage.navExpanded = true;
+                                } else {
+                                    previewNavHoldTimer.restart();
+                                }
+                            }
+                        }
+
+                        WheelHandler {
+                            enabled: previewStage.hasPageNav
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: event => {
+                                const dx = Number(event.angleDelta.x ?? 0);
+                                const dy = Number(event.angleDelta.y ?? 0);
+                                const shiftHeld = Boolean((event.modifiers ?? Qt.NoModifier) & Qt.ShiftModifier);
+                                if (Math.abs(dx) >= 40) {
+                                    if (root.files) root.files.stepInspectorDocPage(dx < 0 ? 1 : -1);
+                                    event.accepted = true;
+                                } else if (shiftHeld && Math.abs(dy) >= 40) {
+                                    if (root.files) root.files.stepInspectorDocPage(dy < 0 ? 1 : -1);
+                                    event.accepted = true;
+                                } else {
+                                    event.accepted = false;
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton
+                            onClicked: root.focusRegion("preview")
+                            onDoubleClicked: {
+                                if (!root.inspectEntry || !root.files)
+                                    return;
+                                root.files.openQuickLook(
+                                    root.inspectEntry,
+                                    previewStage.isDocPreview ? previewStage.docPage : 1
+                                );
+                            }
+                        }
+
+                        // 1. Live Multi-Page Document Preview (PDF / DOCX / PPTX / XLSX / ODT / RTF)
+                        Image {
+                            id: docPreviewImg
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            visible: previewStage.isDocPreview && previewStage.docImagePath.length > 0
+                            source: visible ? root._pathToFileUrl(previewStage.docImagePath) : ""
+                            autoTransform: true
+                            sourceSize.width: 768
+                            sourceSize.height: 768
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: false
+                            opacity: previewStage.docLoading ? 0.72 : 1.0
+                            Behavior on opacity {
+                                NumberAnimation { duration: 120 }
+                            }
+                        }
+
+                        // 2. Image / Video Thumbnail Preview
                         Image {
                             anchors.fill: parent
-                            visible: parent.previewPath.length > 0
-                            source: parent.previewPath.length > 0 ? root._pathToFileUrl(parent.previewPath) : ""
+                            anchors.margins: 6
+                            visible: !previewStage.isDocPreview && previewStage.thumbPreviewPath.length > 0
+                            source: visible ? root._pathToFileUrl(previewStage.thumbPreviewPath) : ""
                             autoTransform: true
                             sourceSize.width: 512
                             sourceSize.height: 512
@@ -127,21 +220,210 @@ Item {
                             asynchronous: true
                             cache: false
                         }
+
+                        // 3. Mini Text-Page Snippet (Text / Code / Markdown / CSV)
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            radius: 8
+                            color: Appearance.colors.colLayer1
+                            clip: true
+                            visible: previewStage.isTextPreview && previewStage.textSnippet.length > 0
+
+                            StyledText {
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                text: previewStage.textSnippet
+                                font.pixelSize: 10
+                                font.family: root.activeEntry?.kind === "Code"
+                                    ? Appearance.font.family.monospace
+                                    : Appearance.font.family.main
+                                color: Appearance.colors.colOnSurfaceVariant
+                                wrapMode: Text.Wrap
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // 4. Vector File Art Fallback (shown while converting/initial load or unsupported types)
                         AlisFileArt {
                             anchors.centerIn: parent
-                            visible: parent.previewPath.length === 0
+                            visible: !(previewStage.isDocPreview && previewStage.docImagePath.length > 0)
+                                && !(previewStage.isTextPreview && previewStage.textSnippet.length > 0)
+                                && !(!previewStage.isDocPreview && previewStage.thumbPreviewPath.length > 0)
+                            opacity: previewStage.docLoading ? 0.55 : 1.0
                             entry: root.activeEntry ?? ({
                                 is_dir: true,
                                 is_broken_symlink: false,
                                 name: root._tabTitleForInspector(),
                                 path: root.activePath
                             })
-                            artSize: Math.max(44, Math.min(92, Math.round(parent.height * 0.72)))
+                            artSize: Math.max(44, Math.min(96, Math.round(previewStage.height * 0.62)))
                             kindIcon: root.activeEntry ? root.iconForEntry(root.activeEntry) : "folder"
+                        }
+
+                        // 5. macOS Finder-Style Floating Prev / Next Page Chevrons
+                        RippleButton {
+                            id: prevPageBtn
+                            objectName: "alisFilesInspectorPrevPageBtn"
+                            visible: previewStage.hasPageNav
+                            enabled: previewStage.docPage > 1
+                            z: 10
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: previewStage.navBtnSize
+                            height: previewStage.navBtnSize
+                            implicitWidth: previewStage.navBtnSize
+                            implicitHeight: previewStage.navBtnSize
+                            buttonRadius: previewStage.navBtnSize / 2
+                            colBackground: Qt.alpha(Appearance.colors.colLayer0, 0.86)
+                            colBackgroundHover: Appearance.colors.colPrimary
+                            opacity: !enabled ? 0.22 : (previewStage.navExpanded || buttonHovered ? 0.96 : 0.52)
+                            Behavior on opacity {
+                                NumberAnimation { duration: 160 }
+                            }
+                            contentItem: Item {
+                                anchors.fill: parent
+                                MaterialSymbol {
+                                    anchors.centerIn: parent
+                                    text: "chevron_left"
+                                    iconSize: previewStage.navBtnSize < 26 ? 16 : 18
+                                    color: (prevPageBtn.buttonHovered && prevPageBtn.enabled)
+                                        ? Appearance.colors.colOnPrimary
+                                        : Appearance.colors.colOnSurface
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: Qt.alpha(Appearance.colors.colOnSurface, (prevPageBtn.buttonHovered && prevPageBtn.enabled) ? 0.0 : 0.18)
+                                }
+                            }
+                            StyledToolTip { text: Translation.tr("Previous page") }
+                            onClicked: {
+                                root.focusRegion("preview");
+                                if (root.files) root.files.stepInspectorDocPage(-1);
+                            }
+                        }
+
+                        RippleButton {
+                            id: nextPageBtn
+                            objectName: "alisFilesInspectorNextPageBtn"
+                            visible: previewStage.hasPageNav
+                            enabled: previewStage.docPage < previewStage.docPages
+                            z: 10
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: previewStage.navBtnSize
+                            height: previewStage.navBtnSize
+                            implicitWidth: previewStage.navBtnSize
+                            implicitHeight: previewStage.navBtnSize
+                            buttonRadius: previewStage.navBtnSize / 2
+                            colBackground: Qt.alpha(Appearance.colors.colLayer0, 0.86)
+                            colBackgroundHover: Appearance.colors.colPrimary
+                            opacity: !enabled ? 0.22 : (previewStage.navExpanded || buttonHovered ? 0.96 : 0.52)
+                            Behavior on opacity {
+                                NumberAnimation { duration: 160 }
+                            }
+                            contentItem: Item {
+                                anchors.fill: parent
+                                MaterialSymbol {
+                                    anchors.centerIn: parent
+                                    text: "chevron_right"
+                                    iconSize: previewStage.navBtnSize < 26 ? 16 : 18
+                                    color: (nextPageBtn.buttonHovered && nextPageBtn.enabled)
+                                        ? Appearance.colors.colOnPrimary
+                                        : Appearance.colors.colOnSurface
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: Qt.alpha(Appearance.colors.colOnSurface, (nextPageBtn.buttonHovered && nextPageBtn.enabled) ? 0.0 : 0.18)
+                                }
+                            }
+                            StyledToolTip { text: Translation.tr("Next page") }
+                            onClicked: {
+                                root.focusRegion("preview");
+                                if (root.files) root.files.stepInspectorDocPage(1);
+                            }
+                        }
+
+                        // 6. Compact Bottom-Center Page Counter / Converting Pill
+                        Rectangle {
+                            id: previewPagePill
+                            objectName: "alisFilesInspectorPagePill"
+                            visible: previewStage.hasPageNav || (previewStage.isDocPreview && previewStage.docLoading)
+                            z: 10
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 6
+                            height: 22
+                            width: Math.max(
+                                38,
+                                Math.min(
+                                    Math.max(38, parent.width - 16),
+                                    (pillSpinner.visible ? (pillSpinner.implicitWidth + 4) : 0) + pillLabel.implicitWidth + 14
+                                )
+                            )
+                            radius: 11
+                            color: Qt.alpha(Appearance.colors.colLayer0, 0.88)
+                            border.width: 1
+                            border.color: Qt.alpha(Appearance.colors.colOnSurface, 0.16)
+                            opacity: (previewStage.navExpanded || previewStage.docLoading) ? 0.96 : 0.72
+                            Behavior on opacity {
+                                NumberAnimation { duration: 160 }
+                            }
+
+                            RowLayout {
+                                id: pillRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 7
+                                anchors.rightMargin: 7
+                                spacing: 4
+
+                                MaterialSymbol {
+                                    id: pillSpinner
+                                    visible: previewStage.docLoading
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: "progress_activity"
+                                    iconSize: 12
+                                    color: Appearance.colors.colPrimary
+                                    onVisibleChanged: {
+                                        if (!visible) rotation = 0;
+                                    }
+                                    RotationAnimator on rotation {
+                                        from: 0
+                                        to: 360
+                                        duration: 900
+                                        loops: Animation.Infinite
+                                        running: pillSpinner.visible
+                                    }
+                                }
+
+                                StyledText {
+                                    id: pillLabel
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.alignment: Qt.AlignVCenter
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: previewStage.hasPageNav
+                                        ? (previewStage.docPage + " / " + previewStage.docPages)
+                                        : (previewStage.docConverting ? Translation.tr("Converting…") : Translation.tr("Loading…"))
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: Appearance.colors.colOnSurface
+                                    elide: Text.ElideRight
+                                }
+                            }
                         }
                     }
 
                     StyledText {
+                        id: previewTitleText
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: root.activeEntry ? String(root.activeEntry.name)
@@ -151,6 +433,7 @@ Item {
                         wrapMode: Text.Wrap
                     }
                     StyledText {
+                        id: previewKindText
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: root.activeEntry
@@ -164,6 +447,7 @@ Item {
                     }
 
                     RowLayout {
+                        id: previewActionsRow
                         Layout.fillWidth: true
                         spacing: 6
                         enabled: root.inspectEntry !== null
@@ -197,10 +481,15 @@ Item {
                                 }
                                 onClicked: {
                                     if (!root.inspectEntry) return;
-                                    if (modelData.action === "open")
+                                    if (modelData.action === "open") {
                                         root.activateItem(root.inspectEntry);
-                                    else if (modelData.action === "preview" && root.files)
-                                        root.files.openQuickLook(root.inspectEntry);
+                                    } else if (modelData.action === "preview" && root.files) {
+                                        const curDocPage = (String(root.files.inspectorPreviewPath ?? "") === String(root.inspectEntry.path ?? "")
+                                            && String(root.files.inspectorPreviewMode ?? "") === "doc")
+                                            ? Number(root.files.inspectorDocPage ?? 1)
+                                            : 1;
+                                        root.files.openQuickLook(root.inspectEntry, curDocPage);
+                                    }
                                 }
                             }
                         }
@@ -555,20 +844,52 @@ Item {
                                 copyValue: root.inspectPath
                                 filesRef: root.files
                             }
-                            PropsRow {
-                                labelText: Translation.tr("Size")
-                                valueText: {
-                                    if (Boolean(root.inspectEntry?.is_dir)) {
-                                        if (root.files?.propsDirLoading)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                PropsRow {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    labelText: Translation.tr("Size")
+                                    valueText: {
+                                        if (Boolean(root.inspectEntry?.is_dir)) {
+                                            if (root.files?.propsDirLoading)
+                                                return Translation.tr("Calculating…");
+                                            const tot = root.files?.propsDirTotals;
+                                            if (tot)
+                                                return String(tot.size_label ?? "—") + " (" + String(tot.item_count ?? 0) + " items)";
+                                            if (root.files?.propsDirRequiresDemand)
+                                                return "—";
                                             return Translation.tr("Calculating…");
-                                        const tot = root.files?.propsDirTotals;
-                                        if (tot)
-                                            return String(tot.size_label ?? "—") + " (" + String(tot.item_count ?? 0) + " items)";
-                                        return Translation.tr("Calculating…");
+                                        }
+                                        const sLabel = String(root.liveProps?.size_label ?? root.inspectEntry?.size_label ?? "—");
+                                        const sBytes = Number(root.liveProps?.size ?? root.inspectEntry?.size ?? 0);
+                                        return sLabel + " (" + sBytes + " B)";
                                     }
-                                    const sLabel = String(root.liveProps?.size_label ?? root.inspectEntry?.size_label ?? "—");
-                                    const sBytes = Number(root.liveProps?.size ?? root.inspectEntry?.size ?? 0);
-                                    return sLabel + " (" + sBytes + " B)";
+                                }
+                                RippleButton {
+                                    objectName: "alisFilesCalcDirSizeBtn"
+                                    visible: Boolean(root.inspectEntry?.is_dir)
+                                        && Boolean(root.files?.propsDirRequiresDemand)
+                                        && !Boolean(root.files?.propsDirLoading)
+                                        && !root.files?.propsDirTotals
+                                    implicitHeight: 22
+                                    implicitWidth: calcDirLbl.implicitWidth + 14
+                                    buttonRadius: 11
+                                    colBackground: Appearance.colors.colLayer2
+                                    colBackgroundHover: Appearance.colors.colLayer2Hover
+                                    contentItem: Item {
+                                        anchors.fill: parent
+                                        StyledText {
+                                            id: calcDirLbl
+                                            anchors.centerIn: parent
+                                            text: Translation.tr("Calculate")
+                                            font.pixelSize: 11
+                                            color: Appearance.colors.colOnSurface
+                                        }
+                                    }
+                                    onClicked: if (root.files) root.files.requestPropsDirSize()
+                                    StyledToolTip { text: Translation.tr("Calculate recursive folder size") }
                                 }
                             }
                             PropsRow {
@@ -665,7 +986,7 @@ Item {
                                             id: permBitBtn
                                             required property var modelData
                                             readonly property int bitMask: Number(permBitBtn.modelData.bit)
-                                            readonly property int curMode: Number(root.liveProps?.mode ?? 0) & 511
+                                            readonly property int curMode: Number(root.liveProps?.mode ?? 0) & 4095
                                             readonly property bool bitOn: (curMode & bitMask) !== 0
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
@@ -736,8 +1057,11 @@ Item {
                                 }
                                 onClicked: {
                                     if (!root.files || !root.liveProps) return;
-                                    const cur = Number(root.liveProps.mode ?? 0) & 511;
-                                    const next = Boolean(root.liveProps.is_executable) ? (cur & ~73) : (cur | 73);
+                                    const cur = Number(root.liveProps.mode ?? 0) & 4095;
+                                    const xBits = ((cur & 256) ? 64 : 0) | ((cur & 32) ? 8 : 0) | ((cur & 4) ? 1 : 0);
+                                    const next = Boolean(root.liveProps.is_executable)
+                                        ? (cur & ~73)
+                                        : (cur | (xBits !== 0 ? xBits : 64));
                                     root.files.setItemPermissions(String(root.liveProps.path), next);
                                 }
                             }

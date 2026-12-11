@@ -8,6 +8,7 @@ import Quickshell.Io
 import qs
 import qs.services as HostServices
 import qs.modules.common
+import qs.modules.common.functions
 import qs.modules.common.widgets
 import "components" as ExComp
 import "NexusExerciseAnatomyData.js" as ExerciseAnatomyData
@@ -2000,10 +2001,10 @@ ColumnLayout {
                                 z: 6
 
                                 readonly property string statusNorm: {
-                                    const raw = String(baseCardDelegate.modelData.status || "to read").trim().toLowerCase();
+                                    const raw = String(baseCardDelegate.modelData.status || "to read").trim().toLowerCase().replace(/[_-]+/g, " ");
                                     if (raw === "finished" || raw === "completed" || raw === "read" || raw === "done")
                                         return "FINISHED";
-                                    if (raw === "reading" || raw === "in progress" || raw === "current")
+                                    if (raw === "reading" || raw === "currently reading" || raw === "in progress" || raw === "current")
                                         return "READING";
                                     return "TO READ";
                                 }
@@ -3099,17 +3100,24 @@ ColumnLayout {
                     Component {
                         id: exerciseCardComp
 
-                    // ── 6. EXERCISES: BODYBUILDING ATLAS CARD (`Bodybuilding.base` & `02_Components.css` L1332–1620 `.ex-card`) ──
+                    // ── 6. EXERCISES: BODYBUILDING ATLAS CARD (Synced with Alis Auto Theming & 3D Demo Thumb) ──
                     Rectangle {
                         id: exBaseCard
                         objectName: "nexusExerciseBaseCard_" + String(baseCardDelegate.index)
                         anchors.fill: parent
                         radius: 14
-                        color: "#0b0f14"
+                        readonly property color baseSurface: settledColors ? settledColors.colLayer1 : Appearance.colors.colLayer1Base
+                        readonly property bool isDarkCard: baseSurface.hslLightness < 0.5
+                        readonly property real tonalDir: baseSurface.hslLightness > 0.86 ? -1.0 : 1.0
+                        readonly property color cardBg: baseCardHover.hovered
+                            ? ColorUtils.tonalStep(baseSurface, tonalDir * 0.022, 1.04)
+                            : baseSurface
+                        readonly property color pillBg: ColorUtils.tonalStep(baseSurface, tonalDir * 0.032, 1.05)
+                        color: exBaseCard.cardBg
                         border.width: 1
                         border.color: baseCardHover.hovered
                             ? Qt.rgba(settledColors.colPrimary.r, settledColors.colPrimary.g, settledColors.colPrimary.b, 0.56)
-                            : Qt.rgba(1, 1, 1, 0.10)
+                            : (settledColors ? settledColors.colLayer0Border : Appearance.colors.colLayer0Border)
                         clip: true
 
                         property bool exDemoPlaying: false
@@ -3136,15 +3144,10 @@ ColumnLayout {
                             return eq.replace(/[_-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase());
                         }
 
-                        // Front Face: Full-bleed 3D Exercise Demo + dark top/bottom gradient + .ex-card-top + .ex-card-copy
+                        // Front Face: Full-bleed 3D Exercise Demo + auto-themed bottom scrim + .ex-card-top + .ex-card-copy
                         Item {
                             anchors.fill: parent
                             visible: !baseCardDelegate.flipped
-
-                            Rectangle {
-                                anchors.fill: parent
-                                color: "#0b0f14"
-                            }
 
                             ExComp.ExerciseDemo3dThumb {
                                 id: exCard3dThumb
@@ -3169,14 +3172,14 @@ ColumnLayout {
                                 })
                             }
 
-                            // Top & bottom cinema/fitness dark shade gradient overlay (.ex-card::after)
+                            // Auto-themed bottom surface fade keeping 3D mannequin crisp and copy readable
                             Rectangle {
                                 anchors.fill: parent
                                 gradient: Gradient {
-                                    GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.05, 0.06, 0.72) }
-                                    GradientStop { position: 0.34; color: Qt.rgba(0.03, 0.05, 0.06, 0.10) }
-                                    GradientStop { position: 0.58; color: Qt.rgba(0.03, 0.05, 0.06, 0.16) }
-                                    GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.05, 0.06, 0.92) }
+                                    GradientStop { position: 0.0; color: Qt.rgba(exBaseCard.cardBg.r, exBaseCard.cardBg.g, exBaseCard.cardBg.b, 0.0) }
+                                    GradientStop { position: 0.52; color: Qt.rgba(exBaseCard.cardBg.r, exBaseCard.cardBg.g, exBaseCard.cardBg.b, 0.0) }
+                                    GradientStop { position: 0.78; color: Qt.rgba(exBaseCard.cardBg.r, exBaseCard.cardBg.g, exBaseCard.cardBg.b, 0.52) }
+                                    GradientStop { position: 1.0; color: Qt.rgba(exBaseCard.cardBg.r, exBaseCard.cardBg.g, exBaseCard.cardBg.b, 0.92) }
                                 }
                             }
 
@@ -3192,9 +3195,9 @@ ColumnLayout {
                                     height: 24
                                     width: exCardLevelRow.implicitWidth + 16
                                     radius: 12
-                                    color: Qt.rgba(0.04, 0.06, 0.08, 0.76)
+                                    color: Qt.rgba(exBaseCard.pillBg.r, exBaseCard.pillBg.g, exBaseCard.pillBg.b, 0.88)
                                     border.width: 1
-                                    border.color: Qt.rgba(exBaseCard.levelBadgeColor.r, exBaseCard.levelBadgeColor.g, exBaseCard.levelBadgeColor.b, 0.42)
+                                    border.color: Qt.rgba(exBaseCard.levelBadgeColor.r, exBaseCard.levelBadgeColor.g, exBaseCard.levelBadgeColor.b, 0.44)
 
                                     RowLayout {
                                         id: exCardLevelRow
@@ -3212,7 +3215,9 @@ ColumnLayout {
                                             text: exBaseCard.levelBadgeText
                                             font.pixelSize: 10
                                             font.weight: Font.Bold
-                                            color: Qt.lighter(exBaseCard.levelBadgeColor, 1.18)
+                                            color: exBaseCard.isDarkCard
+                                                ? Qt.lighter(exBaseCard.levelBadgeColor, 1.18)
+                                                : Qt.darker(exBaseCard.levelBadgeColor, 1.32)
                                         }
                                     }
                                 }
@@ -3227,18 +3232,20 @@ ColumnLayout {
                                     height: 28
                                     radius: 14
                                     color: exBaseCard.exDemoPlaying
-                                        ? Qt.rgba(settledColors.colPrimary.r, settledColors.colPrimary.g, settledColors.colPrimary.b, 0.24)
-                                        : Qt.rgba(0.04, 0.06, 0.08, 0.76)
+                                        ? (settledColors ? settledColors.colSecondaryContainer : Appearance.colors.colSecondaryContainer)
+                                        : Qt.rgba(exBaseCard.pillBg.r, exBaseCard.pillBg.g, exBaseCard.pillBg.b, 0.88)
                                     border.width: 1
                                     border.color: exBaseCard.exDemoPlaying
                                         ? Qt.rgba(settledColors.colPrimary.r, settledColors.colPrimary.g, settledColors.colPrimary.b, 0.62)
-                                        : Qt.rgba(1, 1, 1, 0.16)
+                                        : (settledColors ? settledColors.colLayer0Border : Appearance.colors.colLayer0Border)
 
                                     MaterialSymbol {
                                         anchors.centerIn: parent
                                         text: exBaseCard.exDemoPlaying ? "pause" : "play_arrow"
                                         iconSize: 16
-                                        color: exBaseCard.exDemoPlaying ? settledColors.colPrimary : "#f5f7fa"
+                                        color: exBaseCard.exDemoPlaying
+                                            ? settledColors.colPrimary
+                                            : (settledColors ? settledColors.colOnLayer1 : Appearance.colors.colOnLayer1)
                                     }
                                 }
                             }
@@ -3256,7 +3263,7 @@ ColumnLayout {
                                     text: String(baseCardDelegate.modelData.title ?? "")
                                     font.pixelSize: 15
                                     font.weight: Font.ExtraBold
-                                    color: "#f5f7fa"
+                                    color: settledColors ? settledColors.colOnLayer0 : Appearance.colors.colOnLayer0
                                     wrapMode: Text.WordWrap
                                     elide: Text.ElideRight
                                     maximumLineCount: 2
@@ -3281,7 +3288,7 @@ ColumnLayout {
                                             text: exBaseCard.primaryMuscleText
                                             font.pixelSize: 11
                                             font.weight: Font.DemiBold
-                                            color: Qt.rgba(0.89, 0.93, 0.96, 0.86)
+                                            color: settledColors ? settledColors.colOnLayer1 : Appearance.colors.colOnLayer1
                                             elide: Text.ElideRight
                                         }
                                     }
@@ -3301,7 +3308,7 @@ ColumnLayout {
                                             text: exBaseCard.equipmentText
                                             font.pixelSize: 11
                                             font.weight: Font.DemiBold
-                                            color: Qt.rgba(0.89, 0.93, 0.96, 0.86)
+                                            color: settledColors ? settledColors.colOnLayer1 : Appearance.colors.colOnLayer1
                                             elide: Text.ElideRight
                                         }
                                     }
@@ -3329,7 +3336,7 @@ ColumnLayout {
                                 text: String(baseCardDelegate.modelData.title ?? "")
                                 font.pixelSize: 13
                                 font.weight: Font.Bold
-                                color: "#eef3f6"
+                                color: settledColors ? settledColors.colOnLayer0 : Appearance.colors.colOnLayer0
                                 elide: Text.ElideRight
                             }
                             Repeater {
@@ -3343,7 +3350,7 @@ ColumnLayout {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     StyledText { Layout.preferredWidth: 68; text: modelData.k; font.family: Appearance.font.family.monospace; font.pixelSize: 9; font.weight: Font.Bold; color: settledColors.colPrimary }
-                                    StyledText { Layout.fillWidth: true; text: modelData.v; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: "#dde5ea"; elide: Text.ElideRight }
+                                    StyledText { Layout.fillWidth: true; text: modelData.v; font.family: Appearance.font.family.monospace; font.pixelSize: 9; color: settledColors ? settledColors.colOnLayer1 : Appearance.colors.colOnLayer1; elide: Text.ElideRight }
                                 }
                             }
                             StyledText {
@@ -3351,7 +3358,7 @@ ColumnLayout {
                                 Layout.fillHeight: true
                                 text: String(baseCardDelegate.modelData.plot || "Click to open Movement Library exercise view...")
                                 font.pixelSize: 9
-                                color: "#c0c8d6"
+                                color: settledColors ? settledColors.colSubtext : Appearance.colors.colSubtext
                                 wrapMode: Text.WordWrap
                                 elide: Text.ElideRight
                             }
@@ -4359,12 +4366,57 @@ ColumnLayout {
             if (!isFinanceLedger)
                 return [];
             const fs = root.nexus?.financeSummary ?? {};
-            if (collectionViewRoot.financeSubTab === "accounts")
-                return fs.accounts ?? [];
-            if (collectionViewRoot.financeSubTab === "subscriptions")
-                return fs.subscriptions ?? [];
-            return fs.transactions ?? [];
+            const tab = collectionViewRoot.financeSubTab;
+            let raw = [];
+            if (tab === "accounts")
+                raw = Array.isArray(fs.accounts) ? fs.accounts : [];
+            else if (tab === "subscriptions")
+                raw = Array.isArray(fs.subscriptions) ? fs.subscriptions : [];
+            else if (tab === "all")
+                raw = []
+                    .concat(Array.isArray(fs.transactions) ? fs.transactions : [])
+                    .concat(Array.isArray(fs.accounts) ? fs.accounts : [])
+                    .concat(Array.isArray(fs.subscriptions) ? fs.subscriptions : []);
+            else
+                raw = Array.isArray(fs.transactions) ? fs.transactions : [];
+            const q = String(root.nexus?.collectionFilterQuery ?? "").trim().toLowerCase();
+            if (!q)
+                return raw;
+            return raw.filter(it => {
+                const hay = (
+                    String(it?.title ?? it?.name ?? "") + " " +
+                    String(it?.description ?? "") + " " +
+                    String(it?.merchant ?? "") + " " +
+                    String(it?.account ?? "") + " " +
+                    String(it?.category ?? "") + " " +
+                    String(it?.date ?? "") + " " +
+                    String(it?.txType ?? it?.type ?? "") + " " +
+                    String(it?.cycle ?? "") + " " +
+                    String(it?.status ?? "") + " " +
+                    String(it?.kind ?? "") + " " +
+                    String(it?.amount ?? it?.balance ?? "")
+                ).toLowerCase();
+                return hay.indexOf(q) !== -1;
+            });
         }
+        readonly property bool _hasFinanceLedgerSource: {
+            if (!isFinanceLedger)
+                return false;
+            const fs = root.nexus?.financeSummary ?? {};
+            const tab = collectionViewRoot.financeSubTab;
+            if (tab === "accounts")
+                return Array.isArray(fs.accounts) && fs.accounts.length > 0;
+            if (tab === "subscriptions")
+                return Array.isArray(fs.subscriptions) && fs.subscriptions.length > 0;
+            if (tab === "all")
+                return (Array.isArray(fs.transactions) && fs.transactions.length > 0)
+                    || (Array.isArray(fs.accounts) && fs.accounts.length > 0)
+                    || (Array.isArray(fs.subscriptions) && fs.subscriptions.length > 0);
+            return Array.isArray(fs.transactions) && fs.transactions.length > 0;
+        }
+        readonly property var tableRows: _hasFinanceLedgerSource
+            ? financeRows
+            : collectionViewRoot.filteredCollectionItems
 
         ColumnLayout {
             anchors.fill: parent
@@ -4452,9 +4504,7 @@ ColumnLayout {
                 cacheBuffer: 480
                 model: (!collectionViewRoot.visible || collectionViewRoot.viewMode !== "table")
                     ? []
-                    : (basesTableViewContainer.isFinanceLedger && basesTableViewContainer.financeRows.length > 0
-                        ? basesTableViewContainer.financeRows
-                        : collectionViewRoot.filteredCollectionItems)
+                    : basesTableViewContainer.tableRows
                 delegate: Rectangle {
                     id: tableRowDel
                     required property var modelData
@@ -4567,7 +4617,7 @@ ColumnLayout {
                     anchors.rightMargin: 12
                     spacing: 16
                     StyledText {
-                        text: "COUNT  " + String(collectionViewRoot.filteredCollectionItems.length)
+                        text: "COUNT  " + String(basesTableViewContainer.tableRows.length)
                         font.family: Appearance.font.family.monospace
                         font.pixelSize: 10
                         font.weight: Font.Bold

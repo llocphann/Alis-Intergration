@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
@@ -48,7 +49,7 @@ Rectangle {
     property color mutedColor: Appearance.colors.colSubtext
     property color accentColor: Appearance.colors.colPrimary
     property color primaryColor: root.accentColor
-    property color secondaryColor: ColorUtils.mix(root.accentColor, root.mutedColor, 0.55)
+    property color secondaryColor: Qt.tint(Qt.color("#e0af68"), Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.16))
     property color toggledTextColor: Appearance.colors.colOnSecondaryContainer
     property color activePinColor: ColorUtils.mix(Appearance.colors.colError ?? "#e05c4e", Appearance.colors.colPrimary, 0.35)
     property color borderColor: ColorUtils.transparentize(Appearance.colors.colOutlineVariant, 0.55)
@@ -180,8 +181,8 @@ Rectangle {
         ? Math.max(1, Number(root._activeDemo3dEntry?.frames) || (root._sheetCols * root._sheetRows))
         : 12
     readonly property int _sheetFrameMs: root.usingDemo3dSheet
-        ? Math.max(60, Number(root._activeDemo3dEntry?.frameMs) || 115)
-        : 115
+        ? Math.max(32, Number(root._activeDemo3dEntry?.frameMs) || 58)
+        : 58
     readonly property int _activeSheetFrameIdx: {
         if (!root.usingDemo3dSheet)
             return 0
@@ -199,12 +200,8 @@ Rectangle {
     }
     readonly property int _sheetCol: root._activeSheetFrameIdx % root._sheetCols
     readonly property int _sheetRow: root._atlasRowOffset + Math.floor(root._activeSheetFrameIdx / root._sheetCols)
-    readonly property vector4d _maskTileVec: Qt.vector4d(
-        root._sheetCol,
-        root._sheetRow,
-        root._atlasCols,
-        root._atlasRows
-    )
+    // demo3dMaskSource crops directly to the active tile (768x600 = 1.8 MB instead of 3072x7200 = 88.5 MB FBO).
+    readonly property vector4d _maskTileVec: Qt.vector4d(0, 0, 1, 1)
     readonly property bool _shaderSupported: GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Null
     readonly property var _maskOrder: (root.demo3dManifest && Array.isArray(root.demo3dManifest.maskOrder))
         ? root.demo3dManifest.maskOrder
@@ -280,14 +277,45 @@ Rectangle {
         out.activeCount = pIds.length + sIds.length
         return out
     }
-    readonly property bool _sheetReady: root.usingDemo3dSheet
-        && demo3dBeautySheetImg.status === Image.Ready
-        && String(demo3dBeautySheetImg.source) === root._sheetUrl
+    readonly property bool _ancestorsVisible: {
+        let p = root.parent
+        for (let i = 0; i < 16 && p; ++i) {
+            if (p.visible === false)
+                return false
+            p = p.parent
+        }
+        return true
+    }
+    readonly property bool _effectivelyVisible: root.visible
+        && (root.Window.window?.visible ?? true)
+        && root._ancestorsVisible
+    readonly property real _beautyDecodeScale: root.width > 520 ? 0.80 : 0.625
+    property bool _shaderUpdateQueued: false
+
+    function _scheduleDemoShaderSources(): void {
+        if (!root._effectivelyVisible || !root._shaderSupported || !root._sheetReady || root._shaderUpdateQueued)
+            return
+        root._shaderUpdateQueued = true
+        Qt.callLater(() => {
+            root._shaderUpdateQueued = false
+            if (!root._effectivelyVisible || !root._shaderSupported || !root._sheetReady)
+                return
+            if (demo3dBeautySource.sourceItem)
+                demo3dBeautySource.scheduleUpdate()
+            if (root._tintShaderActive && demo3dMaskSource.sourceItem)
+                demo3dMaskSource.scheduleUpdate()
+        })
+    }
+
+    readonly property bool _sheetReady: root.usingDemo3dSheet && (root._shaderSupported
+        ? (demo3dBeautySheetImg.status === Image.Ready && String(demo3dBeautySheetImg.source) === root._sheetUrl)
+        : (demo3dFallbackImg.status === Image.Ready && String(demo3dFallbackImg.source) === root._sheetUrl))
     readonly property bool _maskReady: root.usingDemo3dSheet
         && root._maskSheetUrl.length > 0
         && demo3dMaskSheetImg.status === Image.Ready
         && String(demo3dMaskSheetImg.source) === root._maskSheetUrl
     readonly property bool _tintShaderActive: root._shaderSupported
+        && root._effectivelyVisible
         && root._sheetReady
         && root._maskReady
         && root._slotVecs.activeCount > 0
@@ -406,8 +434,21 @@ Rectangle {
     onEffectiveAnchorsDataChanged: if (visible) demoCanvas.requestPaint()
     on_NormalizedGenderChanged: if (visible) demoCanvas.requestPaint()
     on_ActiveSheetFrameIdxChanged: {
+        root._scheduleDemoShaderSources()
         if (visible && root.showCues && root.usingDemo3dSheet && Array.isArray(root._activeFrameAnchors))
             demoCanvas.requestPaint()
+    }
+    on_TintShaderActiveChanged: root._scheduleDemoShaderSources()
+    on_SheetReadyChanged: root._scheduleDemoShaderSources()
+    on_MaskReadyChanged: root._scheduleDemoShaderSources()
+    on_SheetUrlChanged: root._scheduleDemoShaderSources()
+    on_AtlasRowOffsetChanged: root._scheduleDemoShaderSources()
+    on_MaskSheetUrlChanged: root._scheduleDemoShaderSources()
+    on_BeautyDecodeScaleChanged: root._scheduleDemoShaderSources()
+    on_SlotVecsChanged: root._scheduleDemoShaderSources()
+    on_EffectivelyVisibleChanged: {
+        if (root._effectivelyVisible)
+            root._scheduleDemoShaderSources()
     }
     on_SheetRectChanged: if (visible) demoCanvas.requestPaint()
 
@@ -444,58 +485,55 @@ Rectangle {
         id: demo3dSheetTimer
         interval: root._sheetFrameMs
         repeat: true
-        running: root.visible && root.effectivePlaying && root.usingDemo3dSheet
+        running: root._effectivelyVisible
+            && Appearance.animationsEnabled
+            && !GlobalStates.screenLocked
+            && root.effectivePlaying
+            && root.usingDemo3dSheet
         onTriggered: {
             root._demo3dFrameIdx = (root._demo3dFrameIdx + 1) % root._sheetFrames
         }
     }
 
-    // Hidden full-res beauty & mask sprite sheets feeding live BodyMuscleTint.frag.qsb
+    // Hidden bounded-res beauty & mask sprite sheets feeding live BodyMuscleTint.frag.qsb
     Image {
         id: demo3dBeautySheetImg
         visible: false
-        source: root._sheetUrl
+        source: (root._effectivelyVisible && root._shaderSupported) ? root._sheetUrl : ""
         width: root._atlasCols * root._sheetTileW
         height: root._atlasRows * root._sheetTileH
         asynchronous: true
-        cache: true
+        cache: false
         smooth: true
-        mipmap: true
-        sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
+        mipmap: false
+        sourceSize: Qt.size(
+            Math.max(1, Math.round(root._atlasCols * root._sheetTileW * root._beautyDecodeScale)),
+            Math.max(1, Math.round(root._atlasRows * root._sheetTileH * root._beautyDecodeScale))
+        )
         onStatusChanged: {
-            if (status === Image.Ready && root.visible)
-                demoCanvas.requestPaint()
+            if (status === Image.Ready) {
+                root._scheduleDemoShaderSources()
+                if (root.visible)
+                    demoCanvas.requestPaint()
+            }
         }
     }
 
     Image {
         id: demo3dMaskSheetImg
         visible: false
-        source: root._maskSheetUrl
+        source: (root._effectivelyVisible && root._shaderSupported && root._slotVecs.activeCount > 0) ? root._maskSheetUrl : ""
         width: root._atlasCols * root._sheetMaskTileW
         height: root._atlasRows * root._sheetMaskTileH
         smooth: false
         mipmap: false
         asynchronous: true
-        cache: true
+        cache: false
         sourceSize: Qt.size(root._atlasCols * root._sheetMaskTileW, root._atlasRows * root._sheetMaskTileH)
-    }
-
-    ShaderEffectSource {
-        id: demo3dBeautySource
-        visible: false
-        hideSource: true
-        smooth: true
-        mipmap: true
-        live: root._tintShaderActive
-        textureSize: Qt.size(root._sheetTileW, root._sheetTileH)
-        sourceItem: root._tintShaderActive ? demo3dBeautySheetImg : null
-        sourceRect: Qt.rect(
-            root._sheetCol * root._sheetTileW,
-            root._sheetRow * root._sheetTileH,
-            root._sheetTileW,
-            root._sheetTileH
-        )
+        onStatusChanged: {
+            if (status === Image.Ready)
+                root._scheduleDemoShaderSources()
+        }
     }
 
     ShaderEffectSource {
@@ -504,9 +542,15 @@ Rectangle {
         hideSource: true
         smooth: false
         mipmap: false
-        live: root._tintShaderActive
-        textureSize: Qt.size(root._atlasCols * root._sheetMaskTileW, root._atlasRows * root._sheetMaskTileH)
+        live: false
+        textureSize: Qt.size(root._sheetMaskTileW, root._sheetMaskTileH)
         sourceItem: root._tintShaderActive ? demo3dMaskSheetImg : null
+        sourceRect: Qt.rect(
+            root._sheetCol * root._sheetMaskTileW,
+            root._sheetRow * root._sheetMaskTileH,
+            root._sheetMaskTileW,
+            root._sheetMaskTileH
+        )
     }
 
     ColumnLayout {
@@ -622,7 +666,7 @@ Rectangle {
             Layout.fillHeight: true
             Layout.minimumHeight: 112
 
-            // 3D Sprite Sheet fallback renderer (software backend or while mask loads)
+            // Software-backend 3D Sprite Sheet fallback renderer (strictly inactive on GPU backend)
             Item {
                 id: demo3dFallbackTile
                 objectName: "exerciseDemo3dSpriteTile"
@@ -631,20 +675,54 @@ Rectangle {
                 width: root._sheetRect.w
                 height: root._sheetRect.h
                 clip: true
-                visible: root.usingDemo3dSheet && !root._tintShaderActive && root._sheetReady
+                visible: root.usingDemo3dSheet && !root._shaderSupported && root._effectivelyVisible
 
                 Image {
+                    id: demo3dFallbackImg
                     x: -root._sheetCol * root._sheetRect.w
                     y: -root._sheetRow * root._sheetRect.h
                     width: root._sheetRect.w * root._atlasCols
                     height: root._sheetRect.h * root._atlasRows
+                    opacity: root._sheetReady ? 1 : 0
                     source: demo3dFallbackTile.visible ? root._sheetUrl : ""
                     asynchronous: true
-                    cache: true
+                    cache: false
                     smooth: true
-                    mipmap: true
-                    sourceSize: Qt.size(root._atlasCols * root._sheetTileW, root._atlasRows * root._sheetTileH)
+                    mipmap: false
+                    sourceSize: Qt.size(
+                        Math.max(1, Math.round(root._atlasCols * root._sheetTileW * root._beautyDecodeScale)),
+                        Math.max(1, Math.round(root._atlasRows * root._sheetTileH * root._beautyDecodeScale))
+                    )
+                    onStatusChanged: {
+                        if (status === Image.Ready && root.visible)
+                            demoCanvas.requestPaint()
+                    }
                 }
+            }
+
+            // GPU beauty tile provider (also renders untinted view directly when mask is absent or inactive)
+            ShaderEffectSource {
+                id: demo3dBeautySource
+                x: root._sheetRect.x
+                y: root._sheetRect.y
+                width: root._sheetRect.w
+                height: root._sheetRect.h
+                visible: root.usingDemo3dSheet && root._shaderSupported && !root._tintShaderActive && root._sheetReady
+                hideSource: true
+                smooth: true
+                mipmap: false
+                live: false
+                textureSize: Qt.size(
+                    Math.max(1, Math.round(root._sheetTileW * root._beautyDecodeScale)),
+                    Math.max(1, Math.round(root._sheetTileH * root._beautyDecodeScale))
+                )
+                sourceItem: (root._effectivelyVisible && root._shaderSupported && root._sheetReady) ? demo3dBeautySheetImg : null
+                sourceRect: Qt.rect(
+                    root._sheetCol * root._sheetTileW,
+                    root._sheetRow * root._sheetTileH,
+                    root._sheetTileW,
+                    root._sheetTileH
+                )
             }
 
             // 3D Sprite Sheet live GPU shader renderer with theme-matched Primary & Secondary muscle tinting
@@ -670,9 +748,10 @@ Rectangle {
                     1.0 / root._sheetMaskTileW,
                     1.0 / root._sheetMaskTileH,
                     0.78,
-                    0.08
+                    0.0
                 )
                 readonly property vector4d maskTile: root._maskTileVec
+                readonly property vector4d idleAnim: Qt.vector4d(0, 0, 0, 1)
             }
 
             // Interactive Step Cue Overlay Canvas (pins, leader lines & directional arrow over 3D Demo)

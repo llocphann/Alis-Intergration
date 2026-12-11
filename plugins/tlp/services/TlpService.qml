@@ -11,12 +11,19 @@ Item {
     property bool _live: true
     Component.onDestruction: {
         root._live = false
+        if (dischargeProcess.running) {
+            try { Quickshell.execDetached(["/usr/bin/pkexec", root.helperPath, "--discharge-cancel"]) } catch (_) {}
+        }
         for (const p of [detector, applyProcess]) {
+            try { if (p && p.running) p.running = false } catch (_) {}
+        }
+        for (const p of [dischargeProcess, cancelDischargeProcess]) {
             try { if (p && p.running) p.running = false } catch (_) {}
         }
         for (const t of [detectorTimeout, applyTimeout, pollTimer]) {
             try { if (t && t.running) t.stop() } catch (_) {}
         }
+        try { if (dischargePollTimer && dischargePollTimer.running) dischargePollTimer.stop() } catch (_) {}
     }
     property string helperPath: "/usr/libexec/alis-battery-charge-limit"
     readonly property string packagedHelperPath: decodeURIComponent(String(Qt.resolvedUrl("../assets/helpers/alis-battery-charge-limit")).replace(/^file:\/\//, ""))
@@ -41,6 +48,10 @@ Item {
     property string configBattery: ""
     property string managedBattery: ""
     property int managedLimit: -1
+    property bool forceDischargeSupported: false
+    property bool forceDischargeActive: false
+    property int dischargeTarget: -1
+    readonly property bool dischargingToLimit: dischargeProcess.running || root.forceDischargeActive
     property bool busy: false
 
     // Config.revision makes nested JsonAdapter writes observable here.
@@ -85,6 +96,8 @@ Item {
         root.configBattery = ""
         root.managedBattery = ""
         root.managedLimit = -1
+        root.forceDischargeSupported = false
+        root.forceDischargeActive = false
     }
 
     function _detect(): void {
@@ -95,6 +108,8 @@ Item {
     }
 
     function refresh(): void {
+        if (!root._live)
+            return
         if (detector.running) {
             root._redetectAfterCurrent = true
             return
@@ -139,6 +154,8 @@ Item {
     }
 
     function _parseStatus(line: string): void {
+        if (!root._live)
+            return
         let data
         try {
             data = JSON.parse(String(line ?? "").trim())
@@ -174,6 +191,8 @@ Item {
         root.managedBattery = String(data.managedBattery ?? "")
         root.managedLimit = root._numberOr(data.managedLimit, -1)
         root.managed = data.managed === true
+        root.forceDischargeSupported = data.forceDischargeSupported === true
+        root.forceDischargeActive = data.forceDischargeActive === true
         root._statusSeen = true
     }
 
@@ -220,11 +239,32 @@ Item {
         }
 
         root._reconcileAfterDetect = false
+        if (!root.enabled)
+            root.dischargeTarget = -1
         root.busy = true
         applyProcess.command = root.enabled
             ? ["/usr/bin/pkexec", root.helperPath, "--set", String(root.effectiveRequestedLimit)]
             : ["/usr/bin/pkexec", root.helperPath, "--disable"]
         applyProcess.running = true
+    }
+
+    function startDischargeToLimit(target: int): void {
+        if (!root._live || !root.forceDischargeSupported || root.busy || dischargeProcess.running || cancelDischargeProcess.running)
+            return
+        const clamped = Math.max(1, Math.min(99, Math.round(Number(target) || 80)))
+        root.dischargeTarget = clamped
+        dischargeProcess.command = ["/usr/bin/pkexec", root.helperPath, "--discharge-to", String(clamped)]
+        dischargeProcess.running = true
+    }
+
+    function stopDischargeToLimit(): void {
+        if (!root._live)
+            return
+        root.dischargeTarget = -1
+        if ((!root.forceDischargeActive && !dischargeProcess.running) || cancelDischargeProcess.running)
+            return
+        cancelDischargeProcess.command = ["/usr/bin/pkexec", root.helperPath, "--discharge-cancel"]
+        cancelDischargeProcess.running = true
     }
 
     property string _lastChargeConfigSignature: ""
@@ -373,7 +413,7 @@ Item {
             applyTimeout.stop()
             root.busy = false
             console.warn("[TLP] Failed to start privileged battery charge policy helper")
-            root._detect()
+            root.refresh()
         }
 
         onStarted: {
@@ -395,7 +435,7 @@ Item {
                 root._log("[TLP] Battery charge policy applied")
 
             // Re-read status after mutation; preserve any queued reconciliation.
-            root._detect()
+            root.refresh()
         }
     }
 
@@ -408,6 +448,54 @@ Item {
                 return
             applyProcess.timedOut = true
             applyProcess.running = false
+        }
+    }
+
+    Process {
+        id: dischargeProcess
+        property bool startObserved: false
+        onRunningChanged: {
+            if (dischargeProcess.running) {
+                dischargeProcess.startObserved = false
+                return
+            }
+            if (!root._live || dischargeProcess.startObserved)
+                return
+            root.dischargeTarget = -1
+            console.warn("[TLP] Failed to start supervised battery discharge helper")
+            root.refresh()
+        }
+        onStarted: dischargeProcess.startObserved = true
+        onExited: (exitCode, exitStatus) => {
+            if (!root._live)
+                return
+            root.dischargeTarget = -1
+            if (exitCode !== 0)
+                console.warn("[TLP] Supervised battery discharge exited with code " + exitCode)
+            root.refresh()
+        }
+    }
+
+    Process {
+        id: cancelDischargeProcess
+        property bool startObserved: false
+        onRunningChanged: {
+            if (cancelDischargeProcess.running) {
+                cancelDischargeProcess.startObserved = false
+                return
+            }
+            if (!root._live || cancelDischargeProcess.startObserved)
+                return
+            root.dischargeTarget = -1
+            console.warn("[TLP] Failed to start cancel battery discharge helper")
+            root.refresh()
+        }
+        onStarted: cancelDischargeProcess.startObserved = true
+        onExited: (exitCode, exitStatus) => {
+            if (!root._live)
+                return
+            root.dischargeTarget = -1
+            root.refresh()
         }
     }
 
@@ -428,5 +516,13 @@ Item {
         // charge-limit policy, or while an apply operation is in flight.
         running: root.enabled || root.managed || root.busy
         onTriggered: root._detect()
+    }
+
+    Timer {
+        id: dischargePollTimer
+        interval: 5000
+        repeat: true
+        running: root.dischargingToLimit
+        onTriggered: root.refresh()
     }
 }

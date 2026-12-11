@@ -11,3 +11,4 @@ AlisFilesDiskUsageModal 1.0 AlisFilesDiskUsageModal.qml
 AlisFilesDuplicateFinderModal 1.0 AlisFilesDuplicateFinderModal.qml
 AlisFilesOcrModal 1.0 AlisFilesOcrModal.qml
 AlisFilesOpenWithModal 1.0 AlisFilesOpenWithModal.qml
+AlisFilesPortalBar 1.0 AlisFilesPortalBar.qml

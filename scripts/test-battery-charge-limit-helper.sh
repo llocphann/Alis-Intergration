@@ -256,6 +256,18 @@ reset_case() {
     test_runtime_available=1
     test_probe_rc=0
     test_config_probe_rc=0
+    test_discharge_method=natacpi
+    test_charge_behaviour=""
+
+    power_supply_root="$case_dir/sys/class/power_supply"
+    discharge_lock="$case_dir/discharge.lock"
+    discharge_pid_file="$case_dir/discharge.pid"
+    discharge_poll_interval=0.05
+    mkdir -p "$power_supply_root/$test_config_battery" "$power_supply_root/AC"
+    printf 'Not charging\n' > "$power_supply_root/$test_config_battery/status"
+    printf '90\n' > "$power_supply_root/$test_config_battery/capacity"
+    printf '[auto] inhibit-charge force-discharge\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+    printf '1\n' > "$power_supply_root/AC/online"
 
     state_start="$case_dir/current-start"
     state_stop="$case_dir/current-stop"
@@ -304,6 +316,14 @@ run_probe() {
         printf 'current_stop=%s\n' "$(cat "$state_stop")"
         printf 'start_values=%s\n' "$test_start_values"
         printf 'stop_values=%s\n' "$test_stop_values"
+        printf 'discharge_method=%s\n' "$test_discharge_method"
+        if [ -n "$test_charge_behaviour" ]; then
+            printf 'charge_behaviour=%s\n' "$test_charge_behaviour"
+        elif [ -r "$power_supply_root/$test_config_battery/charge_behaviour" ]; then
+            printf 'charge_behaviour=%s\n' "$(cat "$power_supply_root/$test_config_battery/charge_behaviour")"
+        else
+            printf 'charge_behaviour=\n'
+        fi
     fi
 }
 
@@ -1135,6 +1155,275 @@ test_tlp_settings_boost_transition_reapplies_freq_limits() {
         '0->1 boost transition with scaling frequency limits must re-run tlp start once'
 }
 
+test_status_reports_force_discharge_support_and_idle_state() {
+    local output
+    reset_case
+
+    output=$(status) || fail 'status should succeed when force-discharge is available'
+    printf '%s\n' "$output" | jq -e '
+        .forceDischargeSupported == true
+        and .forceDischargeActive == false
+    ' >/dev/null || fail "status should report forceDischargeSupported=true and forceDischargeActive=false (got: $output)"
+}
+
+test_status_reports_force_discharge_active_when_selected() {
+    local output
+    reset_case
+    printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+
+    output=$(status) || fail 'status should succeed while force-discharge is active'
+    printf '%s\n' "$output" | jq -e '
+        .forceDischargeSupported == true
+        and .forceDischargeActive == true
+    ' >/dev/null || fail "status should report forceDischargeActive=true when [force-discharge] is active (got: $output)"
+}
+
+test_discharge_to_limit_validates_guards_and_reaches_target() {
+    local rc=0 sim_pid=""
+    reset_case
+
+    ( discharge_to_limit 0 2>/dev/null ) && rc=0 || rc=$?
+    assert_eq 2 "$rc" 'discharge_to_limit must reject 0 with exit code 2'
+
+    ( discharge_to_limit 100 2>/dev/null ) && rc=0 || rc=$?
+    assert_eq 2 "$rc" 'discharge_to_limit must reject 100 with exit code 2'
+
+    ( discharge_to_limit abc 2>/dev/null ) && rc=0 || rc=$?
+    assert_eq 2 "$rc" 'discharge_to_limit must reject non-numeric target with exit code 2'
+
+    printf '0\n' > "$power_supply_root/AC/online"
+    ( discharge_to_limit 80 2>/dev/null ) && rc=0 || rc=$?
+    assert_eq 1 "$rc" 'discharge_to_limit must refuse to run without AC power'
+    printf '1\n' > "$power_supply_root/AC/online"
+
+    printf '15\n' > "$power_supply_root/$test_config_battery/capacity"
+    ( discharge_to_limit 10 2>/dev/null ) && rc=0 || rc=$?
+    assert_eq 1 "$rc" 'discharge_to_limit must enforce the 15% safety floor'
+
+    printf '75\n' > "$power_supply_root/$test_config_battery/capacity"
+    ( discharge_to_limit 80 >/dev/null 2>&1 ) \
+        || fail 'discharge_to_limit should succeed immediately when capacity <= target'
+    assert_contains '[auto]' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'no-op discharge must leave charge_behaviour at auto'
+
+    # Simulate kernel activating [force-discharge], Discharging, then dropping from 88% to 80%
+    printf '88\n' > "$power_supply_root/$test_config_battery/capacity"
+    (
+        i=0
+        while [ "$i" -lt 40 ]; do
+            cb=$(cat "$power_supply_root/$test_config_battery/charge_behaviour" 2>/dev/null || true)
+            if [ "$cb" = "force-discharge" ]; then
+                printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+                printf 'Discharging\n' > "$power_supply_root/$test_config_battery/status"
+                sleep 0.1
+                printf '80\n' > "$power_supply_root/$test_config_battery/capacity"
+                exit 0
+            fi
+            sleep 0.02
+            i=$((i + 1))
+        done
+    ) &
+    sim_pid=$!
+
+    ( discharge_to_limit 80 >/dev/null 2>&1 ) || fail 'discharge_to_limit should stop cleanly once target capacity is reached'
+    wait "$sim_pid" 2>/dev/null || true
+
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'discharge_to_limit must restore auto charge_behaviour upon reaching target'
+    [ ! -e "$discharge_pid_file" ] || fail 'discharge_pid_file must be removed when discharge completes'
+}
+
+test_cancel_active_discharge_stops_supervisor_and_restores_auto() {
+    local sup_pid="" wait_n=0 kernel_sim_pid=""
+    reset_case
+    printf '89\n' > "$power_supply_root/$test_config_battery/capacity"
+    printf 'Discharging\n' > "$power_supply_root/$test_config_battery/status"
+
+    (
+        i=0
+        while [ "$i" -lt 40 ]; do
+            cb=$(cat "$power_supply_root/$test_config_battery/charge_behaviour" 2>/dev/null || true)
+            if [ "$cb" = "force-discharge" ]; then
+                printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+                exit 0
+            fi
+            sleep 0.02
+            i=$((i + 1))
+        done
+    ) &
+    kernel_sim_pid=$!
+
+    sh -c '
+        helper_path=$1
+        power_supply_root=$2
+        discharge_lock=$3
+        discharge_pid_file=$4
+        tlp_bin=$5
+        test_version=$6
+        test_enabled=$7
+        test_plugin=$8
+        test_method=$9
+        test_variant=${10}
+        test_battery=${11}
+        test_config_battery=${12}
+        state_start=${13}
+        state_stop=${14}
+        test_discharge_method=${15}
+        discharge_poll_interval=5
+        . "$helper_path"
+        power_supply_root=$2
+        discharge_lock=$3
+        discharge_pid_file=$4
+        tlp_bin=$5
+        discharge_poll_interval=5
+        find_tlp_runtime() {
+            tlp_lib_dir=/test/tlp-runtime
+            return 0
+        }
+        run_probe() {
+            printf "version=%s\n" "$test_version"
+            printf "enabled=%s\n" "$test_enabled"
+            printf "plugin=%s\n" "$test_plugin"
+            printf "method=%s\n" "$test_method"
+            printf "variant=%s\n" "$test_variant"
+            printf "battery=%s\n" "$test_battery"
+            printf "config_battery=%s\n" "$test_config_battery"
+            printf "current_start=%s\n" "$(cat "$state_start")"
+            printf "current_stop=%s\n" "$(cat "$state_stop")"
+            printf "start_values=\nstop_values=\n"
+            printf "discharge_method=%s\n" "$test_discharge_method"
+            printf "charge_behaviour=%s\n" "$(cat "$power_supply_root/$test_config_battery/charge_behaviour")"
+        }
+        discharge_to_limit 80
+    ' _ \
+        "$helper" "$power_supply_root" "$discharge_lock" "$discharge_pid_file" \
+        "$tlp_bin" "$test_version" "$test_enabled" "$test_plugin" "$test_method" \
+        "$test_variant" "$test_battery" "$test_config_battery" \
+        "$state_start" "$state_stop" "$test_discharge_method" >/dev/null 2>&1 &
+    sup_pid=$!
+
+    while [ "$wait_n" -lt 40 ] && [ ! -s "$discharge_pid_file" ]; do
+        sleep 0.02
+        wait_n=$((wait_n + 1))
+    done
+    [ -s "$discharge_pid_file" ] || fail 'discharge supervisor did not write pid file in time'
+    sleep 0.05
+
+    cancel_active_discharge >/dev/null 2>&1 || fail 'cancel_active_discharge should succeed cleanly'
+    wait "$sup_pid" 2>/dev/null || true
+    wait "$kernel_sim_pid" 2>/dev/null || true
+
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'cancel_active_discharge must reset charge_behaviour back to auto'
+    [ ! -e "$discharge_pid_file" ] || fail 'cancel_active_discharge must remove pid file'
+}
+
+test_set_policy_and_disable_cancel_active_discharge() {
+    reset_case
+    printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+
+    set_policy 80 >/dev/null 2>&1 || fail 'set_policy should cancel active force-discharge and apply'
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'set_policy must reset active [force-discharge] to auto'
+
+    printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+    disable_policy >/dev/null 2>&1 || fail 'disable_policy should cancel active force-discharge and disable'
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'disable_policy must reset active [force-discharge] to auto'
+}
+
+test_system_tlp_conf_preserves_untouched_lines_and_handles_empty_unset() {
+    local managed_out
+    reset_case
+    tlp_settings_config_file="$case_dir/etc/tlp.conf"
+    cat > "$tlp_settings_config_file" <<'EOF'
+# Custom header
+CPU_BOOST_ON_AC=1 # user inline comment
+USB_DENYLIST=""
+CUSTOM_NON_SCHEMA_VAR="keep-me"
+#CPU_BOOST_ON_BAT=0
+EOF
+
+    managed_out=$(tlp_settings_managed_records "$test_version")
+    printf '%s\n' "$managed_out" | grep -Fx "$(printf 'CPU_BOOST_ON_AC\t1')" >/dev/null \
+        || fail "managed_records must strip inline # comments on system tlp.conf (got: $managed_out)"
+    printf '%s\n' "$managed_out" | grep -Fx "$(printf 'USB_DENYLIST\t')" >/dev/null \
+        || fail "managed_records must preserve quoted empty KEY=\"\" (got: $managed_out)"
+
+    tlp_settings_apply --set CPU_BOOST_ON_BAT 1 >/dev/null 2>&1 \
+        || fail 'apply --set on system tlp.conf should succeed'
+    assert_contains 'CPU_BOOST_ON_AC=1 # user inline comment' "$tlp_settings_config_file" \
+        'untouched line with inline # comment must remain byte-for-byte intact'
+    assert_contains 'USB_DENYLIST=""' "$tlp_settings_config_file" \
+        'untouched quoted empty line must remain byte-for-byte intact'
+    assert_contains 'CUSTOM_NON_SCHEMA_VAR="keep-me"' "$tlp_settings_config_file" \
+        'untouched custom line must remain byte-for-byte intact'
+    assert_contains 'CPU_BOOST_ON_BAT="1"' "$tlp_settings_config_file" \
+        'requested --set key must be written'
+
+    tlp_settings_apply --unset USB_DENYLIST >/dev/null 2>&1 \
+        || fail 'explicit --unset on quoted empty KEY="" should succeed'
+    assert_contains '#USB_DENYLIST=""' "$tlp_settings_config_file" \
+        'explicit --unset must comment out quoted empty KEY=""'
+    assert_contains 'CPU_BOOST_ON_AC=1 # user inline comment' "$tlp_settings_config_file" \
+        'untouched line must still remain intact after unset'
+}
+
+test_system_tlp_conf_reset_restores_backup_on_start_failure() {
+    local rc=0
+    reset_case
+    tlp_settings_config_file="$case_dir/etc/tlp.conf"
+    cat > "$tlp_settings_config_file" <<'EOF'
+CPU_BOOST_ON_BAT="1"
+CUSTOM_USER_ONLY="preserve"
+EOF
+    cp "$tlp_settings_config_file" "$case_dir/orig-tlp.conf"
+
+    test_behavior=fail-once
+    ( tlp_settings_reset >/dev/null 2>&1 ) && rc=0 || rc=$?
+    [ "$rc" -ne 0 ] || fail 'tlp_settings_reset must fail when tlp start fails'
+    cmp -s "$case_dir/orig-tlp.conf" "$tlp_settings_config_file" \
+        || fail 'tlp_settings_reset must restore backup /etc/tlp.conf when tlp start fails'
+
+    test_behavior=success
+    tlp_settings_reset >/dev/null 2>&1 || fail 'tlp_settings_reset should succeed when tlp start succeeds'
+    assert_contains '#CPU_BOOST_ON_BAT="1"' "$tlp_settings_config_file" \
+        'reset must comment out managed override'
+    assert_contains 'CUSTOM_USER_ONLY="preserve"' "$tlp_settings_config_file" \
+        'reset must preserve manual non-schema settings'
+}
+
+test_tlp_settings_apply_charge_ops_cancel_active_discharge() {
+    reset_case
+    printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+    tlp_settings_apply --charge-set 80 >/dev/null 2>&1 \
+        || fail 'tlp_settings_apply --charge-set should cancel force-discharge and apply'
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'tlp_settings_apply --charge-set must reset [force-discharge] to auto'
+
+    printf 'auto inhibit-charge [force-discharge]\n' > "$power_supply_root/$test_config_battery/charge_behaviour"
+    tlp_settings_apply --charge-disable >/dev/null 2>&1 \
+        || fail 'tlp_settings_apply --charge-disable should cancel force-discharge and disable'
+    assert_contains 'auto' "$power_supply_root/$test_config_battery/charge_behaviour" \
+        'tlp_settings_apply --charge-disable must reset [force-discharge] to auto'
+}
+
+test_cancel_active_discharge_ignores_unrelated_recycled_pid() {
+    local decoy_pid=""
+    reset_case
+    sleep 30 &
+    decoy_pid=$!
+    printf '%s\n' "$decoy_pid" > "$discharge_pid_file"
+
+    cancel_active_discharge >/dev/null 2>&1 || fail 'cancel_active_discharge should complete cleanly'
+    kill -0 "$decoy_pid" 2>/dev/null || {
+        fail 'cancel_active_discharge must NOT signal an unrelated recycled PID'
+    }
+    kill -TERM "$decoy_pid" 2>/dev/null || true
+    wait "$decoy_pid" 2>/dev/null || true
+    [ ! -e "$discharge_pid_file" ] || fail 'stale pid file must be cleaned up'
+}
+
 run_test() {
     local name=$1
     shift
@@ -1147,7 +1436,7 @@ run_test() {
     fi
 }
 
-printf '1..36\n'
+printf '1..45\n'
 run_test 'status uses TLP plugin metadata' test_status_uses_tlp_plugin_metadata
 run_test 'generic plugin fails closed' test_generic_plugin_fails_closed
 run_test 'unsupported TLP version fails closed' test_unsupported_tlp_version_fails_closed
@@ -1184,3 +1473,12 @@ run_test 'TLP resume preserves persistent Alis policies' test_tlp_resume_preserv
 run_test 'post-resume hardware drift is repaired transactionally' test_post_resume_hardware_drift_is_repaired_transactionally
 run_test 'disabled policy stays absent across runtime events' test_disabled_policy_stays_absent_across_runtime_events
 run_test 'TLP settings boost 0->1 transition re-applies scaling frequency limits' test_tlp_settings_boost_transition_reapplies_freq_limits
+run_test 'status reports force-discharge support and idle state' test_status_reports_force_discharge_support_and_idle_state
+run_test 'status reports force-discharge active when [force-discharge] is selected' test_status_reports_force_discharge_active_when_selected
+run_test 'discharge_to_limit validates bounds/AC/floor and restores auto on target' test_discharge_to_limit_validates_guards_and_reaches_target
+run_test 'cancel_active_discharge stops running supervisor and restores auto' test_cancel_active_discharge_stops_supervisor_and_restores_auto
+run_test 'set_policy and disable_policy cancel active force-discharge' test_set_policy_and_disable_cancel_active_discharge
+run_test 'system tlp.conf preserves untouched lines and honors empty unset' test_system_tlp_conf_preserves_untouched_lines_and_handles_empty_unset
+run_test 'system tlp.conf reset restores backup on tlp start failure' test_system_tlp_conf_reset_restores_backup_on_start_failure
+run_test 'tlp_settings_apply charge ops cancel active force-discharge' test_tlp_settings_apply_charge_ops_cancel_active_discharge
+run_test 'cancel_active_discharge ignores unrelated recycled PID' test_cancel_active_discharge_ignores_unrelated_recycled_pid

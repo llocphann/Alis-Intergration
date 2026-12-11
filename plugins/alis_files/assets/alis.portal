@@ -1,0 +1,5 @@
+# X-Alis-Managed=true
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.alis
+Interfaces=org.freedesktop.impl.portal.FileChooser;
+UseIn=niri;

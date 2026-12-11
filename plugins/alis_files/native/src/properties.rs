@@ -132,15 +132,19 @@ fn resolve_mime_and_apps(path: &Path, is_dir: bool) -> (String, String, Option<S
         );
     }
 
-    let sample = fs::File::open(path)
-        .ok()
-        .map(|mut f| {
-            let mut buf = vec![0u8; 4096];
-            let n = f.read(&mut buf).unwrap_or(0);
-            buf.truncate(n);
-            buf
-        })
-        .unwrap_or_default();
+    let sample = if fs::metadata(path).is_ok_and(|m| m.file_type().is_file()) {
+        fs::File::open(path)
+            .ok()
+            .map(|mut f| {
+                let mut buf = vec![0u8; 4096];
+                let n = f.read(&mut buf).unwrap_or(0);
+                buf.truncate(n);
+                buf
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     let (ct, _) = gio::content_type_guess(Some(path), sample.as_slice());
     let mime = gio::content_type_get_mime_type(&ct)
@@ -465,10 +469,17 @@ pub fn inspect_item(path: &Path, git_status: Option<String>) -> Result<ItemPrope
 }
 
 pub fn set_mode(path: &Path, mode: u32) -> Result<ItemProperties, String> {
-    let masked = mode & 0o777;
+    let masked = if (mode & 0o7000) != 0 {
+        mode & 0o7777
+    } else {
+        let existing_special = fs::metadata(path)
+            .map(|m| m.mode() & 0o7000)
+            .unwrap_or(0);
+        existing_special | (mode & 0o777)
+    };
     if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(masked)) {
         if crate::fs_ops::is_permission_error(&e) {
-            let oct = format!("{masked:o}");
+            let oct = format!("{masked:04o}");
             crate::fs_ops::run_pkexec(
                 "chmod",
                 &[
@@ -538,6 +549,7 @@ pub fn compute_checksum(path: &Path, algo: &str) -> Result<String, String> {
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .next()
+        .map(|s| s.strip_prefix('\\').unwrap_or(s))
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("Empty digest from {bin}"))
@@ -621,6 +633,28 @@ mod tests {
         let jpg_path = dir.join("rotated.jpg");
         fs::write(&jpg_path, &jpg).unwrap();
         assert_eq!(probe_image_dimensions(&jpg_path).as_deref(), Some("300 × 400 px"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_mode_preserves_special_bits_and_inspect_skips_fifo_open() {
+        let dir = std::env::temp_dir().join(format!("alis-files-r2-props-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let sub = dir.join("sgid_dir");
+        fs::create_dir(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o2750)).unwrap();
+        let updated = set_mode(&sub, 0o700).unwrap();
+        assert_eq!(updated.mode & 0o7777, 0o2700, "setgid bit must be preserved");
+
+        let fifo = dir.join("test.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status();
+        if status.is_ok_and(|s| s.success()) {
+            let props = inspect_item(&fifo, None).unwrap();
+            assert_eq!(props.name, "test.fifo");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

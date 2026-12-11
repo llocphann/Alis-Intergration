@@ -1,0 +1,4 @@
+# X-Alis-Managed=true
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.alis
+Exec=@ALIS_FILES_BIN@ --portal-service

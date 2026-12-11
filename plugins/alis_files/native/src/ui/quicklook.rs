@@ -1,22 +1,35 @@
-use crate::model::{FileEntry, FileKind, format_size, format_time, is_trash_dir};
+use crate::model::{FileEntry, FileKind, format_size, format_time};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type QuickLookIndexCallback = Rc<dyn Fn(&FileEntry)>;
 
 /// Open instant `inir-files`-style Quick Look cinema overlay (`Space`):
 /// dark `#0b0b0d` canvas, minimal 56px header, Left/Right stepping across items in the folder,
-/// multi-page PDF stepping, video/audio playback, and text/code preview.
+/// multi-page document stepping (PDF/DOCX/PPTX/XLSX/ODT/RTF), video/audio playback, and text preview.
+#[allow(dead_code)]
 pub fn open_quicklook_items(
     parent: &gtk4::ApplicationWindow,
     items: Vec<FileEntry>,
     initial_idx: usize,
+    on_index_changed: Option<QuickLookIndexCallback>,
+) {
+    open_quicklook_items_at_page(parent, items, initial_idx, 1, on_index_changed);
+}
+
+pub fn open_quicklook_items_at_page(
+    parent: &gtk4::ApplicationWindow,
+    items: Vec<FileEntry>,
+    initial_idx: usize,
+    initial_doc_page: u32,
     on_index_changed: Option<QuickLookIndexCallback>,
 ) {
     if items.is_empty() {
@@ -69,7 +82,7 @@ pub fn open_quicklook_items(
         let w = win.clone();
         open_btn.connect_clicked(move |_| {
             let entry = &items_c[idx_c.get()];
-            let in_trash = entry.path.parent().is_some_and(is_trash_dir);
+            let in_trash = crate::model::is_in_any_trash(&entry.path);
             if entry.is_executable() && !in_trash {
                 let _ = crate::alis_actions::execute_file(&entry.path);
             } else {
@@ -126,8 +139,11 @@ pub fn open_quicklook_items(
 
     root.append(&overlay);
 
-    let active_video: Rc<std::cell::RefCell<Option<gtk4::Video>>> =
-        Rc::new(std::cell::RefCell::new(None));
+    type DocNavStepSlot = Rc<RefCell<Option<Rc<dyn Fn(i32)>>>>;
+    let active_video: Rc<RefCell<Option<gtk4::Video>>> = Rc::new(RefCell::new(None));
+    let active_doc_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
+    let doc_nav_step: DocNavStepSlot = Rc::new(RefCell::new(None));
+    let initial_page_slot = Rc::new(Cell::new(Some(initial_doc_page.max(1))));
 
     let render_current = {
         let items_c = items_rc.clone();
@@ -138,6 +154,9 @@ pub fn open_quicklook_items(
         let prev_c = prev_item_btn.clone();
         let next_c = next_item_btn.clone();
         let vid_slot = active_video.clone();
+        let cancel_slot = active_doc_cancel.clone();
+        let nav_slot = doc_nav_step.clone();
+        let init_pg = initial_page_slot.clone();
         let w_c = win.clone();
         let open_c = open_btn.clone();
         let cb_opt = on_index_changed.clone();
@@ -145,12 +164,16 @@ pub fn open_quicklook_items(
             if let Some(prev_vid) = vid_slot.borrow_mut().take() {
                 prev_vid.set_file(gtk4::gio::File::NONE);
             }
+            if let Some(prev_cancel) = cancel_slot.borrow_mut().take() {
+                prev_cancel.store(true, Ordering::Relaxed);
+            }
+            *nav_slot.borrow_mut() = None;
             while let Some(child) = body_c.first_child() {
                 body_c.remove(&child);
             }
             let cur_i = idx_c.get().min(items_c.len() - 1);
             let entry = &items_c[cur_i];
-            let exec_ready = entry.is_executable() && !entry.path.parent().is_some_and(is_trash_dir);
+            let exec_ready = entry.is_executable() && !crate::model::is_in_any_trash(&entry.path);
             open_c.set_icon_name(if exec_ready {
                 "media-playback-start-symbolic"
             } else {
@@ -177,17 +200,20 @@ pub fn open_quicklook_items(
             prev_c.set_visible(cur_i > 0);
             next_c.set_visible(cur_i + 1 < items_c.len());
 
-            match entry.kind {
-                FileKind::Image => build_image_preview(&body_c, &entry.path),
-                FileKind::Pdf => build_pdf_preview(&body_c, &entry.path),
-                FileKind::Video | FileKind::Audio => {
-                    let v = build_video_preview(&body_c, &entry.path);
-                    *vid_slot.borrow_mut() = Some(v);
-                }
-                FileKind::Markdown | FileKind::Code | FileKind::Text => {
-                    build_text_preview(&body_c, &entry.path)
-                }
-                _ => build_generic_preview(&body_c, entry),
+            let doc_start_page = init_pg.take().unwrap_or(1);
+
+            if entry.kind == FileKind::Image {
+                build_image_preview(&body_c, &entry.path);
+            } else if crate::doc_preview::supports_document_preview(&entry.path) {
+                let step_fn = build_document_preview(&body_c, &entry.path, doc_start_page, &cancel_slot);
+                *nav_slot.borrow_mut() = Some(step_fn);
+            } else if matches!(entry.kind, FileKind::Video | FileKind::Audio) {
+                let v = build_video_preview(&body_c, &entry.path);
+                *vid_slot.borrow_mut() = Some(v);
+            } else if crate::doc_preview::is_text_snippet_path(&entry.path) {
+                build_text_preview(&body_c, &entry.path);
+            } else {
+                build_generic_preview(&body_c, entry);
             }
         })
     };
@@ -219,15 +245,19 @@ pub fn open_quicklook_items(
     }
     {
         let vid_slot = active_video.clone();
+        let cancel_slot = active_doc_cancel.clone();
         win.connect_close_request(move |_| {
             if let Some(v) = vid_slot.borrow_mut().take() {
                 v.set_file(gtk4::gio::File::NONE);
+            }
+            if let Some(c) = cancel_slot.borrow_mut().take() {
+                c.store(true, Ordering::Relaxed);
             }
             glib::Propagation::Proceed
         });
     }
 
-    // Capture phase keyboard handling: Space/Esc closes, Left/Up & Right/Down step items
+    // Capture phase keyboard handling: Space/Esc closes, Left/Up & Right/Down step items, PageUp/Down/[ / ] step document pages
     let key_ctrl = gtk4::EventControllerKey::new();
     key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
@@ -235,10 +265,27 @@ pub fn open_quicklook_items(
         let idx_c = idx.clone();
         let items_c = items_rc.clone();
         let rc_render = render_current.clone();
+        let nav_c = doc_nav_step.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
             gdk::Key::Escape | gdk::Key::space => {
                 w.close();
                 glib::Propagation::Stop
+            }
+            gdk::Key::Page_Up | gdk::Key::bracketleft => {
+                if let Some(ref step_fn) = *nav_c.borrow() {
+                    step_fn(-1);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::Page_Down | gdk::Key::bracketright => {
+                if let Some(ref step_fn) = *nav_c.borrow() {
+                    step_fn(1);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
             }
             gdk::Key::Left | gdk::Key::Up => {
                 let cur = idx_c.get();
@@ -258,7 +305,12 @@ pub fn open_quicklook_items(
             }
             gdk::Key::Return | gdk::Key::KP_Enter => {
                 let entry = &items_c[idx_c.get()];
-                let _ = crate::alis_actions::open_with_default_app(&entry.path);
+                let in_trash = crate::model::is_in_any_trash(&entry.path);
+                if entry.is_executable() && !in_trash {
+                    let _ = crate::alis_actions::execute_file(&entry.path);
+                } else {
+                    let _ = crate::alis_actions::open_with_default_app(&entry.path);
+                }
                 w.close();
                 glib::Propagation::Stop
             }
@@ -288,14 +340,14 @@ fn build_image_preview(container: &gtk4::Box, path: &Path) {
     });
     glib::timeout_add_local(std::time::Duration::from_millis(20), move || match rx.try_recv() {
         Ok((Some(buf), _)) => {
-            if pic_ui.parent().is_some() {
+            if pic_ui.root().is_some() {
                 let tex = crate::thumbnails::texture_from_scaled_buffer(buf);
                 pic_ui.set_paintable(Some(&tex));
             }
             glib::ControlFlow::Break
         }
         Ok((None, fallback_path)) => {
-            if pic_ui.parent().is_some()
+            if pic_ui.root().is_some()
                 && let Some(tex) = crate::thumbnails::load_texture_from_path(&fallback_path)
             {
                 pic_ui.set_paintable(Some(&tex));
@@ -304,7 +356,7 @@ fn build_image_preview(container: &gtk4::Box, path: &Path) {
         }
         Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
         Err(std::sync::mpsc::TryRecvError::Empty) => {
-            if pic_ui.parent().is_none() {
+            if pic_ui.root().is_none() {
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
@@ -313,83 +365,166 @@ fn build_image_preview(container: &gtk4::Box, path: &Path) {
     });
 }
 
-fn build_pdf_preview(container: &gtk4::Box, path: &Path) {
+fn build_document_preview(
+    container: &gtk4::Box,
+    path: &Path,
+    initial_page: u32,
+    cancel_slot: &Rc<RefCell<Option<Arc<AtomicBool>>>>,
+) -> Rc<dyn Fn(i32)> {
     let total_pages = Rc::new(Cell::new(1u32));
-    let current_page = Rc::new(Cell::new(1u32));
+    let current_page = Rc::new(Cell::new(initial_page.max(1)));
+    let is_office = crate::doc_preview::preview_kind_for_path(path)
+        == Some(crate::doc_preview::DocPreviewKind::OfficeConvertible);
 
-    let nav = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    nav.set_halign(gtk4::Align::Center);
-    nav.set_margin_bottom(8);
-    let prev_btn = gtk4::Button::with_label("Previous");
-    prev_btn.add_css_class("alis-flat-btn");
-    let page_lbl = gtk4::Label::new(Some("Page 1 / …"));
-    let next_btn = gtk4::Button::with_label("Next");
-    next_btn.add_css_class("alis-flat-btn");
-    nav.append(&prev_btn);
-    nav.append(&page_lbl);
-    nav.append(&next_btn);
-    container.append(&nav);
+    let overlay = gtk4::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_hexpand(true);
     scroll.set_vexpand(true);
     let pic = gtk4::Picture::new();
+    pic.set_hexpand(true);
+    pic.set_vexpand(true);
     pic.set_can_shrink(true);
     pic.set_content_fit(gtk4::ContentFit::Contain);
     scroll.set_child(Some(&pic));
-    container.append(&scroll);
+    overlay.set_child(Some(&scroll));
+
+    let nav = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    nav.add_css_class("alis-preview-page-pill");
+    nav.set_halign(gtk4::Align::Center);
+    nav.set_valign(gtk4::Align::End);
+    nav.set_margin_bottom(12);
+
+    let prev_btn = gtk4::Button::from_icon_name("go-previous-symbolic");
+    prev_btn.add_css_class("alis-act-btn");
+    prev_btn.add_css_class("round");
+    prev_btn.set_focus_on_click(false);
+    prev_btn.set_tooltip_text(Some("Previous page (PageUp / [)"));
+
+    let spinner = gtk4::Spinner::new();
+    spinner.set_size_request(14, 14);
+    let page_lbl = gtk4::Label::new(Some("Loading preview…"));
+
+    let next_btn = gtk4::Button::from_icon_name("go-next-symbolic");
+    next_btn.add_css_class("alis-act-btn");
+    next_btn.add_css_class("round");
+    next_btn.set_focus_on_click(false);
+    next_btn.set_tooltip_text(Some("Next page (PageDown / ])"));
+
+    nav.append(&prev_btn);
+    nav.append(&spinner);
+    nav.append(&page_lbl);
+    nav.append(&next_btn);
+    overlay.add_overlay(&nav);
+    container.append(&overlay);
 
     let render_gen = Rc::new(Cell::new(0u64));
+    let sync_nav = {
+        let pb = prev_btn.clone();
+        let nb = next_btn.clone();
+        let nv = nav.clone();
+        let sp = spinner.clone();
+        let lbl = page_lbl.clone();
+        let cp = current_page.clone();
+        let tp = total_pages.clone();
+        Rc::new(move |loading: bool, err_text: Option<&str>| {
+            let cur = cp.get().max(1);
+            let total = tp.get().max(1);
+            let multi = total > 1;
+            pb.set_visible(multi);
+            nb.set_visible(multi);
+            pb.set_sensitive(cur > 1);
+            nb.set_sensitive(cur < total);
+
+            if let Some(msg) = err_text {
+                sp.stop();
+                sp.set_visible(false);
+                lbl.set_text(msg);
+                nv.set_visible(true);
+            } else if loading {
+                nv.set_visible(true);
+                sp.set_visible(true);
+                sp.start();
+                lbl.set_text(&if multi {
+                    format!("Page {cur} / {total}")
+                } else if is_office {
+                    "Converting document…".to_string()
+                } else {
+                    "Rendering page…".to_string()
+                });
+            } else {
+                sp.stop();
+                sp.set_visible(false);
+                if multi {
+                    lbl.set_text(&format!("Page {cur} / {total}"));
+                    nv.set_visible(true);
+                } else {
+                    nv.set_visible(false);
+                }
+            }
+        })
+    };
+
     let render_page = {
         let p = path.to_path_buf();
         let pic = pic.clone();
-        let lbl = page_lbl.clone();
         let rgen = render_gen.clone();
         let tp = total_pages.clone();
-        Rc::new(move |page: u32| {
+        let cp = current_page.clone();
+        let sn = sync_nav.clone();
+        let cslot = cancel_slot.clone();
+        Rc::new(move |req_page: u32| {
             let seq = rgen.get().wrapping_add(1);
             rgen.set(seq);
-            let total = tp.get();
-            lbl.set_text(&format!("Page {page} / {total} (rendering…)"));
+            cp.set(req_page.max(1));
+            sn(true, None);
+
+            if let Some(prev) = cslot.borrow_mut().take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            *cslot.borrow_mut() = Some(cancel.clone());
+            let cancel_bg = cancel.clone();
             let path_bg = p.clone();
-            let pic_ui = pic.clone();
-            let lbl_ui = lbl.clone();
-            let rgen_ui = rgen.clone();
-            let tp_ui = tp.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let count = if page == 1 {
-                    crate::thumbnails::pdf_page_count(&path_bg)
-                } else {
-                    None
-                };
-                let rendered = crate::thumbnails::render_pdf_page(&path_bg, page, 1200);
-                let _ = tx.send((count, rendered));
+                let res =
+                    crate::doc_preview::render_document_page(&path_bg, req_page, 1440, Some(&cancel_bg));
+                let _ = tx.send(res);
             });
-            glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
-                if rgen_ui.get() != seq {
+
+            let pic_ui = pic.clone();
+            let rgen_ui = rgen.clone();
+            let tp_ui = tp.clone();
+            let cp_ui = cp.clone();
+            let sn_ui = sn.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+                if rgen_ui.get() != seq || pic_ui.root().is_none() {
+                    cancel.store(true, Ordering::Relaxed);
                     return glib::ControlFlow::Break;
                 }
                 match rx.try_recv() {
-                    Ok((count, Some(png))) => {
-                        if let Some(c) = count {
-                            tp_ui.set(c.max(1));
-                        }
-                        if let Some(tex) = crate::thumbnails::load_texture_from_path(&png) {
+                    Ok(Ok(res)) => {
+                        tp_ui.set(res.total_pages.max(1));
+                        cp_ui.set(res.page.clamp(1, res.total_pages.max(1)));
+                        if let Some(tex) = crate::thumbnails::load_texture_from_path(&res.image_path) {
                             pic_ui.set_paintable(Some(&tex));
                         }
-                        lbl_ui.set_text(&format!("Page {page} / {}", tp_ui.get()));
+                        sn_ui(false, None);
                         glib::ControlFlow::Break
                     }
-                    Ok((count, None)) => {
-                        if let Some(c) = count {
-                            tp_ui.set(c.max(1));
+                    Ok(Err(msg)) => {
+                        if msg == "cancelled" {
+                            glib::ControlFlow::Break
+                        } else {
+                            sn_ui(false, Some("Preview unavailable"));
+                            glib::ControlFlow::Break
                         }
-                        lbl_ui.set_text(&format!("Page {page} / {} (preview unavailable)", tp_ui.get()));
-                        glib::ControlFlow::Break
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        lbl_ui.set_text(&format!("Page {page} / {} (preview unavailable)", tp_ui.get()));
+                        sn_ui(false, Some("Preview unavailable"));
                         glib::ControlFlow::Break
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
@@ -398,31 +533,35 @@ fn build_pdf_preview(container: &gtk4::Box, path: &Path) {
         })
     };
 
-    render_page(1);
+    render_page(initial_page.max(1));
 
-    {
-        let cp = current_page.clone();
-        let rp = render_page.clone();
-        prev_btn.connect_clicked(move |_| {
-            let cur = cp.get();
-            if cur > 1 {
-                cp.set(cur - 1);
-                rp(cur - 1);
-            }
-        });
-    }
-    {
+    let step_fn: Rc<dyn Fn(i32)> = {
         let cp = current_page.clone();
         let tp = total_pages.clone();
         let rp = render_page.clone();
-        next_btn.connect_clicked(move |_| {
-            let cur = cp.get();
-            if cur < tp.get() {
-                cp.set(cur + 1);
-                rp(cur + 1);
+        Rc::new(move |delta: i32| {
+            let total = tp.get();
+            if total <= 1 {
+                return;
             }
-        });
+            let cur = cp.get();
+            let next = (cur as i32 + delta).clamp(1, total as i32) as u32;
+            if next != cur {
+                rp(next);
+            }
+        })
+    };
+
+    {
+        let sf = step_fn.clone();
+        prev_btn.connect_clicked(move |_| sf(-1));
     }
+    {
+        let sf = step_fn.clone();
+        next_btn.connect_clicked(move |_| sf(1));
+    }
+
+    step_fn
 }
 
 fn build_video_preview(container: &gtk4::Box, path: &Path) -> gtk4::Video {

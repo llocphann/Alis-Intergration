@@ -321,8 +321,27 @@ Item {
         root._lyricsLivePos = cleanPos
     }
 
-    on_BaseLyricsPositionChanged: root._reanchorLyricsPosition(root._baseLyricsPosition, false)
-    onCurrentPositionChanged: root._reanchorLyricsPosition(root.currentPosition, false)
+    property bool _syncingLivePosition: false
+
+    function livePosition(): real {
+        if (root.playing && root._lyricsAnchorMs > 0) {
+            const elapsed = Math.max(0, (Date.now() - root._lyricsAnchorMs) / 1000)
+            const nextPos = root._lyricsAnchorPos + elapsed
+            return root.currentDuration > 0
+                ? Math.min(root.currentDuration, Math.max(0, nextPos))
+                : Math.max(0, nextPos)
+        }
+        return Math.max(0, Number(root.currentPosition) || 0)
+    }
+
+    on_BaseLyricsPositionChanged: {
+        if (!root._syncingLivePosition)
+            root._reanchorLyricsPosition(root._baseLyricsPosition, false)
+    }
+    onCurrentPositionChanged: {
+        if (!root._syncingLivePosition)
+            root._reanchorLyricsPosition(root.currentPosition, false)
+    }
     onPlayingChanged: root._reanchorLyricsPosition(root._baseLyricsPosition, true)
 
     readonly property real lyricsPosition: {
@@ -464,9 +483,11 @@ Item {
             const parsedNext = rawNext.length > 0 ? Number(rawNext) : -1
             nextQueueIndex = Number.isFinite(parsedNext) && parsedNext >= 0 ? Math.floor(parsedNext) : -1
         }
-        repeatMode = String(status.single ?? "0") === "1"
+        const mpdRepeat = String(status.repeat ?? "0") === "1"
+        const mpdSingle = String(status.single ?? "0") === "1"
+        repeatMode = (mpdRepeat && mpdSingle)
             ? 1
-            : (String(status.repeat ?? "0") === "1" ? 2 : 0)
+            : (mpdRepeat ? 2 : 0)
 
         const current = payload.current ?? (
             currentIndex >= 0 && currentIndex < activeQueue.length
@@ -755,10 +776,6 @@ Item {
         }
         if (_statusProc.running) return
         root._statusRefreshQueued = false
-        if (error.length > 0 && mpdConnected) {
-            error = ""
-            _sendMpd("clearerror", [])
-        }
         _statusProc.command = [
             root.nativeDispatchPath, "mpd", "status",
             mpdHost, String(mpdPort), configuredLibraryFolder
@@ -1050,14 +1067,13 @@ Item {
     function _sendMpd(command: string, args): void {
         if (!root._live) return
         const cleanArgs = Array.isArray(args) ? args.slice() : []
-        if (command === "seekcur") {
-            const existingIdx = _commandRequests.findIndex(req => req.command === "seekcur")
-            if (existingIdx >= 0) {
-                const updated = _commandRequests.slice()
-                updated[existingIdx] = { command: command, args: cleanArgs }
-                _commandRequests = updated
-                return
-            }
+        if (command === "seekcur"
+                && _commandRequests.length > 0
+                && _commandRequests[_commandRequests.length - 1].command === "seekcur") {
+            const updated = _commandRequests.slice()
+            updated[updated.length - 1] = { command: command, args: cleanArgs }
+            _commandRequests = updated
+            return
         }
         _commandRequests = [..._commandRequests, {
             command: command, args: cleanArgs
@@ -1130,7 +1146,7 @@ Item {
     }
 
     function previous(): void {
-        if (currentPosition > 3) {
+        if (root.livePosition() > 3) {
             seek(0)
             return
         }
@@ -1607,6 +1623,14 @@ Item {
             }
             if (!lyricsLiveTimer.running)
                 root._advanceLivePosition(now)
+            if (root.playing) {
+                const syncedPos = root.livePosition()
+                if (Math.abs(syncedPos - root.currentPosition) >= 0.05) {
+                    root._syncingLivePosition = true
+                    root.currentPosition = syncedPos
+                    root._syncingLivePosition = false
+                }
+            }
         }
     }
 

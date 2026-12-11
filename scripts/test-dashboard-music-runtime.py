@@ -50,6 +50,7 @@ ShellRoot {
   property string currentArtist: "Aqua"
   property var localLyricsLines: [{time:0,text:"A little rhythm beneath the water"},{time:10,text:"A quiet song for the evening"}]
   property int localLyricsActiveIndex: 0
+  property bool lyricsUiVisible: true
   property string selectedUri: ""
   property bool selectedPlay: false
   function enqueueTrack(track,play) { selectedUri=track.uri; selectedPlay=play }
@@ -66,6 +67,8 @@ ShellRoot {
   function removeQueueTrack(index) { removed=index }
   function clearQueue() { activeQueue=[] }
   function setVolume(value) { volume=value }
+  property var seekCalls: []
+  function seek(seconds) { seekCalls = seekCalls.concat([seconds]) }
   function updateDatabase() {}
  }
  FloatingWindow {
@@ -134,6 +137,7 @@ ShellRoot {
    check(Boolean(pageIcon0) && pageIcon0.visible && pageIcon0.text==="dashboard" && findChild(dashboard,"dashboardPageDot0")===null,"page indicator must render Material Symbol icon instead of circular dot")
    check(Boolean(findChild(dashboard,"dashboardActivePageIndicator")?.visible),"active tab indicator must be visible")
    check(findChild(dashboard,"dashboardMusic")===null,"Music UI eagerly allocated before its first visit")
+   check(findChild(dashboard,"dashboardWeeklyPlanner")===null,"Planner eagerly allocated on initial Dashboard open")
    // Real Qt wheel dispatch across body, header and the page indicators.
    for(const area of [dashboard,dots.parent,dots]) {
     for(const dy of [-120,120]) {
@@ -145,49 +149,21 @@ ShellRoot {
     mouseWheel(area,area.width/2,area.height/2,-120,-160)
     check(dashboard.currentPageId==="dashboard","vertical-dominant diagonal changed page")
    }
-   for(let tick=0;tick<3;tick++) {
-    mouseWheel(dots,dots.width/2,dots.height/2,-30,0)
-    check(dashboard.currentPageId==="dashboard" && !dashboard._pendingPageId,"small horizontal ticks skipped threshold")
+   // Horizontal-scroll tab switching inside Dashboard is explicitly disabled;
+   // horizontal mouse/touchpad wheel events must NOT switch Dashboard pages.
+   for(const dx of [-120, 120, -240]) {
+    mouseWheel(dots, dots.width/2, dots.height/2, dx, 0)
+    mouseWheel(dashboard, dashboard.width/2, dashboard.height/2, dx, 0)
+    check(dashboard.currentPageId==="dashboard" && !dashboard._pendingPageId,
+        "horizontal wheel unexpectedly switched Dashboard page")
    }
-   mouseWheel(dots,dots.width/2,dots.height/2,-30,0)
-   tryCompare(dashboard,"currentPageId","music",1000)
-   mouseWheel(dots.parent,dots.parent.width/2,dots.parent.height/2,120,0)
-   tryCompare(dashboard,"currentPageId","dashboard",1000)
-   dashboard.resetPageWheel()
-   // QtTest mouseWheel dispatches angle deltas. Exercise pixel/phase state in
-   // the actual QV4 owners separately; this does not simulate physical touchpad delivery.
-   function phaseEvent(x,y,phase,header) {
-    const event={pixelDelta:{x,y},angleDelta:{x:0,y:0},phase,accepted:false}
-    if(header)dots.parent.horizontalWheel(event)
-    else dashboard.handlePageWheel(event,true)
-    return event
-   }
-   phaseEvent(0,0,1,false)
-   phaseEvent(-16,0,2,false)
-   check(dashboard.currentPageId==="dashboard" && !dashboard._pendingPageId,"body pixel threshold bypassed")
-   phaseEvent(-16,0,2,true)
-   // A requested target can still be incubating. Check burst intent before
-   // commitment so momentum/reversal cannot hide a queued extra page.
-   check((dashboard._pendingPageId || dashboard.currentPageId)==="music","header/body did not share phased threshold")
-   phaseEvent(-64,0,4,true)
-   check((dashboard._pendingPageId || dashboard.currentPageId)==="music","momentum changed another page")
-   phaseEvent(32,0,2,true)
-   check((dashboard._pendingPageId || dashboard.currentPageId)==="dashboard","phased reversal failed")
-   tryCompare(dashboard,"currentPageId","dashboard",1000)
-   check(!dashboard._pendingPageId,"reversal retained an uncommitted target")
-   phaseEvent(0,0,3,false)
-   check(!phaseEvent(0,40,0,true).accepted && dashboard.currentPageId==="dashboard","pixel vertical event was intercepted")
+   const phEv = {pixelDelta:{x:-64,y:0}, angleDelta:{x:-120,y:0}, phase:2, accepted:false}
+   dashboard.handlePageWheel(phEv, true)
+   check(!phEv.accepted && dashboard.currentPageId==="dashboard", "handlePageWheel must reject horizontal wheel")
    dashboard.resetPageWheel()
    dashboard.openAgendaDialog(null)
    check(!dashboard.navigationAllowed && !findChild(dashboard,"dashboardPage1").enabled,"dialog retained page input")
-   phaseEvent(-40,0,1,false)
-   check(dashboard.currentPageId==="dashboard","page gesture interrupted dialog input")
    check(dashboard.handleEscape(),"Agenda dialog did not release its navigation guard")
-   mouseWheel(dashboard,dashboard.width/2,dashboard.height/2,-120,0)
-   tryCompare(dashboard,"currentPage",1,1000)
-   renderFrame(dashboard,"wheel music frame pending")
-   mouseWheel(dashboard,dashboard.width/2,dashboard.height/2,120,0)
-   tryCompare(dashboard,"currentPage",0,1000)
    mouseClick(findChild(dashboard,"dashboardPage1"))
    tryCompare(dashboard,"currentPage",1,1000)
    tryVerify(()=>findChild(dashboard,"dashboardMusic")!==null,3000)
@@ -232,9 +208,24 @@ ShellRoot {
    tryCompare(ambient,"visible",true,1000)
    check(music.restoreBrowserColumns() && !music.ambientOpen,"Escape must close Ambient mode first")
    const lyricLines=fake.localLyricsLines
+   const lyricsList=findChild(music,"musicLyricsList")
+   fake.seekCalls=[]
+   fake.localLyricsLines=[{time:-1,text:"Plain negative"},{time:null,text:"Plain null"},{time:"",text:"Plain empty"},{time:12,text:"Timed lyric"}]
+   renderFrame(dashboard,"plain lyrics frame pending")
+   tryCompare(lyricsList,"count",4,1500)
+   for(let li=0;li<3;li++) {
+    const row=lyricsList.itemAtIndex(li)
+    check(row!==null,"missing plain lyric delegate "+li)
+    mouseClick(row,row.width/2,row.height/2)
+   }
+   check(fake.seekCalls.length===0,"plain/unsynced lyrics must not seek: "+JSON.stringify(fake.seekCalls))
+   const timedRow=lyricsList.itemAtIndex(3)
+   check(timedRow!==null,"missing timed lyric delegate")
+   mouseClick(timedRow,timedRow.width/2,timedRow.height/2)
+   check(fake.seekCalls.length===1 && fake.seekCalls[0]===12,"timed lyric click did not seek to 12: "+JSON.stringify(fake.seekCalls))
    fake.localLyricsLines=[]
    renderFrame(dashboard,"empty lyrics frame pending")
-   check(findChild(music,"musicLyricsList").count===0,"empty lyrics retained stale rows")
+   check(lyricsList.count===0,"empty lyrics retained stale rows")
    fake.localLyricsLines=lyricLines
    music.rightDrawerTab="queue"
    tryCompare(queuePanel,"visible",true,1000)
@@ -449,7 +440,8 @@ ShellRoot {
    Config.setNestedValue("dashboard.music.showScrollbars",true)
    check(Config.options.dashboard.music.showScrollbars===true && music.showMusicScrollbars,"Music scrollbar enable failed typed persistence/binding")
    settingsItem.destroy()
-   check(findChild(dashboard,"dashboardWeeklyPlanner")===null,"Planner allocated before its first visit")
+   const preloadedPlanner=findChild(dashboard,"dashboardWeeklyPlanner")
+   check(preloadedPlanner===null || !preloadedPlanner.presentationActive,"Planner held presentationActive before its first visit")
    dashboard.selectPage("weeklyPlanner")
    tryVerify(()=>findChild(dashboard,"dashboardWeeklyPlanner")!==null,4000)
    check(dashboard.currentPage===2 && GlobalStates.dashboardPage===2,"Planner lost stable/legacy identity")
@@ -483,7 +475,7 @@ ShellRoot {
  with private_wayland(folder) as env:
   if env is None: raise SystemExit("SKIP: Dashboard music requires a private Niri surface")
   config=folder/"config/alis";config.mkdir(parents=True,exist_ok=True)
-  data=json.loads((HOST/"defaults/config.json").read_text());data["panelFamily"]="abyss";data["abyss"]["companion"]["enabled"]=False;data["integrations"]["alisIntergration"]={k:(k=="local_music") for k in ("tlp","thinkfan","nexus","spaced_repetition","exercises_tracker","alis_files","local_music")}
+  data=json.loads((HOST/"defaults/config.json").read_text());data["panelFamily"]="abyss";data["abyss"]["companion"]["enabled"]=False;data.setdefault("performance",{})["memoryMonitoring"]=False;data["integrations"]["alisIntergration"]={k:(k=="local_music") for k in ("tlp","thinkfan","nexus","spaced_repetition","exercises_tracker","alis_files","local_music")}
   (config/"config.json").write_text(json.dumps(data))
   capture=Path(os.environ.get("ALIS_MUSIC_CAPTURE",str(folder/"dashboard-music.png")))
   env.update(QSG_RHI_BACKEND="opengl",MUSIC_CAPTURE=str(capture),MUSIC_CAPTURE_NARROW=str(capture.with_name(capture.stem+"-narrow.png")),MUSIC_CAPTURE_AMBIENT=str(capture.with_name(capture.stem+"-ambient.png")))

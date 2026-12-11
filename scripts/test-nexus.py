@@ -526,9 +526,9 @@ ShellRoot {{
 
                 // Verify Settings UI controls exist (Workspace Card Layout section removed; Shortcut Editor behind sub-tab button)
                 check(settingsPage.title === "Alis Nexus" && settingsPage.icon === "hub", "expected Alis Nexus card header")
-                check(findChild(settingsPage, "openNexusOverlayButton") !== null, "missing openNexusOverlayButton")
-                check(findChild(settingsPage, "openNexusWindowButton") !== null, "missing openNexusWindowButton")
-                check(findChild(settingsPage, "openNexusDailyButton") !== null, "missing openNexusDailyButton")
+                check(findChild(settingsPage, "openNexusOverlayButton") === null, "obsolete openNexusOverlayButton must be removed")
+                check(findChild(settingsPage, "openNexusWindowButton") === null, "obsolete openNexusWindowButton must be removed")
+                check(findChild(settingsPage, "openNexusDailyButton") === null, "obsolete openNexusDailyButton must be removed")
                 check(findChild(settingsPage, "resetNexusLayoutButton") === null, "resetNexusLayoutButton / Workspace Card Layout section must be removed")
                 check(findChild(settingsPage, "openNexusShortcutsTabButton") !== null, "missing openNexusShortcutsTabButton")
                 check(findChild(settingsPage, "syncNexusVaultShortcutsButton") !== null, "missing syncNexusVaultShortcutsButton")
@@ -1063,16 +1063,64 @@ ShellRoot {{
                 mouseMove(exDemoCanvas, nxPin2.x, nxPin2.y)
                 tryVerify(() => exDemoStage.activeStepIndex === nxPin2.index, 1500)
                 check(exDemoStage._activeSheetFrameIdx !== nxCueFrame0 || (exDemoStage.effectiveSteps || []).length <= 1, "Nexus Cues hover must switch static pose frame")
-                // Switch unified 3D Target Map to 360° Map mode and verify drag orbit
+                // Switch unified Target Map to Target Muscle mode and verify 3D drag orbit + 2D Target Muscle switching & renamed tab labels
+                const findTextIn = (node, want) => {{
+                    if (!node) return false
+                    if (typeof node.text === "string" && node.text === want) return true
+                    if (node.contentItem && node.contentItem !== node && findTextIn(node.contentItem, want)) return true
+                    const ch = node.children || []
+                    for (let i = 0; i < ch.length; i++) {{
+                        if (findTextIn(ch[i], want)) return true
+                    }}
+                    return false
+                }}
+                check(findTextIn(exModeDemoBtn, "Demo") && !findTextIn(exModeDemoBtn, "3D Demo"), "Nexus Exercise Demo button must be labeled 'Demo'")
+                check(findTextIn(exModeOrbitBtn, "Target Muscle") && !findTextIn(exModeOrbitBtn, "360° Map"), "Nexus Exercise Target Muscle button must be labeled 'Target Muscle'")
+                check(findTextIn(exerciseCustomView.item, "TARGET MUSCLE & DEMO") && !findTextIn(exerciseCustomView.item, "3D TARGET MAP & DEMO"),
+                    "Nexus Exercise anatomy header eyebrow must be 'TARGET MUSCLE & DEMO'")
+                const nxStageToggle = findChild(ws, "nexusExerciseStageModeToggle")
+                const nxDemoCtrl = findChild(ws, "nexusExerciseDemoControls")
+                const nxStage = findChild(ws, "nexusExerciseAnatomyStage")
+                check(nxStageToggle !== null && nxDemoCtrl !== null && nxStage !== null, "missing Nexus exercise stage controls")
+                const nxModePt = nxStageToggle.mapToItem(nxStage, 0, 0)
+                const nxDemoPt = nxDemoCtrl.mapToItem(nxStage, 0, 0)
+                check(nxModePt.x >= 0 && (nxModePt.x + nxStageToggle.width + 4) <= nxDemoPt.x && (nxDemoPt.x + nxDemoCtrl.width) <= (nxStage.width + 1),
+                    "Nexus Exercise stage Demo controls collided: mode=" + nxModePt.x + "+" + nxStageToggle.width + " ctrl=" + nxDemoPt.x + "+" + nxDemoCtrl.width + " stageW=" + nxStage.width)
+                const exTm2d = findChild(ws, "nexusExerciseTargetMuscle2D")
+                const exOrbitCtrl = findChild(ws, "nexusExerciseOrbitControls")
+                check(exTm2d !== null && exOrbitCtrl !== null, "missing nexusExerciseTargetMuscle2D or nexusExerciseOrbitControls")
                 exModeOrbitBtn.clicked()
-                tryVerify(() => exBodyMapCanvas.visible === true && exDemoStage.visible === false, 1500)
+                tryVerify(() => exBodyMapCanvas.visible === true && exTm2d.visible === false && exOrbitCtrl.visible === true && exDemoStage.visible === false, 1500)
+                const nxModePtO = nxStageToggle.mapToItem(nxStage, 0, 0)
+                const nxOrbitPt = exOrbitCtrl.mapToItem(nxStage, 0, 0)
+                check(nxModePtO.x >= 0 && (nxModePtO.x + nxStageToggle.width + 4) <= nxOrbitPt.x && (nxOrbitPt.x + exOrbitCtrl.width) <= (nxStage.width + 1),
+                    "Nexus Exercise stage Orbit controls collided: mode=" + nxModePtO.x + "+" + nxStageToggle.width + " orbit=" + nxOrbitPt.x + "+" + exOrbitCtrl.width + " stageW=" + nxStage.width)
                 const nxYaw0 = exBodyMapCanvas.yawDeg
                 mousePress(exBodyMapCanvas, exBodyMapCanvas.width * 0.5, exBodyMapCanvas.height * 0.35, Qt.LeftButton)
                 mouseMove(exBodyMapCanvas, exBodyMapCanvas.width * 0.5 + 36, exBodyMapCanvas.height * 0.35, 20)
                 mouseRelease(exBodyMapCanvas, exBodyMapCanvas.width * 0.5 + 36, exBodyMapCanvas.height * 0.35, Qt.LeftButton)
                 tryVerify(() => Math.abs(exBodyMapCanvas.yawDeg - nxYaw0) > 4, 1500)
+                // Switch Nexus Exercise Target Muscle mode to 2D -> shows TargetMuscle2DCanvas & hides 3D orbit controls
+                const exViewItem = exerciseCustomView.item
+                check(exViewItem !== null, "nexusExerciseCustomView.item missing")
+                exViewItem.targetMuscleModeOverride = "2d"
+                tryVerify(() => exTm2d.visible === true && exBodyMapCanvas.visible === false && exOrbitCtrl.visible === false, 1500)
+                wait(30)
+                let nxHitPt = null
+                for (let gy = Math.round(exTm2d.height * 0.25); gy <= Math.round(exTm2d.height * 0.45) && !nxHitPt; gy += 5) {{
+                    for (let gx = Math.round(exTm2d.width * 0.15); gx <= Math.round(exTm2d.width * 0.45) && !nxHitPt; gx += 5) {{
+                        const h = exTm2d.hitTestAt(gx, gy)
+                        if (h && h.muscleKey)
+                            nxHitPt = {{ x: gx, y: gy, key: h.muscleKey }}
+                    }}
+                }}
+                check(nxHitPt !== null, "Could not locate clickable muscle on nexusExerciseTargetMuscle2D")
+                mouseClick(exTm2d, nxHitPt.x, nxHitPt.y, Qt.LeftButton)
+                tryVerify(() => exViewItem.selectedAnatomyMuscle === nxHitPt.key, 1500)
+                exViewItem.targetMuscleModeOverride = ""
+                tryVerify(() => exBodyMapCanvas.visible === true && exTm2d.visible === false && exOrbitCtrl.visible === true, 1500)
                 exModeDemoBtn.clicked()
-                tryVerify(() => exDemoStage.visible === true && exBodyMapCanvas.visible === false, 1500)
+                tryVerify(() => exDemoStage.visible === true && exBodyMapCanvas.visible === false && exTm2d.visible === false, 1500)
                 if (exOutlinerFlick)
                     exOutlinerFlick.contentY = 0
                 customViewsRoot.setExerciseLevel("advanced")
@@ -1082,7 +1130,9 @@ ShellRoot {{
                 nexus.openCollection("exercises")
                 wait(40)
                 const cardsGrid = findChild(ws, "nexusCollectionCardsGrid")
-                check(cardsGrid !== null && cardsGrid.cacheBuffer === 480 && findChild(ws, "nexusExerciseBaseCard_0") !== null, "Exercises Base should use virtualized GridView and render nexusExerciseBaseCard_0 without freezing")
+                const exCard0 = findChild(ws, "nexusExerciseBaseCard_0")
+                check(cardsGrid !== null && cardsGrid.cacheBuffer === 480 && exCard0 !== null, "Exercises Base should use virtualized GridView and render nexusExerciseBaseCard_0 without freezing")
+                check(String(exCard0.color).toLowerCase() !== "#0b0f14" && Qt.colorEqual(exCard0.color, ws.settledColors.colLayer1), "Exercises Base card background must stay synced with Alis auto theming (settledColors.colLayer1)")
 
                 // 12. Center Workspace Card Perimeter Border (`nexusMainCard`, `nexusMainCardBorderRing`, `nexusMainHeaderBar`) in Overlay & Window modes
                 const mainCard = findChild(ws, "nexusMainCard")
@@ -1203,13 +1253,21 @@ ShellRoot {{
                 wait(20)
                 check(dossierRichText !== null && dossierRichText.visible === true && dossierRichText.text.includes("Viewing Log") && (dossierRichText.text.includes("Cinematography:") && dossierRichText.text.includes("<b")) && dossierRichText.text.includes("wikilink:Pandora") && !dossierRichText.text.includes("## Viewing Log"), "Movie Viewing Notes must render rich HTML instead of raw markdown source, got: " + dossierRichText.text)
 
-                // Verify Book Custom View (`READING LOG` hero aside + `NOTEBOOK MAP`)
+                // Verify Book Custom View (`READING LOG` card above `EDITION DETAILS` + full-height `READING NOTES` + `NOTEBOOK MAP`)
                 nexus.openFile(nexus.collections.books[0].relPath, true)
                 tryVerify(() => !nexus.docBusy && nexus.currentDoc?.noteKind === "book", 4000)
                 wait(20)
                 const bookReadingCard = findChild(ws, "nexusBookReadingCard")
                 const bookNotebookMap = findChild(ws, "nexusBookNotebookMap")
-                check(bookReadingCard !== null && bookReadingCard.visible === true && bookNotebookMap !== null && bookNotebookMap.visible === true, "Book Custom View must display READING LOG hero aside card and NOTEBOOK MAP 01..05 prompts matching Book.html")
+                const bookLeftCard = findChild(ws, "nexusDossierLeftCard")
+                const bookRightCard = findChild(ws, "nexusDossierRightCard")
+                const bookCardY = bookReadingCard ? bookReadingCard.mapToItem(ws, 0, 0).y : -1
+                const editionCardY = bookRightCard ? bookRightCard.mapToItem(ws, 0, 0).y : -1
+                check(bookReadingCard !== null && bookReadingCard.visible === true && bookNotebookMap !== null && bookNotebookMap.visible === true, "Book Custom View must display READING LOG card and NOTEBOOK MAP 01..05 prompts matching Book.html")
+                check(bookRightCard !== null && bookLeftCard !== null && bookCardY >= 0 && bookCardY < editionCardY && Math.abs(bookReadingCard.mapToItem(ws, 0, 0).x - bookRightCard.mapToItem(ws, 0, 0).x) <= 2,
+                    "Book READING LOG card must sit in right column above EDITION DETAILS (readingY=" + bookCardY + ", editionY=" + editionCardY + ")")
+                check(bookLeftCard.height > 340 && bookLeftCard.height >= bookRightCard.height,
+                    "Book READING NOTES card must stretch near bottom of page without 340px cap (h=" + bookLeftCard.height + ")")
 
                 // Non-media Dossier notes (contact, clipping, website, teaching, vocabulary) must also reveal nexusDossierBodyEditor when clicked
                 check(nexus.createCollectionEntry("contacts", "Ada Lovelace") === true, "createCollectionEntry(contacts, Ada Lovelace) failed")
@@ -1804,6 +1862,78 @@ ShellRoot {{
                 tryVerify(() => !nexus.docBusy && nexus.activeView === "document" && nexus.currentDoc && nexus.currentDoc.category === "pdf", 4000)
                 const pdfLoader = findChild(ws, "nexusPdfViewerLoader")
                 check(pdfLoader !== null && pdfLoader.shouldLoad === true, "nexusPdfViewerLoader should activate on .pdf file")
+                tryVerify(() => pdfLoader.status === Loader.Ready && pdfLoader.item !== null, 4000)
+                const pdfViewer = pdfLoader.item
+                const hlBtn = findChild(pdfViewer, "nexusPdfHighlightTextButton")
+                const extBtn = findChild(pdfViewer, "nexusPdfExternalButton")
+                const pdfList = findChild(pdfViewer, "nexusPdfPageList")
+                check(hlBtn !== null && extBtn !== null && pdfList !== null, "PDF viewer must expose Highlight Text button, External button, and continuous nexusPdfPageList")
+                function findTextInside(item) {{
+                    if (!item) return []
+                    const out = []
+                    if (typeof item.text === "string" && item.text.length > 0 && item.hasOwnProperty("font")) out.push(item.text)
+                    const kids = item.children || []
+                    for (let i = 0; i < kids.length; ++i) {{
+                        const sub = findTextInside(kids[i])
+                        for (let j = 0; j < sub.length; ++j) out.push(sub[j])
+                    }}
+                    return out
+                }}
+                const hlTexts = findTextInside(hlBtn)
+                const extTexts = findTextInside(extBtn)
+                check(hlBtn.implicitWidth > 60 && hlTexts.includes("Highlight Text"), "Highlight Text button must render visible label (got texts=" + JSON.stringify(hlTexts) + ", w=" + hlBtn.implicitWidth + ")")
+                check(extBtn.implicitWidth > 45 && extTexts.includes("External"), "External button must render visible label (got texts=" + JSON.stringify(extTexts) + ", w=" + extBtn.implicitWidth + ")")
+
+                // Sliding auto-hide PDF control bar: hides upward after peek expires, reveals on proximity hover / focus
+                const pdfToolbar = findChild(pdfViewer, "nexusPdfToolbar")
+                const pdfHoverZone = findChild(pdfViewer, "nexusPdfToolbarHoverZone")
+                const pdfJumpField = findChild(pdfViewer, "nexusPdfJumpPageField")
+                check(pdfToolbar !== null && pdfHoverZone !== null && pdfJumpField !== null, "PDF viewer must expose nexusPdfToolbar, nexusPdfToolbarHoverZone, and nexusPdfJumpPageField")
+                pdfViewer._toolbarPeekActive = false
+                tryVerify(() => pdfViewer.toolbarRevealed === false && pdfToolbar.y < 0 && pdfToolbar.opacity < 0.05, 3000)
+                mouseMove(pdfHoverZone, Math.round(pdfHoverZone.width * 0.5), 14)
+                wait(40)
+                if (!pdfViewer.toolbarRevealed) pdfJumpField.forceActiveFocus()
+                tryVerify(() => pdfViewer.toolbarRevealed === true && pdfToolbar.y >= 0 && pdfToolbar.opacity > 0.95, 3000)
+                pdfViewer.forceActiveFocus()
+                mouseMove(pdfViewer, Math.round(pdfViewer.width * 0.5), Math.round(pdfViewer.height * 0.6))
+
+                // Keybinds: Alt+Space tab cycle, Alt+W closes active tab first then Homepage->close, Ctrl+Shift+T reopens, Alt+Shift+D safe on Homepage
+                nexus.openFile("10_Projects/Alpha.md", true)
+                tryVerify(() => !nexus.docBusy && nexus.currentPath === "10_Projects/Alpha.md", 4000)
+                nexus.openFile("20_Notes/Manual.pdf", true)
+                tryVerify(() => !nexus.docBusy && nexus.currentPath === "20_Notes/Manual.pdf", 4000)
+                const preTabsCount = nexus.openTabs.length
+                check(preTabsCount >= 2, "expected at least 2 open tabs before shortcut checks, got " + preTabsCount)
+                check(nexus.triggerShortcutAction("cycleView") === true, "cycleView (Alt+Space) must succeed")
+                tryVerify(() => !nexus.docBusy && nexus.currentPath !== "20_Notes/Manual.pdf", 4000)
+                const cycledPath = nexus.currentPath
+                check(nexus.triggerShortcutAction("prevTab") === true, "prevTab (Ctrl+Shift+Tab) back must succeed")
+                tryVerify(() => !nexus.docBusy && nexus.currentPath === "20_Notes/Manual.pdf", 4000)
+
+                const prevClosedLen = nexus.closedTabs.length
+                check(nexus.triggerShortcutAction("closeNexus") === true, "Alt+W on active tab must be handled")
+                tryVerify(() => !nexus.docBusy && nexus.openTabs.length === preTabsCount - 1, 4000)
+                check(nexus.isOpen === true && nexus.closedTabs.length === prevClosedLen + 1 && !nexus.openTabs.some(t => t.relPath === "20_Notes/Manual.pdf"), "Alt+W must close only active tab into closedTabs and stay open on " + cycledPath + " (got view=" + nexus.activeView + ", path=" + nexus.currentPath + ")")
+
+                check(nexus.triggerShortcutAction("reopenClosedTab") === true, "Ctrl+Shift+T (reopenClosedTab) must restore closed tab")
+                tryVerify(() => !nexus.docBusy && nexus.currentPath === "20_Notes/Manual.pdf" && nexus.openTabs.length === preTabsCount, 4000)
+
+                let safetyGuard = 0
+                while (nexus.openTabs.length > 0 && safetyGuard++ < 16) {{
+                    const curLen = nexus.openTabs.length
+                    check(nexus.triggerShortcutAction("closeNexus") === true, "Alt+W closing tab loop failed")
+                    tryVerify(() => !nexus.docBusy && nexus.openTabs.length < curLen, 4000)
+                }}
+                check(nexus.openTabs.length === 0 && nexus.activeView === "homepage" && nexus.isOpen === true, "Closing last tab via Alt+W must land on Homepage while keeping Nexus open")
+                check(nexus.triggerShortcutAction("deleteNote") === false, "Alt+Shift+D on Homepage must be ignored safely")
+                nexus.openFile("10_Projects/Alpha.md", true)
+                tryVerify(() => !nexus.docBusy && nexus.currentPath === "10_Projects/Alpha.md" && nexus.currentDoc !== null, 4000)
+                check(String(nexus.currentDoc?.title ?? "") === "Alpha", "Alpha.md must remain intact after Alt+Shift+D on Homepage")
+                check(nexus.triggerShortcutAction("closeNexus") === true, "Alt+W must close reopened Alpha.md tab")
+                tryVerify(() => !nexus.docBusy && nexus.activeView === "homepage", 4000)
+                check(nexus.triggerShortcutAction("openSettings") === true, "Alt+, (openSettings) must succeed")
+                check(nexus.triggerShortcutAction("closeNexus") === true && nexus.isOpen === false, "Alt+W while on Homepage with no open tab must close Nexus")
 
                 console.info("ALIS_NEXUS_QML_RUNTIME_PASS")
             }} catch (e) {{

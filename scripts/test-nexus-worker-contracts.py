@@ -128,7 +128,7 @@ for path in ("plugins/nexus/scripts/todo/nexus_todo.py","plugins/nexus/scripts/t
 settings=(ROOT/"plugins/nexus/modules/settings/NexusThemeSettings.qml").read_text()
 for token in ('id: todoNexusVaultPath','updates["todo.nexus.vaultPath"] = value','updates["notes.zettelkasten.vaultPath"] = ""','Config.setNestedValues(updates)'):
     assert token in settings, "shared-vault settings lost contract: "+token
-for token in ('Translation.tr("Nexus vault folder")', 'Translation.tr("Shared by To-do and Zettelkasten.")', 'text: Todo.sharedVaultPath'):
+for token in ('Translation.tr("Nexus vault folder")', 'Primary database folder for Nexus', 'text: Todo.sharedVaultPath'):
     assert token in settings, "shared-vault label/help lost contract: "+token
 # Agenda-to-Todo automation was withdrawn by the owner. Backends must never
 # expose its mutation API; still parse historical metadata without rewriting it.

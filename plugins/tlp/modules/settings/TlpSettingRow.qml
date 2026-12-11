@@ -214,21 +214,26 @@ ColumnLayout {
 
     function setValue(value): void {
         root._editorDirty = true
-        const normalized = String(value ?? "")
-        const groupKeys = root.gpuFrequencyGroupKeys()
-        if (groupKeys.length > 0) {
-            // TLP validates Intel GPU frequencies as a complete pair (xe) or
-            // trio (i915). Stage the whole profile atomically so enabling one
-            // row can never create a configuration which TLP will reject.
-            for (const key of groupKeys) {
-                const nextValue = key === root.settingKey
-                    ? normalized : root.safeGpuPeerValue(key)
-                if (nextValue.length > 0)
-                    TlpSettingsService.stageSet(key, nextValue)
+        root._settingFromEditor = true
+        try {
+            const normalized = String(value ?? "")
+            const groupKeys = root.gpuFrequencyGroupKeys()
+            if (groupKeys.length > 0) {
+                // TLP validates Intel GPU frequencies as a complete pair (xe) or
+                // trio (i915). Stage the whole profile atomically so enabling one
+                // row can never create a configuration which TLP will reject.
+                for (const key of groupKeys) {
+                    const nextValue = key === root.settingKey
+                        ? normalized : root.safeGpuPeerValue(key)
+                    if (nextValue.length > 0)
+                        TlpSettingsService.stageSet(key, nextValue)
+                }
+                return
             }
-            return
+            TlpSettingsService.stageSet(root.settingKey, normalized)
+        } finally {
+            root._settingFromEditor = false
         }
-        TlpSettingsService.stageSet(root.settingKey, normalized)
     }
 
     function unsetValue(): void {
@@ -570,25 +575,49 @@ ColumnLayout {
             enabled: root.editable
             font.family: Appearance.font.family.monospace
             onTextEdited: root.setValue(text.trim())
+            onActiveFocusChanged: {
+                if (!activeFocus && root._deferredReloadPending && root._live)
+                    tlpSettingsConnections.reloadEditor(false)
+            }
         }
     }
 
     SettingsDivider {}
 
     property bool _editorDirty: false
+    property bool _settingFromEditor: false
+    property bool _deferredReloadPending: false
     property string _syncedEditorState: root.settingKey + "|" + (root.managed ? "1" : "0") + "|" + root.currentValue
 
+    function _editorHasActiveFocus(): bool {
+        const ed = editorLoader.item
+        if (!ed) return false
+        if (ed.activeFocus) return true
+        let cur = root.Window?.activeFocusItem ?? null
+        while (cur) {
+            if (cur === ed) return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     Connections {
+        id: tlpSettingsConnections
         target: TlpSettingsService
 
         function _editorStateToken(): string {
             return root.settingKey + "|" + (root.managed ? "1" : "0") + "|" + root.currentValue
         }
 
-        function reloadEditor(): void {
+        function reloadEditor(force): void {
             if (!root._live) return
+            if (!force && (root._settingFromEditor || root._editorHasActiveFocus())) {
+                root._deferredReloadPending = true
+                return
+            }
+            root._deferredReloadPending = false
             const nextState = _editorStateToken()
-            if (!root._editorDirty && nextState === root._syncedEditorState)
+            if (!force && !root._editorDirty && nextState === root._syncedEditorState)
                 return
             root._editorDirty = false
             root._syncedEditorState = nextState
@@ -596,11 +625,12 @@ ColumnLayout {
             Qt.callLater(() => { if (root._live) editorLoader.active = true })
         }
 
-        function onManagedValuesChanged(): void { if (root._live) reloadEditor() }
-        function onEffectiveValuesChanged(): void { if (root._live) reloadEditor() }
+        function onManagedValuesChanged(): void { if (root._live) reloadEditor(false) }
+        function onEffectiveValuesChanged(): void { if (root._live) reloadEditor(false) }
         function onPendingValuesChanged(): void {
             if (root._live && !TlpSettingsService.hasPendingChanges)
-                reloadEditor()
+                reloadEditor(false)
         }
+        function onChangesDiscarded(): void { if (root._live) reloadEditor(true) }
     }
 }

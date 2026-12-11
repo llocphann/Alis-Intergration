@@ -44,7 +44,108 @@ FocusScope {
     property real driveMenuY: 0
     property var driveMenuTarget: null
     property var promptDriveTarget: null
-    property string promptMode: "" // "" | "mkdir" | "mkfile" | "create" | "rename" | "compress" | "symlink" | "connectServer" | "extractPassword" | "confirmDelete" | "confirmEmptyTrash" | "confirmRepairDrive" | "confirmCheckDrive"
+    readonly property bool portalActive: Boolean(root.files?.portalActive)
+    readonly property var portalRequest: root.files?.portalRequest ?? null
+    readonly property string portalKind: String(root.portalRequest?.kind ?? "open_file")
+    readonly property bool portalDirectoryMode: root.portalActive && Boolean(root.portalRequest?.directory)
+    readonly property bool portalAllowsMultiple: root.portalActive && root.portalKind === "open_file" && Boolean(root.portalRequest?.multiple)
+    property bool portalFilterMenuOpen: false
+    property var portalOverwriteTargets: []
+    property string portalOverwriteMessage: ""
+    readonly property string portalAcceptLabel: {
+        const raw = String(root.portalRequest?.accept_label ?? "").trim();
+        if (raw.length > 0)
+            return raw;
+        if (root.portalKind === "save_file" || root.portalKind === "save_files")
+            return Translation.tr("Save");
+        return root.portalDirectoryMode ? Translation.tr("Select Folder") : Translation.tr("Open");
+    }
+    function _asArray(val): var {
+        if (Array.isArray(val))
+            return val.slice();
+        if (val && typeof val === "object" && typeof val.length === "number")
+            return Array.from(val);
+        return [];
+    }
+
+    readonly property bool portalCanConfirm: {
+        if (!root.portalActive || root.activePath.length === 0)
+            return false;
+        if (root.portalKind === "save_file")
+            return String(root.files?.portalSaveName ?? "").trim().length > 0;
+        if (root.portalKind === "save_files")
+            return root._asArray(root.portalRequest?.save_files).length > 0;
+        if (root.portalDirectoryMode)
+            return true;
+        return root._selectedPortalEntries(false).length > 0
+            || root._selectedPortalEntries(true).length === 1;
+    }
+    readonly property string portalSummaryText: {
+        const toast = String(root.files?.toastMessage ?? "");
+        if (toast.length > 0)
+            return toast;
+        if (root.portalKind === "save_file")
+            return Translation.tr("Saving in %1").arg(root.activePath);
+        if (root.portalKind === "save_files") {
+            const cnt = root._asArray(root.portalRequest?.save_files).length;
+            const dirs = root._selectedPortalEntries(true);
+            const targetDir = dirs.length === 1 ? String(dirs[0].path) : root.activePath;
+            return cnt > 0
+                ? Translation.tr("Save %1 file(s) in %2").arg(cnt).arg(targetDir)
+                : Translation.tr("Save in %1").arg(targetDir);
+        }
+        if (root.portalDirectoryMode) {
+            const dirs = root._selectedPortalEntries(true);
+            if (dirs.length === 1)
+                return Translation.tr("Selected folder: %1").arg(String(dirs[0].name ?? ""));
+            if (dirs.length > 1)
+                return Translation.tr("%1 folders selected").arg(dirs.length);
+            return Translation.tr("Current folder: %1").arg(root.activePath);
+        }
+        const fs = root._selectedPortalEntries(false);
+        if (fs.length === 0)
+            return root.portalAllowsMultiple ? Translation.tr("Select one or more files") : Translation.tr("Select a file");
+        if (fs.length === 1)
+            return String(fs[0].name ?? "") + (fs[0].size_label ? (" · " + String(fs[0].size_label)) : "");
+        return Translation.tr("%1 files selected").arg(fs.length);
+    }
+
+    function _selectedPortalEntries(wantDir: bool): var {
+        const sel = Object.create(null);
+        for (const p of (root.selectedPaths ?? []))
+            sel[String(p)] = true;
+        const out = [];
+        for (const e of (root.entries ?? [])) {
+            if (e && sel[String(e.path)] && Boolean(e.is_dir) === Boolean(wantDir))
+                out.push(e);
+        }
+        return out;
+    }
+
+    function _resetPortalUiState(): void {
+        root.portalFilterMenuOpen = false;
+        root.portalOverwriteTargets = [];
+        root.portalOverwriteMessage = "";
+        if (root.promptMode === "confirmPortalOverwrite")
+            root.promptMode = "";
+        if (root.portalActive && root.portalKind === "save_file") {
+            Qt.callLater(() => {
+                if (root._destroyed || !root.portalActive || root.portalKind !== "save_file")
+                    return;
+                const sf = portalBar?.saveNameField ?? null;
+                if (!sf || !sf.visible)
+                    return;
+                sf.forceActiveFocus();
+                const dot = sf.text.lastIndexOf(".");
+                if (dot > 0)
+                    sf.select(0, dot);
+                else
+                    sf.selectAll();
+            });
+        }
+    }
+
+    property string promptMode: "" // "" | "mkdir" | "mkfile" | "create" | "rename" | "compress" | "symlink" | "connectServer" | "extractPassword" | "confirmDelete" | "confirmEmptyTrash" | "confirmRepairDrive" | "confirmCheckDrive" | "confirmPortalOverwrite"
     property string promptTargetPath: ""
     property string promptInputText: ""
     property string compressFormat: "zip"
@@ -137,6 +238,12 @@ FocusScope {
 
     Connections {
         target: root.files
+        function onPortalActiveChanged(): void {
+            root._resetPortalUiState();
+        }
+        function onPortalRequestChanged(): void {
+            root._resetPortalUiState();
+        }
         function onRailOpenChanged(): void {
             if (root.files && !root.files.railOpen && root.focusedRegion === "rail")
                 root.focusRegion(root.activeIsSecondary ? "secondary" : "primary");
@@ -251,6 +358,8 @@ FocusScope {
         property bool loadingDir: false
         property var iconForEntryFn: null
         property int focusIdx: -1
+        property bool multiSelectAllowed: true
+        property bool filterPredicateActive: false
         readonly property int gridColumns: Math.max(1, Math.floor(Math.max(1, paneGridView.width) / Math.max(1, paneGridView.cellWidth)))
 
         signal paneFocused()
@@ -884,7 +993,7 @@ FocusScope {
                         Layout.alignment: Qt.AlignHCenter
                         text: paneRoot.errorMessage.length > 0
                             ? paneRoot.errorMessage
-                            : (paneRoot.filterText.length > 0 ? Translation.tr("No matching items") : Translation.tr("This folder is empty"))
+                            : ((paneRoot.filterText.length > 0 || paneRoot.filterPredicateActive) ? Translation.tr("No matching items") : Translation.tr("This folder is empty"))
                         color: Appearance.colors.colSubtext
                     }
                 }
@@ -935,6 +1044,8 @@ FocusScope {
                     }
                     onPositionChanged: mouse => {
                         if (!(mouse.buttons & Qt.LeftButton))
+                            return;
+                        if (!paneRoot.multiSelectAllowed)
                             return;
                         curX = Math.max(0, Math.min(width, mouse.x));
                         curY = Math.max(0, Math.min(height, mouse.y));
@@ -1042,12 +1153,27 @@ FocusScope {
     readonly property var liveProps: (root.files && root.inspectPath.length > 0 && root.files.propsTargetPath === root.inspectPath) ? root.files.propsData : null
 
     onInspectPathChanged: propsLoadTimer.restart()
+    onActiveEntryChanged: {
+        if (root.files?.inspectorOpen ?? false)
+            propsLoadTimer.restart();
+    }
+    onActivePropsTabChanged: {
+        if ((root.files?.inspectorOpen ?? false) && root.activePropsTab !== "companion")
+            propsLoadTimer.restart();
+    }
 
     function refreshInspectorProperties(): void {
-        if (!root.files || !(root.files.inspectorOpen ?? false))
+        if (!root.files || !(root.files.inspectorOpen ?? false)) {
+            if (root.files)
+                root.files.clearInspectorPreview();
             return;
+        }
         root.openWithPickerOpen = false;
         root.verifyHashInput = "";
+        if (root.activePropsTab !== "companion" && root.selectedPaths.length <= 1 && root.activeEntry)
+            root.files.loadInspectorPreview(root.activeEntry);
+        else
+            root.files.clearInspectorPreview();
         if (root.inspectPath.length === 0) {
             root.files.loadProperties("", "");
             return;
@@ -1091,6 +1217,10 @@ FocusScope {
     function selectIndex(idx: int, toggle: bool, range: bool): void {
         if (!root.files || root.entries.length === 0)
             return;
+        if (root.portalActive && !root.portalAllowsMultiple) {
+            toggle = false;
+            range = false;
+        }
         const clamped = Math.max(0, Math.min(root.entries.length - 1, idx));
         const item = root.entries[clamped];
         if (!item) return;
@@ -1114,6 +1244,8 @@ FocusScope {
             root.markMode = false;
             root.setActiveSelectedPaths([p]);
         }
+        if (root.portalActive && root.portalKind === "save_file" && !Boolean(item.is_dir))
+            root.files.portalSaveName = String(item.name ?? "");
         root.focusIndex = clamped;
         root.ensureActiveIndexVisible(clamped);
     }
@@ -1122,6 +1254,10 @@ FocusScope {
         if (!root.files || root.entries.length === 0)
             return;
         const curIdx = (root.focusIndex >= 0 && root.focusIndex < root.entries.length) ? root.focusIndex : 0;
+        if (root.portalActive && !root.portalAllowsMultiple) {
+            root.selectIndex(curIdx, false, false);
+            return;
+        }
         const item = root.entries[curIdx];
         if (!item) return;
         const p = String(item.path);
@@ -1197,23 +1333,126 @@ FocusScope {
         return Boolean(entry.is_executable);
     }
 
+    function confirmPortalSelection(): void {
+        if (!root.files || !root.portalActive || root.activePath.length === 0)
+            return;
+        const kind = root.portalKind;
+        if (kind === "open_file") {
+            if (root.portalDirectoryMode) {
+                const dirs = root._selectedPortalEntries(true);
+                if (dirs.length > 0)
+                    root.files.submitPortalSelection(root.portalAllowsMultiple ? dirs.map(e => String(e.path)) : [String(dirs[0].path)]);
+                else
+                    root.files.submitPortalSelection([root.activePath]);
+                return;
+            }
+            const fs = root._selectedPortalEntries(false);
+            if (fs.length > 0) {
+                root.files.submitPortalSelection(root.portalAllowsMultiple ? fs.map(e => String(e.path)) : [String(fs[0].path)]);
+                return;
+            }
+            const dirs = root._selectedPortalEntries(true);
+            if (dirs.length === 1)
+                root.files.navigate(String(dirs[0].path));
+            return;
+        }
+        if (kind === "save_file") {
+            const name = String(root.files.portalSaveName ?? "");
+            if (name.trim().length === 0 || name === "." || name === ".."
+                    || name.indexOf("/") >= 0 || name.indexOf("\0") >= 0
+                    || name.indexOf("\r") >= 0 || name.indexOf("\n") >= 0
+                    || name.length > 255) {
+                root.files.showToast(Translation.tr("Enter a valid file name without '/'"), false, true);
+                return;
+            }
+            const curDir = root.activePath;
+            root.files.checkPortalSavePaths(curDir, [name], true, (data, err) => {
+                if (!root.portalActive || root.activePath !== curDir)
+                    return;
+                if (err || !data) {
+                    root.files.showToast(String(err || Translation.tr("Failed to verify destination path")), false, true);
+                    return;
+                }
+                const targets = root._asArray(data.targets);
+                if (targets.length === 0)
+                    return;
+                if (Boolean(data.is_dir)) {
+                    root.files.navigate(String(targets[0]));
+                    return;
+                }
+                const existing = root._asArray(data.existing);
+                if (existing.length > 0) {
+                    root.portalOverwriteTargets = targets;
+                    root.portalOverwriteMessage = Translation.tr("“%1” already exists in this folder. Replace it?").arg(name);
+                    root.beginPrompt("confirmPortalOverwrite", "", "");
+                } else {
+                    root.files.submitPortalSelection(targets);
+                }
+            });
+            return;
+        }
+        if (kind === "save_files") {
+            const names = root._asArray(root.portalRequest?.save_files);
+            if (names.length === 0)
+                return;
+            const origActivePath = root.activePath;
+            const dirs = root._selectedPortalEntries(true);
+            const curDir = dirs.length === 1 ? String(dirs[0].path) : origActivePath;
+            root.files.checkPortalSavePaths(curDir, names, false, (data, err) => {
+                if (!root.portalActive || root.activePath !== origActivePath)
+                    return;
+                if (err || !data) {
+                    root.files.showToast(String(err || Translation.tr("Failed to verify destination paths")), false, true);
+                    return;
+                }
+                const targets = root._asArray(data.targets);
+                const existing = root._asArray(data.existing);
+                if (existing.length > 0) {
+                    root.portalOverwriteTargets = targets;
+                    root.portalOverwriteMessage = existing.length === 1
+                        ? Translation.tr("“%1” already exists in this folder. Replace it?").arg(String(existing[0]))
+                        : Translation.tr("%1 files already exist in this folder. Replace them?").arg(existing.length);
+                    root.beginPrompt("confirmPortalOverwrite", "", "");
+                } else {
+                    root.files.submitPortalSelection(targets);
+                }
+            });
+        }
+    }
+
     function activateItem(entry): void {
         if (!entry || !root.files) return;
         if (entry.is_broken_symlink) {
             root.files.showToast("Broken symbolic link: " + entry.name, false);
             return;
         }
-        if (entry.is_dir)
+        if (entry.is_dir) {
             root.files.navigate(String(entry.path));
-        else if (root.entryIsExecutable(entry))
+            return;
+        }
+        if (root.portalActive) {
+            if (root.portalKind === "open_file" && !root.portalDirectoryMode) {
+                if (!root.isSelected(String(entry.path)))
+                    root.setActiveSelectedPaths([String(entry.path)]);
+                root.confirmPortalSelection();
+            } else if (root.portalKind === "save_file") {
+                root.files.portalSaveName = String(entry.name ?? "");
+                root.confirmPortalSelection();
+            } else if (root.portalKind === "save_files") {
+                root.confirmPortalSelection();
+            }
+            return;
+        }
+        if (root.entryIsExecutable(entry))
             root.files.executeFile(String(entry.path));
         else
             root.files.openExternal(String(entry.path));
     }
 
     function openContextFor(entry, sceneX: real, sceneY: real): void {
-        if (!root.files) return;
+        if (!root.files || root.portalActive) return;
         root.driveMenuOpen = false;
+        root.portalFilterMenuOpen = false;
         if (entry && !root.isSelected(String(entry.path))) {
             root.setActiveSelectedPaths([String(entry.path)]);
         }
@@ -1236,6 +1475,7 @@ FocusScope {
             return;
         root.contextMenuOpen = false;
         root.sortMenuOpen = false;
+        root.portalFilterMenuOpen = false;
         root.driveMenuTarget = driveObj;
         root.driveMenuX = Math.max(8, Math.min(root.width - 252, sceneX));
         root.driveMenuY = Math.max(8, Math.min(root.height - 270, sceneY));
@@ -1246,6 +1486,7 @@ FocusScope {
         root.contextMenuOpen = false;
         root.sortMenuOpen = false;
         root.driveMenuOpen = false;
+        root.portalFilterMenuOpen = false;
         root.compressPassword = "";
         root.promptMode = mode;
         root.promptTargetPath = targetPath;
@@ -1272,7 +1513,8 @@ FocusScope {
     function submitPrompt(): void {
         if (!root.files) return;
         const mode = root.promptMode;
-        const val = root.promptInputText.trim();
+        const rawVal = String(root.promptInputText ?? "");
+        const val = rawVal.trim();
         const target = root.promptTargetPath;
         const drv = root.promptDriveTarget;
         const compPass = (root.compressFormat === "zip" || root.compressFormat === "7z")
@@ -1318,10 +1560,17 @@ FocusScope {
         } else if (mode === "connectServer" && val.length > 0) {
             root.files.connectServer(val);
         } else if (mode === "extractPassword") {
-            if (val.length > 0 && target.length > 0)
-                root.files.extractArchive(target, Boolean(root.files.passwordPromptIntoSubfolder), val);
+            if (rawVal.length > 0 && target.length > 0)
+                root.files.extractArchive(target, Boolean(root.files.passwordPromptIntoSubfolder), rawVal);
             else
                 root.files.cancelPasswordPrompt();
+        } else if (mode === "confirmPortalOverwrite") {
+            const targets = root._asArray(root.portalOverwriteTargets);
+            root.portalOverwriteTargets = [];
+            root.portalOverwriteMessage = "";
+            if (targets.length > 0)
+                root.files.submitPortalSelection(targets);
+            return;
         }
         root.focusPrimarySurface();
     }
@@ -1349,6 +1598,7 @@ FocusScope {
         root.contextMenuOpen = false;
         root.sortMenuOpen = false;
         root.driveMenuOpen = false;
+        root.portalFilterMenuOpen = false;
         root.paletteQuery = "";
         root.paletteIndex = 0;
         root.paletteOpen = true;
@@ -1766,7 +2016,7 @@ FocusScope {
     }
 
     function beginOverlayFileDrag(isSecondary: bool, entry, sourceItem: Item, localX: real, localY: real): void {
-        if (!entry || !sourceItem)
+        if (root.portalActive || !entry || !sourceItem)
             return;
         const clickedPath = String(entry.path ?? "").trim();
         if (!clickedPath)
@@ -1956,6 +2206,11 @@ FocusScope {
             root.focusPrimarySurface();
             return true;
         }
+        if (root.portalFilterMenuOpen) {
+            root.portalFilterMenuOpen = false;
+            root.focusPrimarySurface();
+            return true;
+        }
         if (root.pathEditActive) {
             root.pathEditActive = false;
             root.focusPrimarySurface();
@@ -1977,6 +2232,10 @@ FocusScope {
         if (root.activePropsTab === "companion" && asidePane && asidePane.activeFocus) {
             asidePane.focus = false;
             root.focusPrimarySurface();
+            return true;
+        }
+        if (root.portalActive && root.files) {
+            root.files.cancelPortalPicker();
             return true;
         }
         if ((root.selectedPaths.length > 0 || root.markMode) && root.files) {
@@ -2008,6 +2267,8 @@ FocusScope {
 
         const asidePane = inspectorPanel.item?.companionAsidePane ?? null;
         if (ctrl && !alt && key === Qt.Key_K) {
+            if (root.portalActive)
+                return true;
             root._pendingVimKey = "";
             if (root.activePropsTab === "companion" && asidePane && asidePane.activeFocus && root.files.inspectorOpen) {
                 asidePane.focus = false;
@@ -2023,7 +2284,7 @@ FocusScope {
 
         if (root.files.quickLookEntry) {
             if (key === Qt.Key_Space) { root.files.closeQuickLook(); return true; }
-            if (String(root.files.quickLookEntry.kind ?? "") === "Pdf") {
+            if (Boolean(root.files.quickLookIsDoc)) {
                 if (key === Qt.Key_PageUp || key === Qt.Key_BracketLeft) { root.files.stepQuickLookPdfPage(-1); return true; }
                 if (key === Qt.Key_PageDown || key === Qt.Key_BracketRight) { root.files.stepQuickLookPdfPage(1); return true; }
             }
@@ -2035,11 +2296,18 @@ FocusScope {
         if (root.paletteOpen || root.bulkRenameOpen || root.diskUsageOpen || root.dupFinderOpen || root.openWithModalOpen || Boolean(root.files?.conflictRequest))
             return false;
 
-        const editing = root.pathEditActive || root.filterBarOpen || root.promptMode.length > 0;
+        const editing = root.pathEditActive
+            || root.filterBarOpen
+            || root.promptMode.length > 0
+            || Boolean(portalBar?.saveNameField?.activeFocus)
+            || Boolean(inspectorPanel.item?.verifyHashField?.activeFocus)
+            || Boolean(inspectorPanel.item?.companionFallbackInput?.activeFocus);
 
         if (ctrl && !alt) {
             root._pendingVimKey = "";
             if (key === Qt.Key_P) {
+                if (root.portalActive)
+                    return true;
                 root.openCommandPalette();
                 return true;
             }
@@ -2053,26 +2321,39 @@ FocusScope {
                 Qt.callLater(() => { if (!root._destroyed && filterField) filterField.forceActiveFocus(); });
                 return true;
             }
-            if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }
-            if (key === Qt.Key_T) { root.files.newTab(""); return true; }
-            if (key === Qt.Key_W) { root.files.closeTab(root.files.activeTabIndex); return true; }
-            if (key === Qt.Key_Backtab) { root.files.prevTab(); return true; }
-            if (key === Qt.Key_Tab) { root.files.nextTab(); return true; }
+            if (key === Qt.Key_T && shift) { if (root.portalActive) return true; root.files.reopenClosedTab(); return true; }
+            if (key === Qt.Key_T) { if (root.portalActive) return true; root.files.newTab(""); return true; }
+            if (key === Qt.Key_W) { if (root.portalActive) return true; root.files.closeTab(root.files.activeTabIndex); return true; }
+            if (key === Qt.Key_Backtab) { if (root.portalActive) return true; root.files.prevTab(); return true; }
+            if (key === Qt.Key_Tab) { if (root.portalActive) return true; root.files.nextTab(); return true; }
             if (key === Qt.Key_H) { root.files.toggleHidden(); return true; }
             if (key === Qt.Key_1) { root.files.setViewMode("grid"); return true; }
             if (key === Qt.Key_2) { root.files.setViewMode("list"); return true; }
             if (key === Qt.Key_3) { root.files.setViewMode("gallery"); return true; }
             if (key === Qt.Key_I && !editing) { root.files.toggleInspector(); return true; }
             if (!editing) {
-                if (key === Qt.Key_C) { const ps = root.actionPaths(); if (ps.length > 0) root.files.copyPaths(ps); return true; }
-                if (key === Qt.Key_X) { const ps = root.actionPaths(); if (ps.length > 0) root.files.cutPaths(ps); return true; }
-                if (key === Qt.Key_V && shift) { root.files.pasteClipboardAsFile(); return true; }
-                if (key === Qt.Key_V) { root.files.paste(); return true; }
-                if (key === Qt.Key_Z && !shift) { root.files.undo(); return true; }
-                if ((key === Qt.Key_Z && shift) || key === Qt.Key_Y || (key === Qt.Key_R && root.files.vimKeybindings)) { root.files.redo(); return true; }
+                if (key === Qt.Key_C) { if (root.portalActive) return true; const ps = root.actionPaths(); if (ps.length > 0) root.files.copyPaths(ps); return true; }
+                if (key === Qt.Key_X) { if (root.portalActive) return true; const ps = root.actionPaths(); if (ps.length > 0) root.files.cutPaths(ps); return true; }
+                if (key === Qt.Key_V && shift) { if (root.portalActive) return true; root.files.pasteClipboardAsFile(); return true; }
+                if (key === Qt.Key_V) { if (root.portalActive) return true; root.files.paste(); return true; }
+                if (key === Qt.Key_Z && !shift) { if (root.portalActive) return true; root.files.undo(); return true; }
+                if ((key === Qt.Key_Z && shift) || key === Qt.Key_Y || (key === Qt.Key_R && root.files.vimKeybindings)) { if (root.portalActive) return true; root.files.redo(); return true; }
                 if (key === Qt.Key_D && root.files.vimKeybindings) { root.moveFocusedRegion(10, 320); return true; }
                 if (key === Qt.Key_U && root.files.vimKeybindings) { root.moveFocusedRegion(-10, -320); return true; }
-                if (key === Qt.Key_A) { root.setActiveSelectedPaths(root.entries.map(e => String(e.path))); return true; }
+                if (key === Qt.Key_A) {
+                    if (root.portalActive) {
+                        if (!root.portalAllowsMultiple)
+                            return true;
+                        root.setActiveSelectedPaths(
+                            root.entries
+                                .filter(e => root.portalDirectoryMode ? Boolean(e.is_dir) : !Boolean(e.is_dir))
+                                .map(e => String(e.path))
+                        );
+                        return true;
+                    }
+                    root.setActiveSelectedPaths(root.entries.map(e => String(e.path)));
+                    return true;
+                }
                 if (key === Qt.Key_N && shift) { root.beginPrompt("mkdir", "", "New Folder"); return true; }
             }
         }
@@ -2092,21 +2373,27 @@ FocusScope {
                     ? root.inspectEntry
                     : (root.cursorEntry ?? root.activeEntry ?? root.inspectEntry);
                 if (target) {
-                    root.files.openQuickLook(target);
+                    const curDocPage = (String(root.files.inspectorPreviewPath ?? "") === String(target.path ?? "")
+                        && String(root.files.inspectorPreviewMode ?? "") === "doc")
+                        ? Number(root.files.inspectorDocPage ?? 1)
+                        : 1;
+                    root.files.openQuickLook(target, curDocPage);
                     return true;
                 }
             }
-            if (key === Qt.Key_Return || key === Qt.Key_Enter) { root.openPropertiesForSelection(); return true; }
-            if (key === Qt.Key_T && shift) { root.files.reopenClosedTab(); return true; }
-            if (key === Qt.Key_T) { root.files.newTab(""); return true; }
-            if (key === Qt.Key_W) { root.files.closeTab(root.files.activeTabIndex); return true; }
+            if (key === Qt.Key_Return || key === Qt.Key_Enter) { if (root.portalActive) return true; root.openPropertiesForSelection(); return true; }
+            if (key === Qt.Key_T && shift) { if (root.portalActive) return true; root.files.reopenClosedTab(); return true; }
+            if (key === Qt.Key_T) { if (root.portalActive) return true; root.files.newTab(""); return true; }
+            if (key === Qt.Key_W) { if (root.portalActive) return true; root.files.closeTab(root.files.activeTabIndex); return true; }
             if (key >= Qt.Key_1 && key <= Qt.Key_9) {
+                if (root.portalActive)
+                    return true;
                 root.files.switchTab(key - Qt.Key_1);
                 return true;
             }
         }
 
-        if (key === Qt.Key_F3) { root.files.toggleSplitView(); return true; }
+        if (key === Qt.Key_F3) { if (root.portalActive) return true; root.files.toggleSplitView(); return true; }
         if (key === Qt.Key_F9) { root.files.toggleRail(); return true; }
         if (key === Qt.Key_F5) { root.files.refresh(); return true; }
 
@@ -2157,6 +2444,26 @@ FocusScope {
             if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.stepRailFocus(-1); return true; }
             if (key === Qt.Key_Return || key === Qt.Key_Enter || (root.files.vimKeybindings && !shift && (key === Qt.Key_L || key === Qt.Key_O))) { root.activateFocusedRailItem(); return true; }
         } else if (root.focusedRegion === "preview") {
+            if (key === Qt.Key_Left || key === Qt.Key_PageUp || key === Qt.Key_BracketLeft || (root.files.vimKeybindings && !shift && key === Qt.Key_H)) {
+                if ((root.files.inspectorDocPages ?? 1) > 1 && String(root.files.inspectorPreviewMode ?? "") === "doc") {
+                    root.files.stepInspectorDocPage(-1);
+                    return true;
+                }
+            }
+            if (key === Qt.Key_Right || key === Qt.Key_PageDown || key === Qt.Key_BracketRight || (root.files.vimKeybindings && !shift && key === Qt.Key_L)) {
+                if ((root.files.inspectorDocPages ?? 1) > 1 && String(root.files.inspectorPreviewMode ?? "") === "doc") {
+                    root.files.stepInspectorDocPage(1);
+                    return true;
+                }
+            }
+            if (key === Qt.Key_Home && (root.files.inspectorDocPages ?? 1) > 1 && String(root.files.inspectorPreviewMode ?? "") === "doc") {
+                root.files.loadInspectorDocPage(1);
+                return true;
+            }
+            if (key === Qt.Key_End && (root.files.inspectorDocPages ?? 1) > 1 && String(root.files.inspectorPreviewMode ?? "") === "doc") {
+                root.files.loadInspectorDocPage(root.files.inspectorDocPages);
+                return true;
+            }
             if (key === Qt.Key_Down || (root.files.vimKeybindings && !shift && key === Qt.Key_J)) { root.scrollOverlayFlick(inspectorPanel.item?.previewFlick ?? null, 48); return true; }
             if (key === Qt.Key_Up || (root.files.vimKeybindings && !shift && key === Qt.Key_K)) { root.scrollOverlayFlick(inspectorPanel.item?.previewFlick ?? null, -48); return true; }
             if ((key === Qt.Key_Return || key === Qt.Key_Enter || (root.files.vimKeybindings && !shift && key === Qt.Key_O)) && root.inspectEntry) { root.activateItem(root.inspectEntry); return true; }
@@ -2168,10 +2475,14 @@ FocusScope {
         }
         const renameEntry = root.cursorEntry ?? root.activeEntry;
         if (key === Qt.Key_F2 && renameEntry) {
+            if (root.portalActive)
+                return true;
             root.beginPrompt("rename", String(renameEntry.path), String(renameEntry.name));
             return true;
         }
         if (key === Qt.Key_Delete) {
+            if (root.portalActive)
+                return true;
             const ps = root.actionPaths();
             if (ps.length > 0) {
                 if (shift || (root.files?.activeIsTrash ?? false)) {
@@ -2190,7 +2501,21 @@ FocusScope {
             root.toggleSelectAndAdvance();
             return true;
         }
-        if ((key === Qt.Key_Return || key === Qt.Key_Enter) && renameEntry) { root.activateItem(renameEntry); return true; }
+        if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+            if (root.portalActive) {
+                if (root.selectedPaths.length > 1)
+                    root.confirmPortalSelection();
+                else if (renameEntry)
+                    root.activateItem(renameEntry);
+                else if (root.portalCanConfirm)
+                    root.confirmPortalSelection();
+                return true;
+            }
+            if (renameEntry) {
+                root.activateItem(renameEntry);
+                return true;
+            }
+        }
         const isGridMode = (root.files.viewMode !== "list") && (root.focusedRegion === "primary" || root.focusedRegion === "secondary");
         if (isGridMode) {
             if (key === Qt.Key_Right) { root.moveCursor(1); return true; }
@@ -2215,13 +2540,14 @@ FocusScope {
         if (key === Qt.Key_G && shift) { root.jumpCursor(root.entries.length - 1); return true; }
         if (key === Qt.Key_H && shift) { root.files.goBack(); return true; }
         if (key === Qt.Key_L && shift) { root.files.goForward(); return true; }
-        if (key === Qt.Key_BracketLeft) { root.files.prevTab(); return true; }
-        if (key === Qt.Key_BracketRight) { root.files.nextTab(); return true; }
-        if (key === Qt.Key_T && !shift) { root.files.newTab(""); return true; }
-        if (!shift && key >= Qt.Key_1 && key <= Qt.Key_9) { root.files.switchTab(key - Qt.Key_1); return true; }
-        if (key === Qt.Key_Y && !shift) { const ps = root.actionPaths(); if (ps.length > 0) root.files.copyPaths(ps); return true; }
-        if (key === Qt.Key_X && !shift) { const ps = root.actionPaths(); if (ps.length > 0) root.files.cutPaths(ps); return true; }
+        if (key === Qt.Key_BracketLeft) { if (root.portalActive) return true; root.files.prevTab(); return true; }
+        if (key === Qt.Key_BracketRight) { if (root.portalActive) return true; root.files.nextTab(); return true; }
+        if (key === Qt.Key_T && !shift) { if (root.portalActive) return true; root.files.newTab(""); return true; }
+        if (!shift && key >= Qt.Key_1 && key <= Qt.Key_9) { if (root.portalActive) return true; root.files.switchTab(key - Qt.Key_1); return true; }
+        if (key === Qt.Key_Y && !shift) { if (root.portalActive) return true; const ps = root.actionPaths(); if (ps.length > 0) root.files.copyPaths(ps); return true; }
+        if (key === Qt.Key_X && !shift) { if (root.portalActive) return true; const ps = root.actionPaths(); if (ps.length > 0) root.files.cutPaths(ps); return true; }
         if (key === Qt.Key_D && !shift) {
+            if (root.portalActive) return true;
             const ps = root.actionPaths();
             if (ps.length > 0) {
                 if (root.files?.activeIsTrash ?? false) {
@@ -2236,6 +2562,7 @@ FocusScope {
             return true;
         }
         if (key === Qt.Key_D && shift) {
+            if (root.portalActive) return true;
             const ps = root.actionPaths();
             if (ps.length > 0) {
                 if (root.files.confirmPermanentDelete)
@@ -2245,12 +2572,12 @@ FocusScope {
             }
             return true;
         }
-        if (key === Qt.Key_A && !shift) { root.beginPrompt("create", "", ""); return true; }
+        if (key === Qt.Key_A && !shift) { if (root.portalActive) return true; root.beginPrompt("create", "", ""); return true; }
         if ((key === Qt.Key_H && !shift) || key === Qt.Key_Minus) { root.files.goParent(); return true; }
         if (((key === Qt.Key_L && !shift) || key === Qt.Key_O) && renameEntry) { root.activateItem(renameEntry); return true; }
-        if (key === Qt.Key_P) { root.files.paste(); return true; }
-        if (key === Qt.Key_U) { root.files.undo(); return true; }
-        if (key === Qt.Key_R && renameEntry) { root.beginPrompt("rename", String(renameEntry.path), String(renameEntry.name)); return true; }
+        if (key === Qt.Key_P) { if (root.portalActive) return true; root.files.paste(); return true; }
+        if (key === Qt.Key_U) { if (root.portalActive) return true; root.files.undo(); return true; }
+        if (key === Qt.Key_R && renameEntry) { if (root.portalActive) return true; root.beginPrompt("rename", String(renameEntry.path), String(renameEntry.name)); return true; }
         if (key === Qt.Key_Period) { root.files.toggleHidden(); return true; }
         if (key === Qt.Key_Slash) {
             root.filterBarOpen = true;
@@ -2267,12 +2594,13 @@ FocusScope {
 
     MouseArea {
         anchors.fill: parent
-        visible: root.contextMenuOpen || root.sortMenuOpen || root.driveMenuOpen
+        visible: root.contextMenuOpen || root.sortMenuOpen || root.driveMenuOpen || root.portalFilterMenuOpen
         z: 40
         onClicked: {
             root.contextMenuOpen = false;
             root.sortMenuOpen = false;
             root.driveMenuOpen = false;
+            root.portalFilterMenuOpen = false;
         }
     }
 
@@ -2889,9 +3217,73 @@ FocusScope {
                 anchors.fill: parent
                 spacing: 0
 
+                // Abyss File Picker Header (replaces TabStrip when portal mode is active)
+                Rectangle {
+                    objectName: "alisFilesPortalHeader"
+                    visible: root.portalActive
+                    Layout.fillWidth: true
+                    height: 42
+                    color: Qt.alpha(Appearance.colors.colLayer0, 0.62)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 8
+                        spacing: 10
+
+                        MaterialSymbol {
+                            text: (root.portalKind === "save_file" || root.portalKind === "save_files")
+                                ? "save"
+                                : "folder_open"
+                            iconSize: 18
+                            color: Appearance.colors.colPrimary
+                        }
+
+                        StyledText {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                            font.pixelSize: Appearance.font.pixelSize.small
+                            font.weight: Font.DemiBold
+                            color: Appearance.colors.colOnSurface
+                            text: String(root.portalRequest?.title ?? Translation.tr("Choose File"))
+                        }
+
+                        Rectangle {
+                            visible: String(root.portalRequest?.app_id ?? "").trim().length > 0
+                            implicitWidth: Math.min(180, appIdLabel.implicitWidth + 14)
+                            height: 22
+                            radius: 7
+                            color: Appearance.colors.colLayer2
+                            StyledText {
+                                id: appIdLabel
+                                anchors.centerIn: parent
+                                width: Math.min(166, implicitWidth)
+                                elide: Text.ElideRight
+                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                color: Appearance.colors.colSubtext
+                                text: String(root.portalRequest?.app_id ?? "").trim()
+                            }
+                        }
+
+                        HeadToolButton {
+                            iconName: "close"
+                            StyledToolTip { text: Translation.tr("Cancel (Esc)") }
+                            onClicked: if (root.files) root.files.cancelPortalPicker()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: root.portalActive
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.25)
+                }
+
                 // Auto-hiding Unified TabStrip (shows single tabs + 2-in-1 merged Split Tabs)
                 Rectangle {
-                    visible: (root.files?.tabs ?? []).length > 1 || (root.files?.splitOpen ?? false)
+                    visible: !root.portalActive && ((root.files?.tabs ?? []).length > 1 || (root.files?.splitOpen ?? false))
                     Layout.fillWidth: true
                     height: 38
                     color: Qt.alpha(Appearance.colors.colLayer0, 0.45)
@@ -3380,14 +3772,25 @@ FocusScope {
                     HeadToolButton {
                         toggled: root.sortMenuOpen
                         iconName: "swap_vert"
-                        onClicked: root.sortMenuOpen = !root.sortMenuOpen
+                        onClicked: {
+                            root.portalFilterMenuOpen = false;
+                            root.sortMenuOpen = !root.sortMenuOpen;
+                        }
                     }
 
                     HeadToolButton {
+                        visible: !root.portalActive
                         toggled: root.files?.splitOpen ?? false
                         iconName: "splitscreen_right"
                         StyledToolTip { text: Translation.tr("Split View (F3)") }
                         onClicked: if (root.files) root.files.toggleSplitView()
+                    }
+
+                    HeadToolButton {
+                        visible: root.portalActive
+                        iconName: "create_new_folder"
+                        StyledToolTip { text: Translation.tr("New Folder (Ctrl+Shift+N)") }
+                        onClicked: root.beginPrompt("mkdir", "", "New Folder")
                     }
 
                     HeadToolButton {
@@ -3487,6 +3890,8 @@ FocusScope {
                             height: bodyArea.height
                             files: root.files
                             paneDirPath: String(root.files?.currentPath ?? "")
+                            multiSelectAllowed: !root.portalActive || root.portalAllowsMultiple
+                            filterPredicateActive: Boolean(root.portalActive && (root.portalDirectoryMode || ((root.files?.portalFilters ?? []).length > 0 && ((root.files?.portalFilters?.[root.files?.portalActiveFilterIndex ?? 0]?.patterns ?? []).length > 0))))
                             isSecondary: false
                             splitOpen: root.files?.splitOpen ?? false
                             isActivePane: !root.activeIsSecondary
@@ -3755,6 +4160,7 @@ FocusScope {
 
                 // Bottom Status Bar (inline transient notification replaces item count temporarily)
                 RowLayout {
+                    visible: !root.portalActive
                     Layout.fillWidth: true
                     Layout.leftMargin: 14
                     Layout.rightMargin: 14
@@ -3921,6 +4327,11 @@ FocusScope {
                         }
                     }
                 }
+
+                FilesComp.AlisFilesPortalBar {
+                    id: portalBar
+                    hostRoot: root
+                }
             }
         }
 
@@ -3999,6 +4410,75 @@ FocusScope {
         const cur = root.activePath;
         const parts = cur.split("/").filter(Boolean);
         return parts.length > 0 ? parts[parts.length - 1] : "/";
+    }
+
+    // ── Floating Portal Filter Selector Popover ──────────────────────────
+    Rectangle {
+        id: portalFilterMenu
+        objectName: "alisFilesPortalFilterMenu"
+        visible: root.portalActive && root.portalFilterMenuOpen && (root.files?.portalFilters ?? []).length > 0
+        z: 55
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: inspectorPanel.visible ? (inspectorPanel.width + 20) : 20
+        anchors.bottomMargin: Math.max(58, portalBar.height + 16)
+        width: Math.min(280, Math.max(196, portalFilterCol.implicitWidth + 12))
+        height: Math.min(260, portalFilterCol.implicitHeight + 12)
+        radius: 14
+        color: Appearance.colors.colLayer2
+        border.width: 1
+        border.color: Qt.alpha(Appearance.colors.colOutlineVariant, 0.45)
+
+        Flickable {
+            anchors.fill: parent
+            anchors.margins: 6
+            contentHeight: portalFilterCol.implicitHeight
+            clip: true
+
+            ColumnLayout {
+                id: portalFilterCol
+                width: parent.width
+                spacing: 2
+
+                Repeater {
+                    model: root.files?.portalFilters ?? []
+                    delegate: RippleButton {
+                        id: fltRow
+                        required property int index
+                        required property var modelData
+                        readonly property bool isCurrent: fltRow.index === (root.files?.portalActiveFilterIndex ?? 0)
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        buttonRadius: 8
+                        colBackground: isCurrent
+                            ? Appearance.colors.colSecondaryContainer
+                            : "transparent"
+                        colBackgroundHover: isCurrent
+                            ? Appearance.colors.colSecondaryContainerHover
+                            : Appearance.colors.colLayer1Hover
+                        onClicked: {
+                            root.portalFilterMenuOpen = false;
+                            if (root.files)
+                                root.files.setPortalFilterIndex(fltRow.index);
+                            root.focusPrimarySurface();
+                        }
+                        contentItem: StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            width: parent.width - 14
+                            elide: Text.ElideRight
+                            text: (fltRow.isCurrent ? "✓  " : "    ") + String(fltRow.modelData?.name ?? "")
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            font.weight: fltRow.isCurrent ? Font.DemiBold : Font.Normal
+                            color: fltRow.isCurrent
+                                ? Appearance.colors.colOnSecondaryContainer
+                                : Appearance.colors.colOnSurface
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ── Externalized Popover Menus (Sort / Context / Drive) ────────────────

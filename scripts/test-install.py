@@ -163,10 +163,16 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-install-") as name:
     enabled = installer.remove_plugin(plugin_data, "local_music")
     assert enabled == ["nexus", "spaced_repetition", "exercises_tracker"]
     assert not (plugin_data / "plugins/local_music").exists()
-    enabled = installer.remove_plugin(plugin_data, "nexus")
-    assert enabled == ["spaced_repetition", "exercises_tracker"]
-    assert not (plugin_data / "plugins/nexus").exists()
-    assert sorted(p.name for p in (plugin_data / "plugins").iterdir()) == ["exercises_tracker", "spaced_repetition"]
+    try:
+        installer.remove_plugin(plugin_data, "nexus")
+        raise AssertionError("Built-in nexus plugin removal should be rejected")
+    except ValueError:
+        pass
+    assert (plugin_data / "plugins/nexus").exists()
+    enabled = installer.remove_plugin(plugin_data, "spaced_repetition")
+    assert enabled == ["nexus", "exercises_tracker"]
+    assert not (plugin_data / "plugins/spaced_repetition").exists()
+    assert sorted(p.name for p in (plugin_data / "plugins").iterdir()) == ["exercises_tracker", "nexus"]
     assert (plugin_data / "current").exists()
     installer.uninstall(plugin_data)
     assert not (plugin_data / "current").exists() and not (plugin_data / "installed-plugins.json").exists()
@@ -284,26 +290,81 @@ with tempfile.TemporaryDirectory(prefix="alis-intergration-install-") as name:
     remaining = sorted(p.name for p in rel_dir.iterdir())
     assert "rel-0" in remaining and "rel-1" in remaining and len(remaining) <= 4, remaining
 
-    # Upgrading split-v2 -> base-v2 preserves split plugins and records .previous
+    # Upgrading split-v2 -> base-v2 preserves split plugins with valid plugin-manifest.json and records .previous
     mig_data = private / "split-to-base"
     split_rel = installer.install(mig_data, source, include_all_plugins=True)
     base_rel2 = installer.install_base(mig_data, source, force=True)
     if split_rel != base_rel2:
         assert (mig_data / ".previous").read_text(encoding="utf-8").strip() == split_rel.name
     assert (mig_data / "plugins/nexus").is_dir() and (mig_data / "plugins/thinkfan").is_dir()
+    for pid in ("nexus", "thinkfan"):
+        pm_path = mig_data / "plugins" / pid / "plugin-manifest.json"
+        assert pm_path.is_file(), f"missing migrated plugin-manifest.json for {pid}"
+        pm_doc = json.loads(pm_path.read_text(encoding="utf-8"))
+        assert pm_doc["schemaVersion"] == 1 and pm_doc["id"] == pid and pm_doc["hostApi"] == 1
+        assert pm_doc["sourceSha"] == split_rel.name
+        assert pm_doc["files"] == installer.payload_inventory(mig_data / "plugins" / pid, ignore_names=("plugin-manifest.json",))
     installed_after, explicit_after = installer.load_installed_plugins(mig_data)
     assert explicit_after and "nexus" in installed_after and "thinkfan" in installed_after
 
-    # 6. Dirty install_plugin records payload-hashed sourceSha in plugin-manifest.json (consistent with install_base)
+    # Backfill missing plugin-manifest.json on already-migrated non-symlink plugin dirs
+    (mig_data / "plugins/thinkfan/plugin-manifest.json").unlink()
+    installer.install_base(mig_data, source)
+    backfilled = json.loads((mig_data / "plugins/thinkfan/plugin-manifest.json").read_text(encoding="utf-8"))
+    assert backfilled["schemaVersion"] == 1 and backfilled["id"] == "thinkfan"
+    assert backfilled["files"] == installer.payload_inventory(mig_data / "plugins/thinkfan", ignore_names=("plugin-manifest.json",))
+
+    # install_plugin from split-v2 auto-upgrades layout to base-v2
+    split_to_plugin = private / "split-to-plugin"
+    installer.install(split_to_plugin, source, include_all_plugins=True)
+    assert json.loads(((split_to_plugin / "current").resolve() / "manifest.json").read_text())["layout"] == "split-v2"
+    installer.install_plugin(split_to_plugin, "thinkfan", source)
+    assert json.loads(((split_to_plugin / "current").resolve() / "manifest.json").read_text())["layout"] == "base-v2"
+    assert (split_to_plugin / "plugins/nexus/plugin-manifest.json").is_file()
+
+    # Atomic rollback in install_base(force=True) preserves existing live release if swap fails
+    base_rb_data = private / "base-rollback-data"
+    live_base_rel = installer.install_base(base_rb_data, source)
+    live_session_before = (live_base_rel / "AlisSession.qml").read_bytes()
+    real_replace2 = installer.os.replace
+    def failing_base_replace(src_p, dst_p):
+        if Path(dst_p) == live_base_rel and "old" not in str(src_p):
+            raise OSError("Simulated base swap failure")
+        return real_replace2(src_p, dst_p)
+    installer.os.replace = failing_base_replace
+    try:
+        try:
+            installer.install_base(base_rb_data, source, force=True)
+            raise AssertionError("Expected simulated base swap failure")
+        except OSError:
+            pass
+    finally:
+        installer.os.replace = real_replace2
+    assert (live_base_rel / "AlisSession.qml").read_bytes() == live_session_before
+
+    # 6. Dirty install_plugin records payload-hashed sourceSha in plugin-manifest.json and detects dirty manifest.json
     dirty_plugin_data = private / "dirty-plugin-sha"
     head_sha = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     (source / "plugins/thinkfan/services/ThinkFanService.qml").write_text(
         (source / "plugins/thinkfan/services/ThinkFanService.qml").read_text(encoding="utf-8") + "\n// dirty-check\n",
         encoding="utf-8",
     )
-    installer.install_plugin(dirty_plugin_data, "thinkfan", source, allow_dirty=True)
+    rel_dirty1, _ = installer.install_plugin(dirty_plugin_data, "thinkfan", source, allow_dirty=True)
     pm = json.loads((dirty_plugin_data / "plugins/thinkfan/plugin-manifest.json").read_text(encoding="utf-8"))
     assert pm["sourceSha"] != head_sha and len(pm["sourceSha"]) == 40, pm["sourceSha"]
+    # Second dirty install_plugin with unchanged base does NOT reinstall base
+    base_mtime_before = (rel_dirty1 / "manifest.json").stat().st_mtime_ns
+    rel_dirty2, _ = installer.install_plugin(dirty_plugin_data, "thinkfan", source, allow_dirty=True)
+    assert rel_dirty2 == rel_dirty1
+    assert (rel_dirty1 / "manifest.json").stat().st_mtime_ns == base_mtime_before
+    # Editing manifest.json in dirty tree produces a distinct dirty base sourceSha
+    manifest_orig = (source / "manifest.json").read_text(encoding="utf-8")
+    manifest_mod = json.loads(manifest_orig)
+    manifest_mod["version"] = manifest_mod["version"] + "-dirtytest"
+    (source / "manifest.json").write_text(json.dumps(manifest_mod, indent=2) + "\n", encoding="utf-8")
+    rel_dirty3, _ = installer.install_plugin(dirty_plugin_data, "thinkfan", source, allow_dirty=True)
+    assert rel_dirty3 != rel_dirty1
+    (source / "manifest.json").write_text(manifest_orig, encoding="utf-8")
     subprocess.run(["git", "-C", str(source), "checkout", "--", "plugins/thinkfan/services/ThinkFanService.qml"], check=True)
 
 print("ALIS_INTERGRATION_INSTALL_PASS base-v2 per-plugin-isolation exact-source immutable-release split-helpers")

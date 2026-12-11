@@ -8,6 +8,7 @@ use std::fs;
 use std::hash::Hash;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -147,7 +148,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static PRUNE_RUNNING: AtomicBool = AtomicBool::new(false);
 
-fn touch_cache_mtime(path: &Path) {
+pub(crate) fn touch_cache_mtime(path: &Path) {
     if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -222,7 +223,7 @@ fn maybe_schedule_cache_prune(cache_dir: &Path) {
         });
 }
 
-fn safe_cli_path(path: &Path) -> PathBuf {
+pub(crate) fn safe_cli_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
     }
@@ -240,22 +241,59 @@ fn ffmpeg_file_arg(path: &Path) -> OsString {
     out
 }
 
-fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Output> {
+unsafe extern "C" {
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+const SIGKILL_NUM: i32 = 9;
+
+fn kill_process_group(child: &mut std::process::Child) {
+    let pid = child.id() as i32;
+    if pid > 1 {
+        unsafe {
+            let _ = kill(-pid, SIGKILL_NUM);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Output> {
+    run_command_with_timeout_cancel(cmd, timeout, None)
+}
+
+pub(crate) fn run_command_with_timeout_cancel(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Option<Output> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return None;
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Place child in its own process group so timeout/cancel kills nested children
+    // (such as soffice.bin spawned by soffice) and unblocks pipe reader threads.
+    unsafe {
+        cmd.pre_exec(|| {
+            let _ = setpgid(0, 0);
+            Ok(())
+        });
+    }
     let mut child = cmd.spawn().ok()?;
     let mut stdout_pipe = child.stdout.take()?;
     let mut stderr_pipe = child.stderr.take()?;
 
     let (tx_out, rx_out) = mpsc::channel();
-    std::thread::spawn(move || {
+    let out_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout_pipe.read_to_end(&mut buf);
         let _ = tx_out.send(buf);
     });
     let (tx_err, rx_err) = mpsc::channel();
-    std::thread::spawn(move || {
+    let err_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stderr_pipe.read_to_end(&mut buf);
         let _ = tx_err.send(buf);
@@ -263,19 +301,27 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Outp
 
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            kill_process_group(&mut child);
+            let _ = out_handle.join();
+            let _ = err_handle.join();
+            return None;
+        }
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_group(&mut child);
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_group(&mut child);
+                let _ = out_handle.join();
+                let _ = err_handle.join();
                 return None;
             }
         }
@@ -287,6 +333,8 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<Outp
     let stderr = rx_err
         .recv_timeout(Duration::from_millis(300))
         .unwrap_or_default();
+    let _ = out_handle.join();
+    let _ = err_handle.join();
     Some(Output {
         status,
         stdout,
@@ -328,7 +376,7 @@ pub fn is_safe_image_to_decode(path: &Path) -> bool {
     true
 }
 
-fn unique_tmp_path(cached: &Path, ext: &str) -> PathBuf {
+pub(crate) fn unique_tmp_path(cached: &Path, ext: &str) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let stem = cached
@@ -341,13 +389,13 @@ fn unique_tmp_path(cached: &Path, ext: &str) -> PathBuf {
         .join(format!(".{stem}-{pid}-{seq}.{ext}"))
 }
 
-fn is_non_empty_file(path: &Path) -> bool {
+pub(crate) fn is_non_empty_file(path: &Path) -> bool {
     fs::metadata(path)
         .map(|m| m.is_file() && m.len() > 0)
         .unwrap_or(false)
 }
 
-fn commit_tmp_file(tmp: &Path, dest: &Path) -> Option<PathBuf> {
+pub(crate) fn commit_tmp_file(tmp: &Path, dest: &Path) -> Option<PathBuf> {
     if !is_non_empty_file(tmp) {
         let _ = fs::remove_file(tmp);
         return None;
@@ -430,7 +478,7 @@ pub fn texture_from_scaled_buffer(buf: ScaledImageBuffer) -> gdk::Texture {
     gdk::MemoryTexture::new(buf.width, buf.height, format, &gbytes, buf.rowstride).upcast()
 }
 
-fn low_priority_command(program: &str) -> Command {
+pub(crate) fn low_priority_command(program: &str) -> Command {
     static IONICE_BIN: OnceLock<Option<&'static str>> = OnceLock::new();
     static NICE_BIN: OnceLock<Option<&'static str>> = OnceLock::new();
     let ionice = *IONICE_BIN.get_or_init(|| {
@@ -546,7 +594,16 @@ pub fn load_texture_from_path(path: &Path) -> Option<gdk::Texture> {
     gdk::Texture::from_file(&gfile).ok()
 }
 
-fn render_pdf_page_in(cache_dir: &Path, path: &Path, page: u32, max_dim: i32) -> Option<PathBuf> {
+pub(crate) fn render_pdf_page_in(
+    cache_dir: &Path,
+    path: &Path,
+    page: u32,
+    max_dim: i32,
+    cancel: Option<&AtomicBool>,
+) -> Option<PathBuf> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return None;
+    }
     let meta = fs::metadata(path).ok();
     let len = meta.as_ref().map(|m| m.len());
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
@@ -573,7 +630,7 @@ fn render_pdf_page_in(cache_dir: &Path, path: &Path, page: u32, max_dim: i32) ->
     ])
     .arg(&safe_in)
     .arg(&tmp_prefix);
-    match run_command_with_timeout(&mut cmd, PDF_CMD_TIMEOUT) {
+    match run_command_with_timeout_cancel(&mut cmd, PDF_CMD_TIMEOUT, cancel) {
         Some(o) if o.status.success() => commit_tmp_file(&tmp_png, &expected),
         _ => {
             let _ = fs::remove_file(&tmp_png);
@@ -583,7 +640,7 @@ fn render_pdf_page_in(cache_dir: &Path, path: &Path, page: u32, max_dim: i32) ->
 }
 
 pub fn render_pdf_page(path: &Path, page: u32, max_dim: i32) -> Option<PathBuf> {
-    render_pdf_page_in(&thumb_cache_dir(), path, page, max_dim)
+    render_pdf_page_in(&thumb_cache_dir(), path, page, max_dim, None)
 }
 
 pub fn pdf_page_count(path: &Path) -> Option<u32> {
@@ -962,7 +1019,7 @@ mod tests {
         fs::write(&bad_pdf, b"not a valid pdf file").unwrap();
 
         assert!(ensure_pdf_thumb_in(&cache, &bad_pdf, 128).is_none());
-        assert!(render_pdf_page_in(&cache, &bad_pdf, 1, 256).is_none());
+        assert!(render_pdf_page_in(&cache, &bad_pdf, 1, 256, None).is_none());
 
         // Zero-byte temp files must never be committed into the cache.
         let empty_tmp = cache.join(".empty-tmp.png");
@@ -1052,7 +1109,7 @@ mod tests {
         let thumb2 = ensure_pdf_thumb_in(&cache, &pdf_path, 96).expect("cached pdf thumb");
         assert_eq!(thumb1, thumb2);
 
-        let page2 = render_pdf_page_in(&cache, &pdf_path, 2, 128).expect("valid page 2 render");
+        let page2 = render_pdf_page_in(&cache, &pdf_path, 2, 128, None).expect("valid page 2 render");
         assert!(is_non_empty_file(&page2));
         assert!(fs::read(&page2).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
 

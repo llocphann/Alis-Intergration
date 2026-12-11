@@ -83,7 +83,14 @@ pub fn inspect_directory(dir: &Path) -> GitDirStatus {
 
     let status_out = Command::new("git")
         .current_dir(&repo_root)
-        .args(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ])
         .output();
     let Ok(status_out) = status_out else {
         return GitDirStatus {

@@ -91,12 +91,16 @@ def install_desktop_assets(bin_dir: Path, data_home: Path) -> dict[str, str]:
     desktop_text = desktop_text.replace("Exec=alis local-music", f"Exec={alis_exec} local-music", 1)
     _atomic_write(desktop_dst, desktop_text.encode("utf-8"), 0o644)
     if shutil.which("update-desktop-database"):
-        subprocess.run(
-            ["update-desktop-database", "-q", str(apps_dir)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                ["update-desktop-database", "-q", str(apps_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
     return {"desktopFile": str(desktop_dst), "desktopStatus": "installed"}
 
 
@@ -147,7 +151,10 @@ def build_and_install(
                 ]
                 if (NATIVE_DIR / "Cargo.lock").is_file():
                     cmd.append("--locked")
-                proc = subprocess.run(cmd, env=env, stdout=sys.stderr, check=False)
+                try:
+                    proc = subprocess.run(cmd, env=env, stdout=sys.stderr, timeout=600, check=False)
+                except subprocess.TimeoutExpired:
+                    proc = subprocess.CompletedProcess(cmd, returncode=124)
                 if proc.returncode != 0:
                     if require_native:
                         raise RuntimeError(f"cargo build alis-mpdd failed with exit {proc.returncode}")
@@ -192,12 +199,16 @@ def uninstall(bin_dir: Path, data_home: Path) -> dict:
         desktop.unlink()
         removed.append(str(desktop))
         if shutil.which("update-desktop-database"):
-            subprocess.run(
-                ["update-desktop-database", "-q", str(desktop.parent)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            try:
+                subprocess.run(
+                    ["update-desktop-database", "-q", str(desktop.parent)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                pass
     return {"ok": True, "removed": removed}
 
 

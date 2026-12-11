@@ -960,6 +960,7 @@ fn sevenz_output_arg(target_dir: &Path) -> OsString {
 }
 
 /// Extract archive safely into a dedicated folder (or directly into parent without overwriting).
+#[allow(dead_code)]
 pub fn extract(archive_path: &Path, into_subfolder: bool) -> Result<PathBuf, String> {
     extract_with_password(archive_path, into_subfolder, None)
 }

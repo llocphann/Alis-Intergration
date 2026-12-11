@@ -2392,7 +2392,7 @@ function lookupByWord(rawWord) {
 def validate_entries(entries: dict[str, list]) -> None:
     assert len(entries) == 3603, f"Expected 3603 entries, got {len(entries)}"
     for cid, row in entries.items():
-        word, pos_idx, level, src_idx, ipa, def_en, meaning_vi, example, cloze_target, collocs = row
+        word, pos_idx, level, src_idx, ipa, def_en, meaning_vi, example, cloze_target, collocs = row[:10]
         pos = CANONICAL_POS[pos_idx]
         assert pos in CANONICAL_POS, f"Invalid POS {pos} on {cid}"
         assert level in ("A1", "A2", "B1", "B2", "C1", "C2"), f"Invalid CEFR {level} on {cid}"
