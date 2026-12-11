@@ -312,7 +312,7 @@ Flickable {
                         }
                         font.pixelSize: Appearance.font.pixelSize.smallest
                         font.weight: Font.DemiBold
-                        color: root.colSecondaryMuscle
+                        color: root.colSecondaryMuscleText
                     }
                 }
 

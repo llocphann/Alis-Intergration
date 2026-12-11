@@ -23,8 +23,9 @@ ColumnLayout {
     spacing: exerciseDetailPanel.height < 260 ? 5 : 10
 
     readonly property var detail: root.inspectedDetail
-    // Unified 3D Target Muscle & Exercise Demo stage mode: "demo" (3D exercise demo w/ live muscle highlights) | "orbit" (360° anatomical map)
+    // Unified Target Muscle & Exercise Demo stage mode: "demo" (exercise demo w/ live muscle highlights) | "orbit" (Target Muscle 3D/2D map)
     property string stageMode: "demo"
+    readonly property bool use2DTargetMuscle: String(root.backend?.preferences?.targetMuscleDisplayMode ?? "3d") === "2d"
 
     Connections {
         target: exerciseDetailPanel.root
@@ -55,7 +56,7 @@ ColumnLayout {
                 objectName: "exercisesDetailTitle"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || ""
+                text: root.inspectedExercise?.name || exerciseDetailPanel.detail?.name || ""
                 font.pixelSize: Appearance.font.pixelSize.normal
                 font.weight: Font.Bold
                 color: root.colText
@@ -69,7 +70,6 @@ ColumnLayout {
                     const ex = root.inspectedExercise
                     const dt = exerciseDetailPanel.detail
                     const parts = []
-                    parts.push(dt?.isLinkedToNexus ? Translation.tr("Nexus Exercise") : Translation.tr("Custom Exercise"))
                     if (dt?.level)
                         parts.push(dt.level)
                     if (ex)
@@ -85,12 +85,20 @@ ColumnLayout {
         PillButton {
             objectName: "exercisesDetailRestButton"
             iconName: "timer"
-            label: root.inspectedExercise ? (root.inspectedExercise.restSec + "s") : ""
+            label: root.inspectedExercise
+                ? (Number(root.inspectedExercise.restSec) > 0 ? (root.inspectedExercise.restSec + "s") : Translation.tr("No rest"))
+                : ""
+            enabled: Number(root.inspectedExercise?.restSec ?? 0) > 0
+            opacity: enabled ? 1.0 : 0.65
             onClicked: {
-                if (root.inspectedExercise)
+                if (root.inspectedExercise && Number(root.inspectedExercise.restSec) > 0)
                     root.backend?.startRestTimer(root.inspectedExercise.restSec, root.inspectedExercise.name)
             }
-            StyledToolTip { text: Translation.tr("Start rest countdown on Timer Edgebar") }
+            StyledToolTip {
+                text: Number(root.inspectedExercise?.restSec ?? 0) > 0
+                    ? Translation.tr("Start rest countdown on Timer Edgebar")
+                    : Translation.tr("No rest configured for this exercise")
+            }
         }
     }
 
@@ -174,7 +182,7 @@ ColumnLayout {
                 color: root.colCard
                 clip: true
 
-                readonly property bool compactStageBar: unifiedStageRect.width < 320
+                readonly property bool compactStageBar: unifiedStageRect.width < 365
 
                 // Mode A (Default): 3D Model Exercise Demo with live theme-colored target muscles & interactive form cues
                 LocalComp.ExerciseDemoStage {
@@ -191,7 +199,7 @@ ColumnLayout {
                     steps: exerciseDetailPanel.detail?.steps ?? []
                     primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
                     secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? []
-                    playing: visible && root.detailDemoPlaying && root.expandedDemoMeta === null
+                    playing: visible && root.presentationActive && root.detailDemoPlaying && root.expandedDemoMeta === null
                     externalPlayingControl: true
                     allowExpand: true
                     stageBgColor: root.colCard
@@ -211,9 +219,8 @@ ColumnLayout {
                     onTogglePlayRequested: root.detailDemoPlaying = !root.detailDemoPlaying
                     onExpandRequested: {
                         root.expandedDemoMeta = ({
-                            name: exerciseDetailPanel.detail?.name || root.inspectedExercise?.name || "",
+                            name: root.inspectedExercise?.name || exerciseDetailPanel.detail?.name || "",
                             subtitle: [
-                                exerciseDetailPanel.detail?.isLinkedToNexus ? Translation.tr("Nexus Exercise") : Translation.tr("Custom Exercise"),
                                 exerciseDetailPanel.detail?.level || "",
                                 root.inspectedExercise ? (root.backend?.formatExerciseTarget(root.inspectedExercise) ?? "") : ""
                             ].filter(p => String(p).length > 0).join(" · "),
@@ -232,13 +239,13 @@ ColumnLayout {
                     }
                 }
 
-                // Mode B: Interactive 360° 3D Target Muscle Map (same silver clay mannequin)
+                // Mode B (3D): Interactive 360° 3D Target Muscle Map (silver clay mannequin)
                 LocalComp.BodyMannequin3DCanvas {
                     id: detailBodyMapCanvas
                     objectName: "exercisesDetailBodyMapCanvas"
                     anchors.fill: parent
                     anchors.topMargin: 28
-                    visible: exerciseDetailPanel.stageMode === "orbit"
+                    visible: exerciseDetailPanel.stageMode === "orbit" && !exerciseDetailPanel.use2DTargetMuscle
                     mode: "muscle"
                     gender: String(root.backend?.bodyProfile?.gender ?? "male")
                     primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
@@ -256,7 +263,32 @@ ColumnLayout {
                     }
                 }
 
-                // Top-left floating segmented switcher: 3D Demo | 360° Map
+                // Mode B (2D): Upgraded Interactive Dual-View 2D Target Muscle Map
+                LocalComp.TargetMuscle2DCanvas {
+                    id: detailTargetMuscle2D
+                    objectName: "exercisesDetailTargetMuscle2D"
+                    anchors.fill: parent
+                    anchors.topMargin: 38
+                    visible: exerciseDetailPanel.stageMode === "orbit" && exerciseDetailPanel.use2DTargetMuscle
+                    anatomyData: ExerciseAnatomyData
+                    gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                    primaryMuscles: exerciseDetailPanel.detail?.primaryMuscles ?? []
+                    secondaryMuscles: exerciseDetailPanel.detail?.secondaryMuscles ?? []
+                    selectedMuscle: String(root.activeMuscleFilter ?? "")
+                    primaryColor: root.colAccent
+                    secondaryColor: root.colSecondaryMuscle
+                    surfaceColor: root.colCard
+                    textColor: root.colText
+                    subtextColor: root.colSubtext
+                    borderColor: root.colBorder
+                    accentForegroundColor: root.colOnAccent
+                    onMuscleClicked: muscleKey => {
+                        if (typeof root.toggleMuscleFilter === "function")
+                            root.toggleMuscleFilter(muscleKey)
+                    }
+                }
+
+                // Top-left floating segmented switcher: Demo | Target Muscle
                 Rectangle {
                     id: stageModeToggle
                     objectName: "exercisesDetailStageModeToggle"
@@ -287,7 +319,7 @@ ColumnLayout {
                             colBackground: "transparent"
                             colBackgroundHover: root.colCardHover
                             colBackgroundToggled: root.colAccentFill
-                            colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                            colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                             onClicked: exerciseDetailPanel.stageMode = "demo"
                             contentItem: Item {
                                 implicitWidth: modeDemoInner.implicitWidth
@@ -305,14 +337,14 @@ ColumnLayout {
                                     StyledText {
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: !unifiedStageRect.compactStageBar
-                                        text: Translation.tr("3D Demo")
+                                        text: Translation.tr("Demo")
                                         font.pixelSize: 10
                                         font.weight: modeDemoBtn.toggled ? Font.Bold : Font.Medium
                                         color: modeDemoBtn.toggled ? root.colOnAccent : root.colText
                                     }
                                 }
                             }
-                            StyledToolTip { text: Translation.tr("3D animated exercise demonstration") }
+                            StyledToolTip { text: Translation.tr("Animated exercise demonstration") }
                         }
 
                         RippleButton {
@@ -325,7 +357,7 @@ ColumnLayout {
                             colBackground: "transparent"
                             colBackgroundHover: root.colCardHover
                             colBackgroundToggled: root.colAccentFill
-                            colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                            colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                             onClicked: exerciseDetailPanel.stageMode = "orbit"
                             contentItem: Item {
                                 implicitWidth: modeOrbitInner.implicitWidth
@@ -336,21 +368,25 @@ ColumnLayout {
                                     spacing: 4
                                     MaterialSymbol {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: "360"
+                                        text: "accessibility_new"
                                         iconSize: 14
                                         color: modeOrbitBtn.toggled ? root.colOnAccent : root.colSubtext
                                     }
                                     StyledText {
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: !unifiedStageRect.compactStageBar
-                                        text: Translation.tr("360° Map")
+                                        text: Translation.tr("Target Muscle")
                                         font.pixelSize: 10
                                         font.weight: modeOrbitBtn.toggled ? Font.Bold : Font.Medium
                                         color: modeOrbitBtn.toggled ? root.colOnAccent : root.colText
                                     }
                                 }
                             }
-                            StyledToolTip { text: Translation.tr("Inspect 360° target muscle anatomy") }
+                            StyledToolTip {
+                                text: exerciseDetailPanel.use2DTargetMuscle
+                                    ? Translation.tr("Inspect interactive 2D target muscle anatomy")
+                                    : Translation.tr("Inspect 3D target muscle anatomy")
+                            }
                         }
                     }
                 }
@@ -466,12 +502,12 @@ ColumnLayout {
                     }
                 }
 
-                // Top-right floating 360° Orbit Controls (visible in 360° Map mode)
+                // Top-right floating 360° Orbit Controls (visible in 3D Target Muscle mode only)
                 LocalComp.BodyOrbitControls {
                     id: detailOrbitControls
                     objectName: "exercisesDetailOrbitControls"
                     target: detailBodyMapCanvas
-                    visible: exerciseDetailPanel.stageMode === "orbit"
+                    visible: exerciseDetailPanel.stageMode === "orbit" && !exerciseDetailPanel.use2DTargetMuscle
                     z: 12
                     anchors.top: parent.top
                     anchors.right: parent.right
@@ -552,13 +588,14 @@ ColumnLayout {
                             radius: 10
                             height: 22
                             width: secChipTxt.implicitWidth + 14
-                            color: root.colInputBg
+                            color: root.colSecondaryBannerBg
                             StyledText {
                                 id: secChipTxt
                                 anchors.centerIn: parent
                                 text: Translation.tr("Secondary") + ": " + modelData
                                 font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: root.colText
+                                font.weight: Font.Medium
+                                color: root.colOnSecondaryBanner
                             }
                         }
                     }

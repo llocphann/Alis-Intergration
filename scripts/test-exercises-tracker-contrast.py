@@ -220,6 +220,27 @@ ShellRoot {
                 wait(80)
 
                 const tracker = trackerLoader.item
+                // Seed Upper 1 template (includes live superset) + a Drop Set exercise with expanded per-set editor
+                // so Drop Set, Superset toggle, and N/D toggled pills are also measured across all 5 palettes!
+                const svc = AlisIntergration.exercisesTracker
+                tryCompare(svc, "ready", true, 4000)
+                svc.applyTemplate("upper_1", true)
+                svc.addExercise({
+                    name: "Lateral Raise Drop",
+                    category: "shoulders",
+                    sets: 3,
+                    reps: "12",
+                    weight: 20,
+                    restSec: 60,
+                    setStyle: "dropset"
+                })
+                const dropEx = svc.dayPlan.exercises.find(e => e.name === "Lateral Raise Drop")
+                check(!!dropEx, "Drop set exercise failed to add in contrast harness")
+                svc.toggleExerciseSetLog(dropEx.id, 0)
+                tracker.draftSetStyle = "dropset"
+                tracker.toggleSetDetailsExpanded(dropEx.id)
+                wait(80)
+
                 // 1. Abyss Dark with low user content opacity
                 applyPalette("abyss", true, "#0f141c", "#161c26", "#222a38", "#7aa2f7", "#0b1320", "#283548", "#dbe7ff", "#edf2fb", "#9aa9c4", "#f7768e")
                 wait(280)

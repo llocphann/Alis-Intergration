@@ -4,3 +4,4 @@ NexusTagActionDialog 1.0 NexusTagActionDialog.qml
 BodyMannequin3DCanvas 1.0 BodyMannequin3DCanvas.qml
 ExerciseDemoStage 1.0 ExerciseDemoStage.qml
 ExerciseDemo3dThumb 1.0 ExerciseDemo3dThumb.qml
+TargetMuscle2DCanvas 1.0 TargetMuscle2DCanvas.qml

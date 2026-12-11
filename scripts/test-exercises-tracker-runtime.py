@@ -240,15 +240,17 @@ ShellRoot {
                     e => e.name === "Barbell Bench Press" && String(e.nexusRelPath || "").length > 0
                 )
                 check(!!benchEx, "Linked Nexus exercise was not attached on add")
+                // Wave 2: beginEditExercise must NOT pop open the search dropdown
+                view.beginEditExercise(benchEx)
+                wait(40)
+                check(view.exerciseSearchOpen === false && findChild(view, "exerciseSearchDropdown")?.visible === false,
+                    "beginEditExercise unexpectedly opened the search dropdown")
+                view.resetExerciseDraft()
+                wait(20)
                 const benchTitleTxt = findChild(view, "exerciseTitleText_" + benchEx.id)
-                const benchNexusIcon = findChild(view, "exerciseNexusIcon_" + benchEx.id)
-                check(benchTitleTxt !== null && benchNexusIcon !== null && benchNexusIcon.visible === true, "Nexus icon beside exercise title missing")
-                const titlePos = benchTitleTxt.mapToItem(view, 0, 0)
-                const iconPos = benchNexusIcon.mapToItem(view, 0, 0)
-                check(iconPos.x >= titlePos.x + benchTitleTxt.width && iconPos.x <= titlePos.x + benchTitleTxt.width + 14,
-                    "Nexus hub icon detached horizontally from title: titleEnd=" + (titlePos.x + benchTitleTxt.width) + " iconX=" + iconPos.x)
-                check(Math.abs((iconPos.y + benchNexusIcon.height * 0.5) - (titlePos.y + benchTitleTxt.height * 0.5)) <= 3.5,
-                    "Nexus hub icon vertically misaligned with title")
+                check(benchTitleTxt !== null && benchTitleTxt.visible === true, "Exercise title missing")
+                check(findChild(view, "exerciseNexusIcon_" + benchEx.id) === null,
+                    "Nexus link badge must be removed now that Nexus is the default DB")
                 let inspectArea = null
                 tryVerify(() => {
                     inspectArea = findChild(view, "exerciseInspectArea_" + benchEx.id)
@@ -278,6 +280,20 @@ ShellRoot {
                     "Muscle chips bar must remain single-row horizontal")
                 check(chipsFlick.flickableDirection === Flickable.HorizontalFlick, "Muscle chips Flickable must scroll horizontally only")
                 check(modeToggle?.visible === true && demoModeBtn !== null && orbitModeBtn !== null, "Unified 3D stage mode switcher missing")
+                const findTextMatch = (rootObj, want) => {
+                    if (!rootObj) return false
+                    if (typeof rootObj.text === "string" && rootObj.text === want) return true
+                    if (rootObj.contentItem && rootObj.contentItem !== rootObj && findTextMatch(rootObj.contentItem, want)) return true
+                    const ch = rootObj.children || []
+                    for (let i = 0; i < ch.length; i++) {
+                        if (findTextMatch(ch[i], want)) return true
+                    }
+                    return false
+                }
+                check(findTextMatch(demoModeBtn, "Demo") && !findTextMatch(demoModeBtn, "3D Demo"),
+                    "Detail Demo tab button must be labeled 'Demo'")
+                check(findTextMatch(orbitModeBtn, "Target Muscle") && !findTextMatch(orbitModeBtn, "360° Map"),
+                    "Detail Target Muscle tab button must be labeled 'Target Muscle'")
                 const demoStage = findChild(view, "exercisesDetailDemoStage")
                 const demoCanvas = findChild(demoStage, "exerciseDemoCanvas")
                 const detailBodyMap = findChild(view, "exercisesDetailBodyMapCanvas")
@@ -325,6 +341,41 @@ ShellRoot {
                 svc.updateBodyProfile({ gender: origGenderMain })
                 tryVerify(() => demoStage._normalizedGender === (origGenderMain === "female" ? "female" : "male"), 1500)
 
+                // Verify Nexus metadata lookup NEVER hijacks Plank Dumbbell Pull-Through, Side Plank, or Dumbbell Dead Bug
+                const ptMeta = svc.resolveExerciseMetadata({ name: "Plank Dumbbell Pull-Through", category: "core", equipment: "Dumbbell + Mat" })
+                check(ptMeta && ptMeta.name === "Plank Dumbbell Pull-Through" && ptMeta.isLinkedToNexus === false
+                    && Array.isArray(ptMeta.primaryMuscles) && ptMeta.primaryMuscles.includes("abdominals"),
+                    "Plank Dumbbell Pull-Through hijacked or missing builtin muscles: " + JSON.stringify(ptMeta))
+                const spMeta = svc.resolveExerciseMetadata({ name: "Side Plank", category: "core", equipment: "Mat (+ Vest)" })
+                check(spMeta && spMeta.name === "Side Plank" && String(spMeta.nexusRelPath || "").includes("Side Bridge")
+                    && Array.isArray(spMeta.primaryMuscles) && spMeta.primaryMuscles.includes("abdominals"),
+                    "Side Plank hijacked onto Push Up to Side Plank: " + JSON.stringify(spMeta))
+                const dbBugMeta = svc.resolveExerciseMetadata({ name: "Dumbbell Dead Bug", category: "core", equipment: "Dumbbell + Mat" })
+                check(dbBugMeta && dbBugMeta.name === "Dumbbell Dead Bug" && dbBugMeta.isLinkedToNexus === false
+                    && String(dbBugMeta.equipment || "").includes("Dumbbell"),
+                    "Dumbbell Dead Bug hijacked onto bodyweight Dead Bug: " + JSON.stringify(dbBugMeta))
+                // Legacy stale nexusRelPath parity in real QML runtime (must ignore manifestly mismatched saved links at read-time)
+                const stalePtMeta = svc.resolveExerciseMetadata({
+                    name: "Plank Dumbbell Pull-Through",
+                    category: "core",
+                    equipment: "Dumbbell + Mat",
+                    nexusRelPath: "20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises/Pull Through.md"
+                })
+                check(stalePtMeta && stalePtMeta.name === "Plank Dumbbell Pull-Through" && stalePtMeta.isLinkedToNexus === false
+                    && Array.isArray(stalePtMeta.primaryMuscles) && stalePtMeta.primaryMuscles.includes("abdominals")
+                    && !stalePtMeta.primaryMuscles.includes("glutes"),
+                    "Stale Pull Through nexusRelPath was NOT ignored for Plank Dumbbell Pull-Through: " + JSON.stringify(stalePtMeta))
+                const staleSpMeta = svc.resolveExerciseMetadata({
+                    name: "Side Plank",
+                    category: "core",
+                    equipment: "Mat",
+                    nexusRelPath: "20_Personal_Life/33_Bodybuilding/Gym_n_Calisthenics_Exercises/Push Up to Side Plank.md"
+                })
+                check(staleSpMeta && staleSpMeta.name === "Side Plank" && String(staleSpMeta.nexusRelPath || "").includes("Side Bridge")
+                    && Array.isArray(staleSpMeta.primaryMuscles) && staleSpMeta.primaryMuscles.includes("abdominals")
+                    && !staleSpMeta.primaryMuscles.includes("chest"),
+                    "Stale Push Up to Side Plank nexusRelPath did not recover to Side Bridge: " + JSON.stringify(staleSpMeta))
+
                 // Full-Dashboard Large Demo opens in place of Tracker (exact Dashboard size, zero popup/scrim)
                 view.detailDemoPlaying = true
                 const expandBtn = findChild(view, "exercisesDetailExpandDemoButton")
@@ -341,6 +392,10 @@ ShellRoot {
                 const largeTipsCard = findChild(view, "exercisesLargeDemoTipsCard")
                 check(largeView !== null && largeView.visible === true && largeStage !== null && largeBackBtn !== null && largeCuesBtn !== null,
                     "Full-Dashboard expandedExerciseDemoView controls missing")
+                check(findTextMatch(largeModeDemoBtn, "Demo") && !findTextMatch(largeModeDemoBtn, "3D Demo"),
+                    "Large Demo tab button must be labeled 'Demo'")
+                check(findTextMatch(largeModeOrbitBtn, "Target Muscle") && !findTextMatch(largeModeOrbitBtn, "360° Map"),
+                    "Large Demo Target Muscle tab button must be labeled 'Target Muscle'")
                 check(largeTipsCard !== null && largeTipsCard.visible === true, "Large Demo sidebar should display Tips & Cues card")
                 check(largeStage.showCues === false && largeStage.effectivePlaying === true,
                     "Large Demo must reset showCues=false on open with continuous playback active")
@@ -354,6 +409,15 @@ ShellRoot {
                     "Tracker cards should be hidden when Large Demo fills Dashboard")
                 largeModeOrbitBtn.clicked()
                 tryVerify(() => largeOrbit.visible === true && largeStage.visible === false, 1500)
+                // Wave 2: Switching targetMuscleDisplayMode to "2d" shows Large Demo TargetMuscle2DCanvas & hides 3D orbit controls
+                const largeTm2d = findChild(view, "exercisesLargeDemoTargetMuscle2D")
+                const largeOrbitCtrl = findChild(view, "exercisesLargeDemoOrbitControls")
+                check(largeTm2d !== null && largeTm2d.visible === false && largeOrbitCtrl?.visible === true,
+                    "Large Demo 2D Target Muscle should stay hidden while targetMuscleDisplayMode === '3d'")
+                svc.updatePreferences({ targetMuscleDisplayMode: "2d" })
+                tryVerify(() => largeTm2d.visible === true && largeOrbit.visible === false && largeOrbitCtrl.visible === false, 1500)
+                svc.updatePreferences({ targetMuscleDisplayMode: "3d" })
+                tryVerify(() => largeOrbit.visible === true && largeTm2d.visible === false && largeOrbitCtrl.visible === true, 1500)
                 largeModeDemoBtn.clicked()
                 tryVerify(() => largeStage.visible === true && largeOrbit.visible === false, 1500)
                 svc.updateBodyProfile({ gender: "female" })
@@ -376,12 +440,15 @@ ShellRoot {
                     tryVerify(() => lm, 2000)
                 }
                 const savedLargeWinW = win.width
+                const largeModeToggle = findChild(view, "exercisesLargeDemoModeToggle")
                 for (const lw of [600, 768, 880, 1382, 1728]) {
                     win.width = lw
                     wait(20)
                     const bPt = largeBackBtn.mapToItem(largeView, 0, 0)
-                    check(Math.abs(largeView.width - view.width) < 1 && bPt.x >= 0 && (bPt.x + largeBackBtn.width) <= largeView.width,
-                        "Large Demo overflowed at width " + lw)
+                    const lmPt = largeModeToggle.mapToItem(largeView, 0, 0)
+                    check(Math.abs(largeView.width - view.width) < 1 && bPt.x >= 0 && (bPt.x + largeBackBtn.width) <= largeView.width
+                        && lmPt.x >= (bPt.x + largeBackBtn.width) && (lmPt.x + largeModeToggle.width) <= largeView.width + 1,
+                        "Large Demo header overflowed/collided at width " + lw)
                 }
                 win.width = savedLargeWinW
                 wait(20)
@@ -446,6 +513,39 @@ ShellRoot {
                     })
                     tryVerify(() => ds2, 2000)
                 }
+                // Wave 2: Switch targetMuscleDisplayMode to "2d" in Detail panel -> TargetMuscle2DCanvas visible, orbit controls hidden, click filters muscle
+                const detailTm2d = findChild(view, "exercisesDetailTargetMuscle2D")
+                check(detailTm2d !== null && detailTm2d.visible === false, "exercisesDetailTargetMuscle2D missing or prematurely visible")
+                svc.updatePreferences({ targetMuscleDisplayMode: "2d" })
+                tryVerify(() => detailTm2d.visible === true && detailBodyMap.visible === false && detailOrbitCtrl.visible === false, 1500)
+                wait(40)
+                let chestHitPt = null
+                for (let gy = Math.round(detailTm2d.height * 0.18); gy <= Math.round(detailTm2d.height * 0.35) && !chestHitPt; gy += 4) {
+                    for (let gx = Math.round(detailTm2d.width * 0.15); gx <= Math.round(detailTm2d.width * 0.45) && !chestHitPt; gx += 4) {
+                        const h = detailTm2d.hitTestAt(gx, gy)
+                        if (h && h.muscleKey === "chest")
+                            chestHitPt = { x: gx, y: gy }
+                    }
+                }
+                check(chestHitPt !== null, "Could not locate clickable 'chest' region on exercisesDetailTargetMuscle2D")
+                test.mouseMove(detailTm2d, chestHitPt.x, chestHitPt.y)
+                tryVerify(() => detailTm2d.hoveredMuscle === "chest", 1500)
+                const callout2d = findChild(detailTm2d, "targetMuscle2DHoverCallout")
+                check(callout2d !== null && callout2d.visible === true
+                    && callout2d.clip === true
+                    && callout2d.x >= 0 && callout2d.y >= 0
+                    && (callout2d.x + callout2d.width) <= (detailTm2d.width + 1)
+                    && (callout2d.y + callout2d.height) <= (detailTm2d.height + 1),
+                    "targetMuscle2DHoverCallout missing, unclipped, or outside 2D canvas")
+                check(detailTm2d.lastHoverHit && detailTm2d.lastHoverHit.role === "primary",
+                    "Hovered chest on Bench Press should report primary role: " + JSON.stringify(detailTm2d.lastHoverHit))
+                view.activeMuscleFilter = ""
+                test.mouseClick(detailTm2d, chestHitPt.x, chestHitPt.y, Qt.LeftButton)
+                tryVerify(() => view.activeMuscleFilter === "chest", 1500)
+                test.mouseClick(detailTm2d, chestHitPt.x, chestHitPt.y, Qt.LeftButton)
+                tryVerify(() => view.activeMuscleFilter === "", 1500)
+                svc.updatePreferences({ targetMuscleDisplayMode: "3d" })
+                tryVerify(() => detailBodyMap.visible === true && detailTm2d.visible === false && detailOrbitCtrl.visible === true, 1500)
                 demoModeBtn.clicked()
                 tryVerify(() => demoStage.visible === true && detailBodyMap.visible === false, 1500)
                 const backBtn = findChild(view, "exercisesDetailBackButton")
@@ -508,7 +608,7 @@ ShellRoot {
                     "Expected -0.6 kg delta, got " + bc2.weightDeltaKg)
                 check(bc2.photoPath.indexOf("/90_System/95_Attachments/Body_Tracker/") !== -1
                     && bc2.photoVaultRel.indexOf("90_System/95_Attachments/Body_Tracker/") === 0,
-                    "Body photo should auto-route to Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
+                    "Body photo should auto-route inside Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
 
                 // Combined Timeline lives inside Progress tab
                 const progressBtn = findChild(view, "bodyViewProgressButton")
@@ -530,6 +630,20 @@ ShellRoot {
                 const compareBtn = findChild(view, "bodyViewCompareButton")
                 compareBtn.clicked()
                 check(view.bodyGalleryMode === "compare", "Compare mode did not activate")
+                // Deep verify BodyBeforeAfterPanel chronological weight-only delta in both normal AND swapped < > order
+                tryVerify(() => findChild(view, "bodyBeforeAfterPanel")?.visible === true, 2000)
+                const cmpPanel = findChild(view, "bodyBeforeAfterPanel")
+                const cmpSummary = findChild(view, "bodyBeforeAfterSummaryText")
+                check(cmpPanel !== null && cmpSummary !== null, "BodyBeforeAfterPanel or summary text missing")
+                check(cmpSummary.text.includes("-0.6 kg"),
+                    "Expected weight-only delta -0.6 kg in normal order, got: " + cmpSummary.text)
+                cmpPanel.baselineIndex = 0
+                cmpPanel.latestIndex = 1
+                wait(20)
+                check(cmpPanel.leftIsEarlier === false && cmpSummary.text.includes("-0.6 kg"),
+                    "Swapped weight-only compare order must stay chronological (-0.6 kg), got leftIsEarlier=" + cmpPanel.leftIsEarlier + " text=" + cmpSummary.text)
+                cmpPanel.baselineIndex = 1
+                cmpPanel.latestIndex = 0
                 const body3dBtn = findChild(view, "bodyViewBody3dButton")
                 check(body3dBtn !== null, "bodyViewBody3dButton missing")
                 svc.updateBodyProfile({ birthYear: 1995, gender: "male", heightCm: 175, bmiStandard: "asian" })
@@ -739,6 +853,26 @@ ShellRoot {
                     const exSubPt = exSubCheck.mapToItem(workoutCard, 0, 0)
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
+                    for (const hdrName of ["exercisesTodayButton", "exercisesRestTimerPill", "exercisesOpenSettingsButton", "exercisesSummaryStatsText"]) {
+                        const hb = findChild(view, hdrName)
+                        check(hb !== null && hb.visible === true, hdrName + " missing at width " + testW)
+                        const hPt = hb.mapToItem(view, 0, 0)
+                        check(hPt.x >= -1 && (hPt.x + hb.width) <= (view.width + 2),
+                            hdrName + " overflowed tracker header at width " + testW + ": x=" + hPt.x + " w=" + hb.width + " viewW=" + view.width)
+                    }
+                    if (testW === 600) {
+                        svc.startRestTimer(45, "Narrow Check")
+                        wait(25)
+                        for (const runHdr of ["exercisesTodayButton", "exercisesRestTimerPill", "exercisesRestStopButton", "exercisesOpenSettingsButton"]) {
+                            const rb = findChild(view, runHdr)
+                            check(rb !== null && rb.visible === true, runHdr + " missing while restRunning at 600px")
+                            const rPt = rb.mapToItem(view, 0, 0)
+                            check(rPt.x >= -1 && (rPt.x + rb.width) <= (view.width + 2),
+                                runHdr + " overflowed 600px header while restRunning: x=" + rPt.x + " w=" + rb.width + " viewW=" + view.width)
+                        }
+                        svc.stopRestTimer()
+                        wait(20)
+                    }
                 }
                 // Boundary-size checks for 3D Body header buttons & top-sliding Profile panel
                 findChild(view, "bodyViewBody3dButton").clicked()
@@ -847,20 +981,17 @@ ShellRoot {
                     "DashboardExercisesTrackerSettings failed to instantiate")
                 check(findChild(settingsView, "exercisesSettingsReminderSelector") !== null,
                     "exercisesSettingsReminderSelector missing in Settings")
-                check(findChild(settingsView, "exercisesSettingsPhotoStorageModeSelector") !== null,
-                    "exercisesSettingsPhotoStorageModeSelector missing in Settings")
+                const tmModeSel = findChild(settingsView, "exercisesSettingsTargetMuscleModeSelector")
+                check(tmModeSel !== null && tmModeSel.currentValue === "3d",
+                    "exercisesSettingsTargetMuscleModeSelector missing or wrong default in Settings")
+                tmModeSel.selected("2d")
+                tryVerify(() => svc.preferences.targetMuscleDisplayMode === "2d" && tmModeSel.currentValue === "2d", 1500)
+                tmModeSel.selected("3d")
+                tryVerify(() => svc.preferences.targetMuscleDisplayMode === "3d" && tmModeSel.currentValue === "3d", 1500)
+                check(findChild(settingsView, "exercisesSettingsPhotoStorageModeSelector") === null,
+                    "External photo storage mode selector must be removed (Nexus DB only)")
                 check(findChild(settingsView, "exercisesSettingsPhotosStorageStatus") !== null,
                     "exercisesSettingsPhotosStorageStatus missing in Settings")
-                svc.updatePreferences({
-                    bodyPhotosStorageMode: "custom",
-                    bodyPhotosCustomDir: "90_System/CustomBody"
-                })
-                wait(80)
-                const customField = findChild(settingsView, "exercisesSettingsCustomPhotoDirField")
-                const browsePhotoBtn = findChild(settingsView, "exercisesSettingsBrowsePhotoDirButton")
-                check(customField !== null && customField.visible === true && browsePhotoBtn !== null && browsePhotoBtn.visible === true,
-                    "Custom photo directory controls should become visible in custom storage mode")
-                svc.updatePreferences({ bodyPhotosStorageMode: "auto", bodyPhotosCustomDir: "" })
                 settingsView.destroy()
 
                 // Verify future-workout vs completed/past-workout notification state preservation
@@ -913,13 +1044,188 @@ ShellRoot {
                 Events.eventTriggered.disconnect(onEvt)
                 Events.reminderTriggered.disconnect(onRem)
 
+                // Deep Runtime Verification: Normal / Drop Set / Superset, P0-1..P1-17 Bugfixes & QOL
+                const ssTestDate = "2026-12-20"
+                const ssNextDate = "2026-12-21"
+                svc.selectDate(ssTestDate)
+                wait(30)
+                // 1. Composer Drop Set style + restSec === 0
+                const dropStyleBtn = findChild(view, "exerciseDraftStyleDropset")
+                const normStyleBtn = findChild(view, "exerciseDraftStyleNormal")
+                check(dropStyleBtn !== null && normStyleBtn !== null, "Composer Normal/Drop Set pills missing")
+                dropStyleBtn.clicked()
+                nameField.text = "Cable Fly Drop"
+                setsField.text = "3"
+                repsField.text = "12"
+                weightField.text = "20"
+                const restField = findChild(view, "exerciseRestField")
+                if (restField)
+                    restField.text = "60"
+                submitBtn.clicked()
+                wait(40)
+                const flyEx = svc.dayPlan.exercises.find(e => e.name === "Cable Fly Drop")
+                check(!!flyEx && Array.isArray(flyEx.setLogs) && flyEx.setLogs.length === 3
+                    && flyEx.setLogs[0].setType === "normal" && flyEx.setLogs[1].setType === "dropset" && flyEx.setLogs[1].weight === 16
+                    && flyEx.setLogs[2].setType === "dropset" && flyEx.setLogs[2].weight === 13,
+                    "Composer Drop Set materialization failed: " + JSON.stringify(flyEx))
+                // 2. Per-set editor stays open across edits & toggles (P0-5), comma decimal, atomic edit+Done, N/D toggle, +Set/+Drop/Remove
+                const detToggle = findChild(view, "exerciseSetDetailsToggle_" + flyEx.id)
+                check(detToggle !== null, "exerciseSetDetailsToggle missing")
+                detToggle.clicked()
+                wait(30)
+                check(view.isSetDetailsExpanded(flyEx.id) === true, "Set details editor did not expand")
+                const w0Field = findChild(view, "exerciseSetWeightField_" + flyEx.id + "_0")
+                const done0Btn = findChild(view, "exerciseSetDoneBtn_" + flyEx.id + "_0")
+                check(w0Field !== null && done0Btn !== null, "Per-set weight field or done button missing")
+                w0Field.text = "12,5"
+                done0Btn.clicked()
+                wait(40)
+                const flyAfterDone = svc.dayPlan.exercises.find(e => e.id === flyEx.id)
+                check(flyAfterDone.setLogs[0].weight === 12.5 && flyAfterDone.setLogs[0].done === true,
+                    "Atomic edit weight + click Done failed: " + JSON.stringify(flyAfterDone.setLogs[0]))
+                check(view.isSetDetailsExpanded(flyEx.id) === true,
+                    "Per-set editor collapsed after set toggle (P0-5 regression!)")
+                check(svc.restRunning === false && svc.activeNextExerciseId === flyEx.id && svc.activeNextSetIndex === 1,
+                    "Immediate drop set D1 must skip rest timer and highlight set 1")
+                // Background Planner sync must NOT clobber drop-set statusMessage after 150ms (P1-11)
+                wait(150)
+                check(svc.statusMessage.includes("Drop set next"),
+                    "Background planner sync clobbered statusMessage: " + svc.statusMessage)
+                // Toggle N/D button & uncommitted comma weight before + Drop + empty weight -> 0 kg
+                const typeBtn1 = findChild(view, "exerciseSetTypeBtn_" + flyEx.id + "_1")
+                check(typeBtn1 !== null, "exerciseSetTypeBtn missing")
+                typeBtn1.clicked()
+                wait(30)
+                check(svc.dayPlan.exercises.find(e => e.id === flyEx.id).setLogs[1].setType === "normal", "N/D toggle failed")
+                findChild(view, "exerciseSetTypeBtn_" + flyEx.id + "_1").clicked()
+                wait(30)
+                check(svc.dayPlan.exercises.find(e => e.id === flyEx.id).setLogs[1].setType === "dropset", "N/D toggle back failed")
+                // Type comma weight into last set WITHOUT blurring, then click + Drop -> commits 15.5 AND drops to 12.5!
+                const w2Field = findChild(view, "exerciseSetWeightField_" + flyEx.id + "_2")
+                check(w2Field !== null, "set 2 weight field missing")
+                w2Field.text = "15,5"
+                findChild(view, "exerciseAddDropSetBtn_" + flyEx.id).clicked()
+                wait(40)
+                const flyAfterAddDrop = svc.dayPlan.exercises.find(e => e.id === flyEx.id)
+                check(flyAfterAddDrop.sets === 4 && flyAfterAddDrop.setLogs[2].weight === 15.5 && flyAfterAddDrop.setLogs[3].weight === 12.5,
+                    "+ Drop did not commit uncommitted comma weight before computing drop weight: " + JSON.stringify(flyAfterAddDrop.setLogs))
+                // Clear weight field to "" and click Done -> 0 kg bodyweight drop set
+                const w3Field = findChild(view, "exerciseSetWeightField_" + flyEx.id + "_3")
+                const d3Btn = findChild(view, "exerciseSetDoneBtn_" + flyEx.id + "_3")
+                w3Field.text = ""
+                d3Btn.clicked()
+                wait(30)
+                check(svc.dayPlan.exercises.find(e => e.id === flyEx.id).setLogs[3].weight === 0,
+                    "Clearing per-set weight to empty did not save 0 kg")
+                findChild(view, "exerciseSetRemoveBtn_" + flyEx.id + "_3").clicked()
+                wait(30)
+                check(svc.dayPlan.exercises.find(e => e.id === flyEx.id).sets === 3, "Remove set button failed")
+                // 3. Sets > 8 (14 sets -> 12 chips + +2 expand chip) + standalone set clears stale Drop statusMessage
+                svc.addExercise({ name: "High Volume Calf", category: "legs", sets: 14, reps: "15", weight: 20, restSec: 45 })
+                wait(40)
+                const hvEx = svc.dayPlan.exercises.find(e => e.name === "High Volume Calf")
+                svc.toggleExerciseSetLog(hvEx.id, 0)
+                check(!svc.statusMessage.includes("Drop set next"),
+                    "Completing standalone set left stale Drop set statusMessage: " + svc.statusMessage)
+                svc.stopRestTimer()
+                const moreChip = findChild(view, "exerciseSetMoreChip_" + hvEx.id)
+                check(moreChip !== null && moreChip.visible === true, ">12 set exercise missing +N expand chip")
+                moreChip.clicked()
+                wait(30)
+                check(findChild(view, "exerciseSetChip_" + hvEx.id + "_13") !== null, "Expanding +N chip did not reveal 14th set")
+                // P1-9: Programmatic rename in Composer clears stale nexusRelPath
+                svc.addExercise({ name: "Bench Press", category: "chest", sets: 3, reps: "8", weight: 60, nexusRelPath: "Exercises/Bench_Press.md" })
+                wait(30)
+                const relEx = svc.dayPlan.exercises.find(e => e.name === "Bench Press")
+                view.beginEditExercise(relEx)
+                nameField.text = "Totally Custom Move"
+                submitBtn.clicked()
+                wait(30)
+                const relExAfter = svc.dayPlan.exercises.find(e => e.id === relEx.id)
+                check(relExAfter && !relExAfter.nexusRelPath,
+                    "Renaming exercise in Composer kept stale nexusRelPath: " + JSON.stringify(relExAfter))
+                // 4. Built-in Upper 1 Superset + inline link joins adjacent superset without breaking partner + restSec: 0 Detail label + round-aware rest skip/start + active adjustRestTimer(-15) stop
+                svc.applyTemplate("upper_1", true)
+                wait(40)
+                const u1PullApart = svc.dayPlan.exercises.find(e => e.name === "Supinated Band Pull-Apart")
+                const u1Curl = svc.dayPlan.exercises.find(e => e.name === "Dumbbell Bicep Curl")
+                const u1Tri = svc.dayPlan.exercises.find(e => e.name === "Band Triceps Pushdown / Overhead DB Ext")
+                check(u1Curl && u1Tri && u1Curl.supersetId && u1Curl.supersetId === u1Tri.supersetId && u1Curl.restSec === 0,
+                    "Upper 1 live superset or 0s rest missing")
+                // Inline link on Pull-Apart (adjacent to Curl/Triceps) must form a 3-member superset, NOT orphan Triceps!
+                const paLinkBtn = findChild(view, "exerciseSupersetToggle_" + u1PullApart.id)
+                check(paLinkBtn !== null, "exerciseSupersetToggle missing on Pull-Apart")
+                paLinkBtn.clicked()
+                wait(40)
+                const joinedMeta = svc.daySupersetMeta
+                check(joinedMeta[u1PullApart.id]?.code === "A1" && joinedMeta[u1Curl.id]?.code === "A2" && joinedMeta[u1Tri.id]?.code === "A3",
+                    "Inline link next to existing superset broke partner instead of joining as tri-set: " + JSON.stringify(joinedMeta))
+                findChild(view, "exerciseSupersetToggle_" + u1PullApart.id).clicked()
+                wait(40)
+                check(!svc.daySupersetMeta[u1PullApart.id] && svc.daySupersetMeta[u1Curl.id]?.code === "A1" && svc.daySupersetMeta[u1Tri.id]?.code === "A2",
+                    "Unlinking Pull-Apart from tri-set did not leave Curl+Triceps intact")
+                svc.stopRestTimer()
+                svc.startRestTimer(0, u1Curl.name)
+                check(svc.restRunning === false, "startRestTimer(0) must not start a 90s rest timer")
+                // Detail Panel shows "No rest" for 0s exercise
+                view.inspectedExerciseId = u1Curl.id
+                tryVerify(() => findChild(view, "exercisesDetailRestButton")?.visible === true, 2000)
+                check(findChild(view, "exercisesDetailRestButton").label === "No rest",
+                    "Detail panel rest button must display 'No rest' for 0s rest, got: " + findChild(view, "exercisesDetailRestButton").label)
+                view.inspectedExerciseId = ""
+                // Completing Curl S1 jumps to Triceps S1 without starting rest; completing Triceps S1 starts 75s rest!
+                svc.toggleExerciseSetLog(u1Curl.id, 0)
+                check(svc.restRunning === false && svc.activeNextExerciseId === u1Tri.id && svc.activeNextSetIndex === 0,
+                    "Superset 7A S1 must jump to 7B S1 without rest")
+                svc.toggleExerciseSetLog(u1Tri.id, 0)
+                check(svc.restRunning === true && svc.restTotalSec === 75 && svc.activeNextExerciseId === u1Curl.id && svc.activeNextSetIndex === 1,
+                    "Superset 7B S1 must start 75s round-end rest and highlight 7A S2")
+                // Active adjustRestTimer(-15) stops cleanly when remaining <= 0
+                svc.startRestTimer(10, "Quick Test")
+                check(svc.restRunning === true, "Expected active 10s rest timer")
+                svc.adjustRestTimer(-15)
+                check(svc.restRunning === false && svc.restRemainingSec === 0, "Active adjustRestTimer(-15) from 10s did not stop cleanly")
+                // 5. P0-1: saveCurrentDayAsTemplate & deleteCustomTemplate (zero ReferenceError!)
+                check(svc.saveCurrentDayAsTemplate("Upper SS Custom") === true, "saveCurrentDayAsTemplate failed")
+                const savedCustom = (svc.state.customTemplates || []).find(t => t.label === "Upper SS Custom")
+                check(!!savedCustom, "Saved custom template missing")
+                check(svc.deleteCustomTemplate(savedCustom.id) === true, "deleteCustomTemplate failed")
+                // 6. copyLastSession preserves supersetId (remapped) + schedule/note resync (P1-10) + showSaveTemplateBar Escape
+                svc.setDayMetadata({ scheduledStart: "17:15", scheduledEnd: "18:30", sessionNote: "Date20 Note" })
+                wait(30)
+                const schedStartF = findChild(view, "exercisesScheduleStartField")
+                const noteF = findChild(view, "exercisesSessionNoteField")
+                check(schedStartF.text === "17:15" && noteF.text === "Date20 Note", "Schedule/note did not reflect metadata")
+                svc.selectDate(ssNextDate)
+                wait(40)
+                check(noteF.text !== "Date20 Note", "Session note failed to resync on date switch (P1-10)")
+                check(svc.copyLastSession(ssNextDate) === true, "copyLastSession failed")
+                const copiedCurl = svc.dayPlan.exercises.find(e => e.name === "Dumbbell Bicep Curl")
+                const copiedTri = svc.dayPlan.exercises.find(e => e.name === "Band Triceps Pushdown / Overhead DB Ext")
+                check(copiedCurl && copiedTri && copiedCurl.supersetId && copiedCurl.supersetId === copiedTri.supersetId
+                    && copiedCurl.supersetId !== u1Curl.supersetId,
+                    "copyLastSession did not remap supersetId cleanly")
+                view.showSaveTemplateBar = true
+                check(view.handleEscape() === true && view.showSaveTemplateBar === false,
+                    "handleEscape() did not dismiss showSaveTemplateBar")
+
                 svc.selectDate(origDate)
+                wait(30)
                 verifyNexusExport(svc)
                 svc.flushSave()
-                tryVerify(() => !(AlisIntergration.nexus?.docBusy ?? false), 4000)
+                tryVerify(() => !(AlisIntergration.nexus?.docBusy ?? false)
+                    && String(AlisIntergration.nexus?.todayJournalInfo?.weight ?? "") === "71.4", 4000)
+                // P0-1: logWorkoutToTodayJournal runs cleanly on today's journal without ReferenceError and preserves weight 71.4
+                AlisIntergration.nexus.vimStatusMessage = ""
+                check(svc.logWorkoutToTodayJournal() === true, "logWorkoutToTodayJournal failed: " + svc.errorMessage)
+                tryVerify(() => {
+                    const msg = String(AlisIntergration.nexus?.vimStatusMessage ?? "")
+                    return (msg.indexOf("Logged entry to journal") === 0 || msg.indexOf("Saved ") === 0)
+                        && !(AlisIntergration.nexus?.docBusy ?? false)
+                }, 5000)
                 wait(250)
-                check(String(AlisIntergration.nexus?.todayJournalInfo?.weight ?? "") === "71.4",
-                    "Expected todayJournalInfo.weight === 71.4, got info=" + JSON.stringify(AlisIntergration.nexus?.todayJournalInfo) + " aqua=" + Persistent.states?.aquaCheckIn?.weight)
+                tryVerify(() => !(AlisIntergration.nexus?.docBusy ?? false)
+                    && String(AlisIntergration.nexus?.todayJournalInfo?.weight ?? "") === "71.4", 4000)
                 // Reverse sync: updating Journal weight in Nexus -> syncs back into ExercisesTracker bodyCheckins
                 AlisIntergration.nexus._syncJournalToCompanion(svc.todayStr, undefined, undefined, "72.8")
                 tryVerify(() => svc.bodyCheckins.some(bc => bc && bc.journalSync === true && Math.abs(Number(bc.weightKg) - 72.8) < 0.05), 4000)
@@ -1099,17 +1405,17 @@ ShellRoot {
                     e => e.name === "Barbell Bench Press" && String(e.nexusRelPath || "").length > 0
                 )
                 check(!!benchEx, "Linked Nexus exercise was not attached on add")
+                // Wave 2: beginEditExercise must NOT pop open the search dropdown
+                view.beginEditExercise(benchEx)
+                wait(40)
+                check(view.exerciseSearchOpen === false && findChild(view, "exerciseSearchDropdown")?.visible === false,
+                    "beginEditExercise unexpectedly opened the search dropdown")
+                view.resetExerciseDraft()
+                wait(20)
                 const benchTitleOff = findChild(view, "exerciseTitleText_" + benchEx.id)
-                const benchNexusOff = findChild(view, "exerciseNexusIcon_" + benchEx.id)
-                check(benchTitleOff !== null && benchNexusOff !== null && benchNexusOff.visible === true, "Nexus icon beside exercise title missing (offscreen)")
-                const titlePosOff = benchTitleOff.mapToItem(view, 0, 0)
-                const iconPosOff = benchNexusOff.mapToItem(view, 0, 0)
-                check(iconPosOff.x >= titlePosOff.x + benchTitleOff.width && iconPosOff.x <= titlePosOff.x + benchTitleOff.width + 14,
-                    "Nexus hub icon detached horizontally from title (offscreen): titleEnd=" + (titlePosOff.x + benchTitleOff.width) + " iconX=" + iconPosOff.x)
-                check((iconPosOff.x + benchNexusOff.width) <= (benchTitleOff.parent.mapToItem(view, 0, 0).x + benchTitleOff.parent.width + 1),
-                    "Nexus hub icon overflowed title row bounds (offscreen)")
-                check(Math.abs((iconPosOff.y + benchNexusOff.height * 0.5) - (titlePosOff.y + benchTitleOff.height * 0.5)) <= 3.5,
-                    "Nexus hub icon vertically misaligned with title (offscreen)")
+                check(benchTitleOff !== null && benchTitleOff.visible === true, "Exercise title missing (offscreen)")
+                check(findChild(view, "exerciseNexusIcon_" + benchEx.id) === null,
+                    "Nexus link badge must be removed now that Nexus is the default DB (offscreen)")
                 let inspectArea = null
                 tryVerify(() => {
                     inspectArea = findChild(view, "exerciseInspectArea_" + benchEx.id)
@@ -1145,6 +1451,14 @@ ShellRoot {
                 tryVerify(() => demoStageOff.showCues === true && demoStageOff.effectivePlaying === false && findChild(view, "exerciseDemoCueFooter")?.visible === true, 1500)
                 findChild(view, "exercisesDetailModeOrbitButton").clicked()
                 tryVerify(() => detailBodyMapOff.visible === true && demoStageOff.visible === false, 1500)
+                const detailTm2dOff = findChild(view, "exercisesDetailTargetMuscle2D")
+                const detailOrbitCtrlOff = findChild(view, "exercisesDetailOrbitControls")
+                check(detailTm2dOff !== null && detailTm2dOff.visible === false && detailOrbitCtrlOff?.visible === true,
+                    "Offscreen 2D Target Muscle should stay hidden in 3D mode")
+                svc.updatePreferences({ targetMuscleDisplayMode: "2d" })
+                tryVerify(() => detailTm2dOff.visible === true && detailBodyMapOff.visible === false && detailOrbitCtrlOff.visible === false, 1500)
+                svc.updatePreferences({ targetMuscleDisplayMode: "3d" })
+                tryVerify(() => detailBodyMapOff.visible === true && detailTm2dOff.visible === false && detailOrbitCtrlOff.visible === true, 1500)
                 findChild(view, "exercisesDetailModeDemoButton").clicked()
                 tryVerify(() => demoStageOff.visible === true && detailBodyMapOff.visible === false, 1500)
                 // Verify Full-Dashboard Large Demo + Female mode in standalone harness too
@@ -1252,7 +1566,7 @@ ShellRoot {
                     "Expected -0.6 kg delta, got " + bc2.weightDeltaKg)
                 check(bc2.photoPath.indexOf("/90_System/95_Attachments/Body_Tracker/") !== -1
                     && bc2.photoVaultRel.indexOf("90_System/95_Attachments/Body_Tracker/") === 0,
-                    "Body photo should auto-route to Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
+                    "Body photo should auto-route inside Nexus vault Body_Tracker dir, got " + bc2.photoPath + " / " + bc2.photoVaultRel)
 
                 // Combined Timeline lives inside Progress tab
                 const progBtnOff = findChild(view, "bodyViewProgressButton")
@@ -1292,6 +1606,10 @@ ShellRoot {
                     check(rz.y >= 44, "Measurement chip overlapped top overlay controls (offscreen): " + JSON.stringify(rz))
                 }
                 const initYaw = man3d.yawDeg
+                // Verify 3D relaxed idle animation sheet is available in body3d manifest
+                if (man3d._hasTurntableData) {
+                    check(man3d._hasIdleSheet === true, "3D relaxed idle animation sheet missing from body3d manifest")
+                }
                 test.mousePress(man3d, man3d.width * 0.5, man3d.height * 0.5, Qt.LeftButton)
                 test.mouseMove(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, 20)
                 test.mouseRelease(man3d, man3d.width * 0.5 + 36, man3d.height * 0.5, Qt.LeftButton)
@@ -1410,6 +1728,26 @@ ShellRoot {
                     const exSubPt = exSubCheck.mapToItem(workoutCard, 0, 0)
                     check(exSubPt.x >= -1 && (exSubPt.x + exSubCheck.width) <= (workoutCard.width + 2),
                         "exerciseSubmitButton overflowed workoutCard at width " + testW)
+                    for (const hdrName of ["exercisesTodayButton", "exercisesRestTimerPill", "exercisesOpenSettingsButton", "exercisesSummaryStatsText"]) {
+                        const hb = findChild(view, hdrName)
+                        check(hb !== null && hb.visible === true, hdrName + " missing at width " + testW)
+                        const hPt = hb.mapToItem(view, 0, 0)
+                        check(hPt.x >= -1 && (hPt.x + hb.width) <= (view.width + 2),
+                            hdrName + " overflowed tracker header at width " + testW + ": x=" + hPt.x + " w=" + hb.width + " viewW=" + view.width)
+                    }
+                    if (testW === 600) {
+                        svc.startRestTimer(45, "Narrow Check")
+                        wait(25)
+                        for (const runHdr of ["exercisesTodayButton", "exercisesRestTimerPill", "exercisesRestStopButton", "exercisesOpenSettingsButton"]) {
+                            const rb = findChild(view, runHdr)
+                            check(rb !== null && rb.visible === true, runHdr + " missing while restRunning at 600px")
+                            const rPt = rb.mapToItem(view, 0, 0)
+                            check(rPt.x >= -1 && (rPt.x + rb.width) <= (view.width + 2),
+                                runHdr + " overflowed 600px header while restRunning: x=" + rPt.x + " w=" + rb.width + " viewW=" + view.width)
+                        }
+                        svc.stopRestTimer()
+                        wait(20)
+                    }
                 }
                 // Boundary-size checks for 3D Body header buttons & top-sliding Profile panel
                 findChild(view, "bodyViewBody3dButton").clicked()
@@ -1521,33 +1859,32 @@ ShellRoot {
                     "DashboardExercisesTrackerSettings failed to instantiate")
                 check(findChild(settingsView, "exercisesSettingsReminderSelector") !== null,
                     "exercisesSettingsReminderSelector missing in Settings")
-                check(findChild(settingsView, "exercisesSettingsPhotoStorageModeSelector") !== null,
-                    "exercisesSettingsPhotoStorageModeSelector missing in Settings")
+                const tmModeSel = findChild(settingsView, "exercisesSettingsTargetMuscleModeSelector")
+                check(tmModeSel !== null && tmModeSel.currentValue === "3d",
+                    "exercisesSettingsTargetMuscleModeSelector missing or wrong default in Settings")
+                tmModeSel.selected("2d")
+                tryVerify(() => svc.preferences.targetMuscleDisplayMode === "2d" && tmModeSel.currentValue === "2d", 1500)
+                tmModeSel.selected("3d")
+                tryVerify(() => svc.preferences.targetMuscleDisplayMode === "3d" && tmModeSel.currentValue === "3d", 1500)
+                check(findChild(settingsView, "exercisesSettingsPhotoStorageModeSelector") === null,
+                    "External photo storage mode selector must be removed (Nexus DB only)")
                 check(findChild(settingsView, "exercisesSettingsPhotosStorageStatus") !== null,
                     "exercisesSettingsPhotosStorageStatus missing in Settings")
                 svc.updatePreferences({
                     defaultSets: 4,
                     defaultGalleryMode: "compare",
-                    showBodyMetrics: false,
-                    bodyPhotosStorageMode: "custom",
-                    bodyPhotosCustomDir: "90_System/CustomBody"
+                    showBodyMetrics: false
                 })
                 wait(80)
                 check(svc.preferences.defaultSets === 4 && svc.preferences.defaultGalleryMode === "compare",
                     "ExercisesTracker.updatePreferences did not update preferences")
-                const customField = findChild(settingsView, "exercisesSettingsCustomPhotoDirField")
-                const browsePhotoBtn = findChild(settingsView, "exercisesSettingsBrowsePhotoDirButton")
-                check(customField !== null && customField.visible === true && browsePhotoBtn !== null && browsePhotoBtn.visible === true,
-                    "Custom photo directory controls should become visible in custom storage mode")
                 svc.applySplitPreset("upper_lower")
                 check(svc.weeklyTemplates["1"] === "push" && svc.weeklyTemplates["2"] === "legs" && svc.weeklyTemplates["4"] === "pull",
                     "ExercisesTracker.applySplitPreset failed")
                 svc.updatePreferences({
                     defaultSets: 3,
                     defaultGalleryMode: "body3d",
-                    showBodyMetrics: true,
-                    bodyPhotosStorageMode: "auto",
-                    bodyPhotosCustomDir: ""
+                    showBodyMetrics: true
                 })
                 settingsView.destroy()
 
@@ -1672,6 +2009,16 @@ def main() -> None:
             "- Keep feet planted and wrists stacked.\n",
             encoding="utf-8",
         )
+        for decoy_name, decoy_eq, decoy_muscle in (
+            ("Pull Through.md", "cable", "glutes"),
+            ("Push Up to Side Plank.md", "body only", "chest"),
+            ("Side Bridge.md", "body only", "abdominals"),
+            ("Dead Bug.md", "body only", "abdominals"),
+        ):
+            (ex_note.parent / decoy_name).write_text(
+                f"---\ntype: exercise\nmuscles:\n  - {decoy_muscle}\nequipment: {decoy_eq}\nforce: pull\nlevel: beginner\nmechanic: compound\ncategory: strength\n---\n\n## How to Perform\n1. Perform {decoy_name[:-3]} under control.\n",
+                encoding="utf-8",
+            )
         bench_img = vault / "90_System/95_Attachments/bench.png"
         bench_img.parent.mkdir(parents=True, exist_ok=True)
         bench_img.write_bytes(make_png(64, 64, (210, 90, 60)))
@@ -1803,7 +2150,7 @@ def main() -> None:
                 "Failed to load configuration",
             )
 
-            res1 = run_qs(shell, base_env, timeout=35)
+            res1 = run_qs(shell, base_env, timeout=60)
             if (
                 res1.returncode != 0
                 or "ET_RUNTIME_INITIAL_PASS" not in res1.stdout
@@ -1816,14 +2163,17 @@ def main() -> None:
                 notes = list(vault.rglob("*.md"))
                 workouts = [note for note in notes if "Workout" in note.name]
                 journals = [note for note in notes if "01_Journal" in str(note)]
-                assert len(notes) == 4 and len(workouts) == 1 and len(journals) == 1, notes
+                assert len(notes) == 8 and len(workouts) == 1 and len(journals) == 1, notes
                 assert "Weighted Dips" in workouts[0].read_text(encoding="utf-8")
                 jtxt = journals[0].read_text(encoding="utf-8")
                 assert "71.4" in jtxt, f"Expected weight 71.4 in journal note, got:\n{jtxt}"
+                assert "## Workout ·" in jtxt, f"Expected logged workout section in journal note, got:\n{jtxt}"
                 assert (vault / "Blocked").read_text(encoding="utf-8") == "fixture sentinel"
 
             vault_photos = list((vault / "90_System/95_Attachments/Body_Tracker").glob("*.png"))
             assert len(vault_photos) == 1, f"Expected 1 retained photo in Nexus vault Body_Tracker dir, got {vault_photos}"
+            nexus_state = vault / ".nexus/db/exercises-tracker.json"
+            assert nexus_state.exists(), f"Expected consolidated state at {nexus_state}"
 
             restart_env = dict(base_env, ET_PHASE="restart")
             res2 = run_qs(shell, restart_env, timeout=30)

@@ -1,7 +1,10 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Window
 import Quickshell.Io
+import qs
+import qs.modules.common
 import "BodyMannequin3DEngine.js" as Mannequin3D
 
 Canvas {
@@ -17,15 +20,16 @@ Canvas {
     property real chipTopInsetLeft: 4
     property real chipTopInsetRight: 4
 
-    property real yawDeg: 22
+    property real yawDeg: 24
     property real pitchDeg: 4
     property string selectedMuscle: ""
     property string selectedZone: ""
+    property bool idleAnimationEnabled: true
 
     property color surfaceColor: "#1b202b"
     property color outlineColor: "#75829b"
     property color primaryColor: "#e05c4e"
-    property color secondaryColor: "#dea24a"
+    property color secondaryColor: Qt.tint(Qt.color("#e0af68"), Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.16))
     property color accentColor: "#58a8e4"
     property color textColor: "#d7dce4"
     property color labelBgColor: "#1b202b"
@@ -96,15 +100,74 @@ Canvas {
     readonly property int _maskTileH: (root._hasMaskData && Array.isArray(root._turntableData?.maskTileSize) && root._turntableData.maskTileSize.length >= 2)
         ? Math.max(1, Number(root._turntableData.maskTileSize[1]) || 360)
         : 360
-    readonly property vector4d _maskTileVec: Qt.vector4d(
-        root._shownFrameIdx % root._maskCols,
-        Math.floor(root._shownFrameIdx / root._maskCols),
-        root._maskCols,
-        root._maskRows
+    readonly property bool _hasIdleSheet: Boolean(
+        root._hasTurntableData
+        && typeof root._turntableData?.idleSheet === "string"
+        && root._turntableData.idleSheet.length > 0
     )
-    readonly property bool _needMask: root.mode === "muscle" && root._hasMaskData
+    readonly property string _idleSheetUrl: root._hasIdleSheet
+        ? String(Qt.resolvedUrl("body3d/" + String(root._turntableData.idleSheet)))
+        : ""
+    readonly property string _idleMaskSheetUrl: (root._hasIdleSheet && typeof root._turntableData?.idleMaskSheet === "string" && root._turntableData.idleMaskSheet.length > 0)
+        ? String(Qt.resolvedUrl("body3d/" + String(root._turntableData.idleMaskSheet)))
+        : ""
+    readonly property int _idleCols: (root._hasIdleSheet && Array.isArray(root._turntableData?.idleGrid) && root._turntableData.idleGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.idleGrid[0]) || 4)
+        : 4
+    readonly property int _idleRows: (root._hasIdleSheet && Array.isArray(root._turntableData?.idleGrid) && root._turntableData.idleGrid.length >= 2)
+        ? Math.max(1, Number(root._turntableData.idleGrid[1]) || 4)
+        : 4
+    readonly property int _idleFrames: root._hasIdleSheet
+        ? Math.max(1, Number(root._turntableData?.idleFrames) || (root._idleCols * root._idleRows))
+        : 16
+    readonly property int _idleFrameMs: root._hasIdleSheet
+        ? Math.max(32, Number(root._turntableData?.idleFrameMs) || 55)
+        : 55
+    readonly property real _idleYawDeg: root._hasIdleSheet
+        ? (Number(root._turntableData?.idleYawDeg ?? 24.0) || 24.0)
+        : 24.0
+    property int _idleFrameIdx: 0
+    property real _idlePhase: 0.0
+    readonly property bool _isAtIdleHeroAngle: {
+        const diff = Math.abs(root._normYawDeg - (((root._idleYawDeg % 360) + 360) % 360))
+        const angDist = Math.min(diff, 360.0 - diff)
+        return angDist <= 4.0 && !orbitMouseArea.pressed && !yawAnim.running
+    }
+    readonly property bool _ancestorsVisible: {
+        let p = root.parent
+        for (let i = 0; i < 16 && p; ++i) {
+            if (p.visible === false)
+                return false
+            p = p.parent
+        }
+        return true
+    }
+    readonly property bool _effectivelyVisible: root.visible
+        && (root.Window.window?.visible ?? true)
+        && root._ancestorsVisible
+    readonly property bool _preferIdleAssets: root._effectivelyVisible
+        && root.idleAnimationEnabled
+        && root._hasIdleSheet
+        && root._isAtIdleHeroAngle
+    readonly property bool _idleSheetReady: root._hasIdleSheet
+        && idleBeautyImage.status === Image.Ready
+        && String(idleBeautyImage.source) === root._idleSheetUrl
+    readonly property bool _idleMaskReady: !root._needMask
+        || root._slotVecs.activeCount <= 0
+        || (idleMaskImage.status === Image.Ready && String(idleMaskImage.source) === root._idleMaskSheetUrl)
+    readonly property bool _useIdleSheet: root.idleAnimationEnabled
+        && root._effectivelyVisible
+        && root._isAtIdleHeroAngle
+        && root._idleSheetReady
+        && (!root._needMask || root._slotVecs.activeCount <= 0 || (root._shaderSupported && root._idleMaskReady))
     readonly property bool _activeMaskReady: !root._needMask
-        || (maskSheet.status === Image.Ready && String(maskSheet.source) === root._maskSheetUrl)
+        || root._slotVecs.activeCount <= 0
+        || (root._useIdleSheet
+            ? root._idleMaskReady
+            : (maskSheet.status === Image.Ready && String(maskSheet.source) === root._maskSheetUrl))
+    // maskSource crops directly to the active single tile (180x360 = 250 KB instead of 1800x2160 = 15.5 MB FBO).
+    readonly property vector4d _maskTileVec: Qt.vector4d(0, 0, 1, 1)
+    readonly property bool _needMask: root.mode === "muscle" && root._hasMaskData
     readonly property var _slotVecs: {
         const out = {
             pri0: Qt.vector4d(-1, -1, -1, -1),
@@ -141,6 +204,11 @@ Canvas {
                 sIds.push(sid)
             }
         }
+        if (pIds.length === 0 && sIds.length === 0 && root.selectedMuscle) {
+            const selId = idxOf(root.selectedMuscle)
+            if (selId > 0)
+                pIds.push(selId)
+        }
         const v4 = (arr, off) => Qt.vector4d(
             arr.length > off ? arr[off] : -1,
             arr.length > off + 1 ? arr[off + 1] : -1,
@@ -154,13 +222,28 @@ Canvas {
         out.activeCount = pIds.length + sIds.length
         return out
     }
-    readonly property bool _tintShaderActive: root._shaderSupported
-        && root._hasTurntableData
-        && root._hasMaskData
+    readonly property bool _hasActiveTint: root._hasMaskData
         && root.mode === "muscle"
         && root._activeMaskReady
         && root._slotVecs.activeCount > 0
+    readonly property bool _gpuIdleEligible: root.idleAnimationEnabled
+        && !root._useIdleSheet
+    readonly property bool _shaderEffectActive: root._shaderSupported
+        && root._effectivelyVisible
+        && root._hasTurntableData
+        && (root._useIdleSheet ? root._idleSheetReady : (root._activeBeautyBuf !== null && root._activeBeautyBuf.status === Image.Ready))
+        && (root._hasActiveTint || root._gpuIdleEligible)
         && tintEffect.status !== ShaderEffect.Error
+    readonly property bool _tintShaderActive: root._shaderEffectActive && root._hasActiveTint
+    readonly property real _gpuIdleStrength: (root._gpuIdleEligible && !orbitMouseArea.pressed && !yawAnim.running) ? 1.0 : 0.0
+    readonly property vector4d _idleAnimVec: root._useIdleSheet
+        ? Qt.vector4d(0.0, 0.0, 0.0, root._hasActiveTint ? 1.0 : -1.0)
+        : Qt.vector4d(
+            Math.sin(root._idlePhase),
+            Math.sin(root._idlePhase * 0.5),
+            root._gpuIdleStrength,
+            root._hasActiveTint ? 1.0 : -1.0
+        )
     readonly property bool _frameReady: root._hasTurntableData
         && root._activeBeautyBuf !== null
         && root._activeBeautyBuf.status === Image.Ready
@@ -186,6 +269,24 @@ Canvas {
             w: fitW,
             h: fitH
         }
+    }
+
+    readonly property real _beautyDecodeScale: (root._imageRect.h > 0 && root._imageRect.h <= 480) ? (2.0 / 3.0) : 1.0
+    property bool _shaderUpdateQueued: false
+
+    function _scheduleShaderSources(): void {
+        if (!root._shaderEffectActive || root._shaderUpdateQueued)
+            return
+        root._shaderUpdateQueued = true
+        Qt.callLater(() => {
+            root._shaderUpdateQueued = false
+            if (!root._shaderEffectActive)
+                return
+            if (beautySource.sourceItem)
+                beautySource.scheduleUpdate()
+            if (maskSource.sourceItem)
+                maskSource.scheduleUpdate()
+        })
     }
 
     readonly property string activeViewLabel: {
@@ -269,7 +370,7 @@ Canvas {
             root.yawDeg = 270
             root.pitchDeg = 2
         } else {
-            root.yawDeg = 22
+            root.yawDeg = 24
             root.pitchDeg = 4
         }
         root._syncFrameBuffers()
@@ -307,7 +408,31 @@ Canvas {
         if (visible)
             _repaintAll()
     }
-    on_TintShaderActiveChanged: if (visible) _repaintAll()
+    on_TintShaderActiveChanged: {
+        _scheduleShaderSources()
+        if (visible) _repaintAll()
+    }
+    on_ShaderEffectActiveChanged: {
+        _scheduleShaderSources()
+        if (visible) _repaintAll()
+    }
+    on_HasActiveTintChanged: _scheduleShaderSources()
+    on_IdleFrameIdxChanged: _scheduleShaderSources()
+    on_ShownFrameIdxChanged: _scheduleShaderSources()
+    on_ImageRectChanged: _scheduleShaderSources()
+    on_ActiveBeautyBufChanged: _scheduleShaderSources()
+    on_SlotVecsChanged: _scheduleShaderSources()
+    on_BeautyDecodeScaleChanged: _scheduleShaderSources()
+    on_UseIdleSheetChanged: {
+        _scheduleShaderSources()
+        if (visible) _repaintAll()
+    }
+    on_EffectivelyVisibleChanged: {
+        if (root._effectivelyVisible) {
+            _syncFrameBuffers()
+            _scheduleShaderSources()
+        }
+    }
     on_NormalizedGenderChanged: {
         _syncFrameBuffers()
         if (visible)
@@ -364,7 +489,7 @@ Canvas {
                 chipTopInsetLeft: root.chipTopInsetLeft,
                 chipTopInsetRight: root.chipTopInsetRight,
                 yawDeg: root._shownFrameIdx * root._degPerFrame,
-                tintShaderActive: root._tintShaderActive,
+                tintShaderActive: root._tintShaderActive || root._useIdleSheet || (root._shaderEffectActive && root._hasMaskData),
                 selectedMuscle: root.selectedMuscle,
                 selectedZone: root.selectedZone,
                 surfaceColor: root._colorStr(root.surfaceColor),
@@ -466,6 +591,36 @@ Canvas {
         }
     }
 
+    Timer {
+        id: idleSheetTimer
+        interval: root._idleFrameMs
+        repeat: true
+        running: root._effectivelyVisible
+            && Appearance.animationsEnabled
+            && !GlobalStates.screenLocked
+            && root._useIdleSheet
+            && root._idleFrames > 1
+        onTriggered: root._idleFrameIdx = (root._idleFrameIdx + 1) % root._idleFrames
+    }
+
+    NumberAnimation {
+        id: idlePhaseAnim
+        target: root
+        property: "_idlePhase"
+        from: 0.0
+        to: Math.PI * 4.0
+        duration: 8400
+        loops: Animation.Infinite
+        running: root._effectivelyVisible
+            && Appearance.animationsEnabled
+            && !GlobalStates.screenLocked
+            && root.idleAnimationEnabled
+            && root._shaderEffectActive
+            && !root._useIdleSheet
+            && !orbitMouseArea.pressed
+            && !yawAnim.running
+    }
+
     Repeater {
         id: sheetRepeater
         model: root._sheetCount
@@ -490,20 +645,82 @@ Canvas {
                 y: -root._tileRow(root._shownFrameIdx) * root._imageRect.h
                 width: root._imageRect.w * root._beautyCols
                 height: root._imageRect.h * root._beautyRows
-                source: root._hasTurntableData ? root._sheetUrlForSheet(sheetSlot.index) : ""
-                opacity: 1
+                source: (root._effectivelyVisible && root._hasTurntableData && !root._preferIdleAssets
+                    && (sheetSlot.index === root._targetSheetIdx || sheetSlot.index === root._shownSheetIdx))
+                    ? root._sheetUrlForSheet(sheetSlot.index)
+                    : ""
+                opacity: root._useIdleSheet ? 0 : 1
                 asynchronous: true
-                cache: true
+                cache: false
                 smooth: true
-                sourceSize: Qt.size(root._beautyCols * root._beautyTileW, root._beautyRows * root._beautyTileH)
+                sourceSize: Qt.size(
+                    Math.max(1, Math.round(root._beautyCols * root._beautyTileW * root._beautyDecodeScale)),
+                    Math.max(1, Math.round(root._beautyRows * root._beautyTileH * root._beautyDecodeScale))
+                )
                 onStatusChanged: {
                     if (status === Image.Ready) {
                         root._sheetsRevision += 1
                         if (sheetSlot.index === root._targetSheetIdx)
                             root._syncFrameBuffers()
+                        root._scheduleShaderSources()
                     }
                 }
             }
+        }
+    }
+
+    // 16-frame 3D Blender Relaxed Idle Animation Loop (natural breathing, posture sway & relaxed hands)
+    Item {
+        id: idleSheetClip
+        objectName: "body3dIdleSheetBuffer"
+        z: -0.9
+        x: root._imageRect.x
+        y: root._imageRect.y
+        width: root._imageRect.w
+        height: root._imageRect.h
+        clip: true
+        visible: root._useIdleSheet
+
+        Image {
+            id: idleBeautyImage
+            x: -(root._idleFrameIdx % root._idleCols) * root._imageRect.w
+            y: -Math.floor(root._idleFrameIdx / root._idleCols) * root._imageRect.h
+            width: root._imageRect.w * root._idleCols
+            height: root._imageRect.h * root._idleRows
+            source: root._preferIdleAssets ? root._idleSheetUrl : ""
+            asynchronous: true
+            cache: false
+            smooth: true
+            sourceSize: Qt.size(
+                Math.max(1, Math.round(root._idleCols * root._beautyTileW * root._beautyDecodeScale)),
+                Math.max(1, Math.round(root._idleRows * root._beautyTileH * root._beautyDecodeScale))
+            )
+            onStatusChanged: {
+                if (status === Image.Ready)
+                    root._scheduleShaderSources()
+            }
+        }
+    }
+
+    Image {
+        id: idleMaskImage
+        z: -2
+        x: 0
+        y: 0
+        width: root._idleCols * root._maskTileW
+        height: root._idleRows * root._maskTileH
+        source: (root._preferIdleAssets && root._needMask && root._slotVecs.activeCount > 0)
+            ? root._idleMaskSheetUrl
+            : ""
+        visible: false
+        smooth: false
+        mipmap: false
+        asynchronous: true
+        cache: false
+        sourceSize: Qt.size(root._idleCols * root._maskTileW, root._idleRows * root._maskTileH)
+        onStatusChanged: {
+            if (status === Image.Ready)
+                root._scheduleShaderSources()
         }
     }
 
@@ -514,29 +731,48 @@ Canvas {
         y: 0
         width: root._maskCols * root._maskTileW
         height: root._maskRows * root._maskTileH
-        source: root._maskSheetUrl
+        source: (root._effectivelyVisible && root._hasTurntableData && !root._preferIdleAssets
+            && root._needMask && root._slotVecs.activeCount > 0)
+            ? root._maskSheetUrl
+            : ""
         visible: false
         smooth: false
         mipmap: false
         asynchronous: true
-        cache: true
+        cache: false
         sourceSize: Qt.size(root._maskCols * root._maskTileW, root._maskRows * root._maskTileH)
+        onStatusChanged: {
+            if (status === Image.Ready)
+                root._scheduleShaderSources()
+        }
     }
 
     ShaderEffectSource {
         id: beautySource
         visible: false
-        hideSource: root._tintShaderActive
+        hideSource: root._shaderEffectActive
         smooth: true
-        live: root._tintShaderActive
-        textureSize: Qt.size(root._beautyTileW, root._beautyTileH)
-        sourceItem: root._tintShaderActive ? root._activeBeautyBuf : null
-        sourceRect: Qt.rect(
-            root._tileCol(root._shownFrameIdx) * Math.max(1, root._imageRect.w),
-            root._tileRow(root._shownFrameIdx) * Math.max(1, root._imageRect.h),
-            Math.max(1, root._imageRect.w),
-            Math.max(1, root._imageRect.h)
+        live: false
+        textureSize: Qt.size(
+            Math.max(1, Math.round(root._beautyTileW * root._beautyDecodeScale)),
+            Math.max(1, Math.round(root._beautyTileH * root._beautyDecodeScale))
         )
+        sourceItem: root._shaderEffectActive
+            ? (root._useIdleSheet ? idleBeautyImage : root._activeBeautyBuf)
+            : null
+        sourceRect: root._useIdleSheet
+            ? Qt.rect(
+                (root._idleFrameIdx % root._idleCols) * Math.max(1, root._imageRect.w),
+                Math.floor(root._idleFrameIdx / root._idleCols) * Math.max(1, root._imageRect.h),
+                Math.max(1, root._imageRect.w),
+                Math.max(1, root._imageRect.h)
+            )
+            : Qt.rect(
+                root._tileCol(root._shownFrameIdx) * Math.max(1, root._imageRect.w),
+                root._tileRow(root._shownFrameIdx) * Math.max(1, root._imageRect.h),
+                Math.max(1, root._imageRect.w),
+                Math.max(1, root._imageRect.h)
+            )
     }
 
     ShaderEffectSource {
@@ -545,9 +781,24 @@ Canvas {
         hideSource: true
         smooth: false
         mipmap: false
-        live: root._tintShaderActive
-        textureSize: Qt.size(root._maskCols * root._maskTileW, root._maskRows * root._maskTileH)
-        sourceItem: root._tintShaderActive ? maskSheet : null
+        live: false
+        textureSize: Qt.size(root._maskTileW, root._maskTileH)
+        sourceItem: (root._shaderEffectActive && root._hasActiveTint)
+            ? (root._useIdleSheet ? idleMaskImage : maskSheet)
+            : null
+        sourceRect: root._useIdleSheet
+            ? Qt.rect(
+                (root._idleFrameIdx % root._idleCols) * root._maskTileW,
+                Math.floor(root._idleFrameIdx / root._idleCols) * root._maskTileH,
+                root._maskTileW,
+                root._maskTileH
+            )
+            : Qt.rect(
+                (root._shownFrameIdx % root._maskCols) * root._maskTileW,
+                Math.floor(root._shownFrameIdx / root._maskCols) * root._maskTileH,
+                root._maskTileW,
+                root._maskTileH
+            )
     }
 
     ShaderEffect {
@@ -557,22 +808,24 @@ Canvas {
         y: root._imageRect.y
         width: root._imageRect.w
         height: root._imageRect.h
-        visible: root._tintShaderActive
+        visible: root._shaderEffectActive
         blending: true
         fragmentShader: Qt.resolvedUrl("BodyMuscleTint.frag.qsb")
         readonly property var beauty: beautySource
-        readonly property var mask: maskSource
+        readonly property var mask: root._hasActiveTint ? maskSource : beautySource
         readonly property vector4d pri0: root._slotVecs.pri0
         readonly property vector4d pri1: root._slotVecs.pri1
         readonly property vector4d sec0: root._slotVecs.sec0
         readonly property vector4d sec1: root._slotVecs.sec1
         readonly property color colPrimary: root.primaryColor
         readonly property color colSecondary: root.secondaryColor
-        readonly property vector4d params: Qt.vector4d(1.0 / root._maskTileW, 1.0 / root._maskTileH, 0.78, 0.08)
+        readonly property vector4d params: Qt.vector4d(1.0 / root._maskTileW, 1.0 / root._maskTileH, 0.78, 0.0)
         readonly property vector4d maskTile: root._maskTileVec
+        readonly property vector4d idleAnim: root._idleAnimVec
     }
 
     MouseArea {
+        id: orbitMouseArea
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
         preventStealing: true
@@ -593,7 +846,7 @@ Canvas {
             _dragged = false
         }
 
-        onDoubleClicked: root.animateToYaw(22)
+        onDoubleClicked: root.animateToYaw(24)
 
         onPositionChanged: mouse => {
             if (!pressed)

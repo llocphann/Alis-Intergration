@@ -151,13 +151,19 @@ Item {
         1.0
     )
     readonly property color colBannerBg: ColorUtils.mix(root.colCardElevated, root.colAccentFill, 0.82)
-    readonly property color colOnBanner: ColorUtils.ensureReadable(root.colAccent, root.colBannerBg, 5.0)
+    readonly property color colOnBanner: ColorUtils.ensureReadable(root.colAccent, root.colBannerBg, 5.5)
     readonly property color colCompletedRowBg: ColorUtils.mix(root.colCardElevated, root.colAccentFill, 0.86)
-    readonly property color colSecondaryMuscle: ColorUtils.adaptAccent(
-        Qt.color(Appearance.colors.colSecondary).valid ? Appearance.colors.colSecondary : root.colSubtext,
-        root.colCardElevated,
-        4.5
+    readonly property color colSecondaryMuscle: Qt.tint(
+        Qt.color("#e0af68"),
+        Qt.rgba(root.colAccent.r, root.colAccent.g, root.colAccent.b, 0.16)
     )
+    readonly property color colSecondaryMuscleText: ColorUtils.ensureReadable(
+        root.colSecondaryMuscle,
+        root.colCardElevated,
+        4.6
+    )
+    readonly property color colSecondaryBannerBg: ColorUtils.mix(root.colCardElevated, root.colSecondaryMuscle, 0.84)
+    readonly property color colOnSecondaryBanner: ColorUtils.ensureReadable(root.colSecondaryMuscle, root.colSecondaryBannerBg, 5.5)
 
     readonly property string preferredWeightUnit: root.backend?.preferences?.weightUnit ?? "kg"
     readonly property bool showBodyMetricsInputs: root.backend?.preferences?.showBodyMetrics ?? true
@@ -187,6 +193,8 @@ Item {
     // Composer & UI state
     property string editingExerciseId: ""
     property string draftNameQuery: ""
+    property string debouncedSearchQuery: ""
+    property bool _suppressFocusSearchOpen: false
     property string draftNexusRelPath: ""
     property var draftNexusMeta: null
     property bool exerciseSearchOpen: false
@@ -200,8 +208,59 @@ Item {
     property int draftSets: root.backend?.preferences?.defaultSets ?? 3
     property string draftReps: "10"
     property string draftWeight: ""
+    property string draftWeightUnit: ""
     property string draftDurationMin: ""
+    property int draftDurationSec: 0
     property int draftRestSec: root.backend?.preferences?.defaultRestSeconds ?? 90
+    property string draftSetStyle: "normal"
+    property string _editInitialSetStyle: "normal"
+    property string _editOriginalName: ""
+
+    // Lifted per-set expansion state (survives delegate rebuilds on dayPlan updates)
+    property var expandedSetExerciseIds: ({})
+    property var expandedAllChipsIds: ({})
+
+    function isSetDetailsExpanded(exId: string): bool {
+        return Boolean(root.expandedSetExerciseIds?.[String(exId ?? "")])
+    }
+
+    function toggleSetDetailsExpanded(exId: string): void {
+        const key = String(exId ?? "")
+        if (!key.length)
+            return
+        const next = Object.assign({}, root.expandedSetExerciseIds)
+        if (next[key])
+            delete next[key]
+        else
+            next[key] = true
+        root.expandedSetExerciseIds = next
+    }
+
+    function isAllSetChipsExpanded(exId: string): bool {
+        return Boolean(root.expandedAllChipsIds?.[String(exId ?? "")])
+    }
+
+    function toggleAllSetChipsExpanded(exId: string): void {
+        const key = String(exId ?? "")
+        if (!key.length)
+            return
+        const next = Object.assign({}, root.expandedAllChipsIds)
+        if (next[key])
+            delete next[key]
+        else
+            next[key] = true
+        root.expandedAllChipsIds = next
+    }
+
+    Connections {
+        target: root.backend
+        function onFocusExerciseRequested(exerciseId: string): void {
+            const list = root.filteredDayExercises ?? []
+            const idx = list.findIndex(item => String(item?.id ?? "") === String(exerciseId ?? ""))
+            if (idx >= 0)
+                checklistView.positionViewAtIndex(idx, ListView.Contain)
+        }
+    }
 
     // Inspected exercise detail state (replaces right-hand Body Tracker temporarily)
     property string inspectedExerciseId: ""
@@ -373,7 +432,7 @@ Item {
         void root.backend?.nexusExercises
         if (!root.exerciseSearchOpen || !root.backend || typeof root.backend.searchExercises !== "function")
             return []
-        return root.backend.searchExercises(root.draftNameQuery)
+        return root.backend.searchExercises(root.debouncedSearchQuery)
     }
 
     readonly property var inspectedExercise: {
@@ -643,6 +702,38 @@ Item {
         root.backend.setExercisesCompleted(root.selectedExerciseIds.slice(), targetDone)
     }
 
+    readonly property bool allSelectedInSameSuperset: {
+        if (root.selectedExerciseIds.length < 2)
+            return false
+        const list = root.dayPlan?.exercises ?? []
+        let firstSs = ""
+        let matched = 0
+        for (let i = 0; i < list.length; i++) {
+            const ex = list[i]
+            if (ex && root.selectedExerciseIds.includes(ex.id)) {
+                matched++
+                const ss = String(ex.supersetId || "")
+                if (!ss.length)
+                    return false
+                if (!firstSs.length)
+                    firstSs = ss
+                else if (firstSs !== ss)
+                    return false
+            }
+        }
+        return matched >= 2 && firstSs.length > 0
+    }
+
+    function toggleSelectedExercisesSuperset(): void {
+        if (!root.backend || root.selectedExerciseIds.length < 2)
+            return
+        const ids = root.selectedExerciseIds.slice()
+        if (root.allSelectedInSameSuperset)
+            root.backend.unlinkSuperset(ids)
+        else
+            root.backend.linkSuperset(ids)
+    }
+
     function deleteSelectedExercises(): void {
         if (!root.backend || root.selectedExerciseIds.length === 0)
             return
@@ -736,23 +827,47 @@ Item {
         root.selectSearchExercise(item)
     }
 
+    function _parseRestSecText(rawText: string, fallbackVal: int): int {
+        const trimmed = String(rawText ?? "").trim()
+        if (!trimmed.length)
+            return Math.max(0, Math.min(600, Math.round(Number(fallbackVal))))
+        const parsed = Number(trimmed)
+        if (Number.isFinite(parsed) && parsed >= 0)
+            return Math.max(0, Math.min(600, Math.round(parsed)))
+        return Math.max(0, Math.min(600, Math.round(Number(fallbackVal))))
+    }
+
+    function _parseDecimalInput(rawText: string): real {
+        const trimmed = String(rawText ?? "").trim()
+        if (!trimmed.length)
+            return 0
+        const parsed = Number(trimmed.replace(",", "."))
+        return (Number.isFinite(parsed) && parsed >= 0) ? parsed : 0
+    }
+
     function _payloadFromSearchItem(item): var {
         const title = String(item?.title ?? "").trim()
         if (!title.length)
             return null
         const fallbackSets = Math.max(1, Math.min(30, Number(setsSpinField.text) || root.draftSets || 3))
         const fallbackReps = repsTextField.text.trim() || "10"
-        const fallbackRest = Math.max(15, Math.min(600, Number(restTextField.text) || root.draftRestSec || 90))
+        const fallbackRest = root._parseRestSecText(restTextField.text, root.draftRestSec)
+        const itemRestRaw = (item.restSec !== undefined && item.restSec !== null) ? Number(item.restSec) : -1
+        const resolvedRest = (Number.isFinite(itemRestRaw) && itemRestRaw >= 0)
+            ? Math.max(0, Math.min(600, Math.round(itemRestRaw)))
+            : fallbackRest
         const payload = {
             name: title,
             category: String(item.category || root.draftCategory || "chest"),
             sets: Number(item.sets) > 0 ? Math.max(1, Math.min(30, Number(item.sets))) : fallbackSets,
             reps: String(item.reps || "").trim().length > 0 ? String(item.reps).trim() : fallbackReps,
-            weight: Number(item.weight) > 0 ? Number(item.weight) : Math.max(0, Number(weightTextField.text) || 0),
-            weightUnit: item.weightUnit === "lb" ? "lb" : root.preferredWeightUnit,
+            weight: Number(item.weight) > 0 ? Number(item.weight) : root._parseDecimalInput(weightTextField.text),
+            weightUnit: (item.weightUnit === "lb" || item.weightUnit === "kg") ? item.weightUnit : root.preferredWeightUnit,
             durationSec: Number(item.durationSec) > 0 ? Math.round(Number(item.durationSec)) : 0,
-            restSec: Number(item.restSec) > 0 ? Math.max(15, Math.min(600, Number(item.restSec))) : fallbackRest
+            restSec: resolvedRest
         }
+        if (root.draftSetStyle === "dropset")
+            payload.setStyle = "dropset"
         if (String(item.relPath || "").length > 0)
             payload.nexusRelPath = String(item.relPath)
         if (item.equipment)
@@ -785,6 +900,10 @@ Item {
         }
         if (specs.length === 0)
             return 0
+        searchCloseTimer.stop()
+        searchDebounceTimer.stop()
+        root.exerciseSearchOpen = false
+        root.exerciseSearchIndex = -1
         const added = root.backend.addExercisesBatch(specs)
         root.resetExerciseDraft()
         return added
@@ -797,6 +916,8 @@ Item {
         if (curDate !== root._selectionDate) {
             root._selectionDate = curDate
             root.clearExerciseSelection()
+            root.expandedSetExerciseIds = ({})
+            root.expandedAllChipsIds = ({})
         }
         if (root.inspectedExerciseId.length > 0) {
             const exists = (root.dayPlan?.exercises ?? []).some(ex => String(ex?.id ?? "") === root.inspectedExerciseId)
@@ -804,6 +925,15 @@ Item {
                 root.inspectedExerciseId = ""
         }
         root._pruneSelectedExerciseIds()
+        if (typeof scheduleStartField !== "undefined" && !scheduleStartField.activeFocus
+                && scheduleStartField.text !== String(root.dayPlan?.scheduledStart ?? ""))
+            scheduleStartField.text = String(root.dayPlan?.scheduledStart ?? "")
+        if (typeof scheduleEndField !== "undefined" && !scheduleEndField.activeFocus
+                && scheduleEndField.text !== String(root.dayPlan?.scheduledEnd ?? ""))
+            scheduleEndField.text = String(root.dayPlan?.scheduledEnd ?? "")
+        if (typeof sessionNoteField !== "undefined" && !sessionNoteField.activeFocus
+                && sessionNoteField.text !== String(root.dayPlan?.sessionNote ?? ""))
+            sessionNoteField.text = String(root.dayPlan?.sessionNote ?? "")
     }
 
     onActiveMuscleFilterChanged: {
@@ -817,6 +947,7 @@ Item {
         if (!ex)
             return
         searchCloseTimer.stop()
+        searchDebounceTimer.stop()
         root.exerciseSearchOpen = false
         root.inspectedExerciseId = String(ex.id ?? "")
         root.detailDemoPlaying = true
@@ -827,6 +958,12 @@ Item {
     function syncBackendActive(): void {
         if ((!root.presentationActive || !root.visible) && root.exerciseDragActive)
             root.cancelExerciseDrag()
+        if (!root.visible && root.exerciseSearchOpen) {
+            searchCloseTimer.stop()
+            searchDebounceTimer.stop()
+            root.exerciseSearchOpen = false
+            root.exerciseSearchIndex = -1
+        }
         if (root.presentationActive && root.visible
                 && HostServices.AlisIntergration
                 && typeof HostServices.AlisIntergration.demandExercisesTracker === "function") {
@@ -855,19 +992,26 @@ Item {
 
     function resetExerciseDraft(): void {
         searchCloseTimer.stop()
-        root.editingExerciseId = ""
-        root.draftNameQuery = ""
-        root.draftNexusRelPath = ""
-        root.draftNexusMeta = null
+        searchDebounceTimer.stop()
         root.exerciseSearchOpen = false
         root.exerciseSearchIndex = -1
         root.clearSearchSelection()
+        root.editingExerciseId = ""
+        root._editOriginalName = ""
+        root._editInitialSetStyle = "normal"
+        root.draftSetStyle = "normal"
+        root.draftNameQuery = ""
+        root.debouncedSearchQuery = ""
+        root.draftNexusRelPath = ""
+        root.draftNexusMeta = null
         exerciseNameField.text = ""
         root.draftCategory = "chest"
         root.draftSets = root.backend?.preferences?.defaultSets ?? 3
         root.draftReps = "10"
         root.draftWeight = ""
+        root.draftWeightUnit = ""
         root.draftDurationMin = ""
+        root.draftDurationSec = 0
         root.draftRestSec = root.backend?.preferences?.defaultRestSeconds ?? 90
         setsSpinField.text = String(root.draftSets)
         repsTextField.text = root.draftReps
@@ -879,9 +1023,13 @@ Item {
         if (!item)
             return
         searchCloseTimer.stop()
+        searchDebounceTimer.stop()
+        root.exerciseSearchOpen = false
+        root.exerciseSearchIndex = -1
         const title = String(item.title || "")
         exerciseNameField.text = title
         root.draftNameQuery = title
+        root.debouncedSearchQuery = title
         root.draftCategory = String(item.category || root.draftCategory || "chest")
         root.draftNexusRelPath = String(item.relPath || "")
         root.draftNexusMeta = item
@@ -891,40 +1039,59 @@ Item {
             root.draftReps = String(item.reps)
         if (Number(item.weight) > 0)
             root.draftWeight = String(item.weight)
-        if (Number(item.durationSec) > 0)
-            root.draftDurationMin = String(Math.round(Number(item.durationSec) / 60))
-        if (Number(item.restSec) > 0)
-            root.draftRestSec = Number(item.restSec)
+        root.draftWeightUnit = (item.weightUnit === "lb" || item.weightUnit === "kg") ? item.weightUnit : ""
+        if (Number(item.durationSec) > 0) {
+            root.draftDurationSec = Math.round(Number(item.durationSec))
+            root.draftDurationMin = String(Math.round(root.draftDurationSec / 60))
+        } else {
+            root.draftDurationSec = 0
+            root.draftDurationMin = ""
+        }
+        const itemRest = (item.restSec !== undefined && item.restSec !== null) ? Number(item.restSec) : -1
+        if (Number.isFinite(itemRest) && itemRest >= 0)
+            root.draftRestSec = Math.max(0, Math.min(600, Math.round(itemRest)))
         setsSpinField.text = String(root.draftSets)
         repsTextField.text = root.draftReps
         weightTextField.text = root.draftWeight
         restTextField.text = String(root.draftRestSec)
-        root.exerciseSearchOpen = false
-        root.exerciseSearchIndex = -1
     }
 
     function beginEditExercise(ex): void {
         if (!ex)
             return
         searchCloseTimer.stop()
-        root.editingExerciseId = String(ex.id ?? "")
-        exerciseNameField.text = String(ex.name ?? "")
-        root.draftNameQuery = exerciseNameField.text
-        root.draftNexusRelPath = String(ex.nexusRelPath ?? "")
-        root.draftNexusMeta = null
+        searchDebounceTimer.stop()
         root.exerciseSearchOpen = false
         root.exerciseSearchIndex = -1
+        root.editingExerciseId = String(ex.id ?? "")
+        root._editOriginalName = String(ex.name ?? "").trim()
+        exerciseNameField.text = String(ex.name ?? "")
+        root.draftNameQuery = exerciseNameField.text
+        root.debouncedSearchQuery = exerciseNameField.text
+        root.draftNexusRelPath = String(ex.nexusRelPath ?? "")
+        root.draftNexusMeta = null
         root.draftCategory = String(ex.category ?? "chest")
         root.draftSets = Number(ex.sets) || 3
         root.draftReps = String(ex.reps ?? "10")
         root.draftWeight = Number(ex.weight) > 0 ? String(ex.weight) : ""
-        root.draftDurationMin = Number(ex.durationSec) > 0 ? String(Math.round(Number(ex.durationSec) / 60)) : ""
-        root.draftRestSec = Number(ex.restSec) || 90
+        root.draftWeightUnit = (ex.weightUnit === "lb" || ex.weightUnit === "kg") ? ex.weightUnit : root.preferredWeightUnit
+        root.draftDurationSec = Number(ex.durationSec) > 0 ? Math.round(Number(ex.durationSec)) : 0
+        root.draftDurationMin = root.draftDurationSec > 0 ? String(Math.round(root.draftDurationSec / 60)) : ""
+        const rawRest = (ex.restSec !== undefined && ex.restSec !== null) ? Number(ex.restSec) : NaN
+        root.draftRestSec = (Number.isFinite(rawRest) && rawRest >= 0) ? Math.max(0, Math.min(600, Math.round(rawRest))) : 90
+        const exStyle = (root.backend?.hasDropSet && root.backend.hasDropSet(ex)) ? "dropset" : "normal"
+        root.draftSetStyle = exStyle
+        root._editInitialSetStyle = exStyle
         setsSpinField.text = String(root.draftSets)
         repsTextField.text = root.draftReps
         weightTextField.text = root.draftWeight
         restTextField.text = String(root.draftRestSec)
-        exerciseNameField.forceActiveFocus()
+        root._suppressFocusSearchOpen = true
+        try {
+            exerciseNameField.forceActiveFocus()
+        } finally {
+            root._suppressFocusSearchOpen = false
+        }
     }
 
     function submitExerciseDraft(): void {
@@ -937,19 +1104,37 @@ Item {
         const cleanName = exerciseNameField.text.trim()
         if (!cleanName.length)
             return
+        searchCloseTimer.stop()
+        searchDebounceTimer.stop()
+        root.exerciseSearchOpen = false
+        root.exerciseSearchIndex = -1
         const durMin = Number(root.draftDurationMin) || 0
+        const resolvedDurationSec = root.draftDurationSec > 0
+            ? root.draftDurationSec
+            : (durMin > 0 ? Math.round(durMin * 60) : 0)
         const payload = {
             name: cleanName,
             category: root.draftCategory,
             sets: Math.max(1, Math.min(30, Number(setsSpinField.text) || root.draftSets || 3)),
             reps: repsTextField.text.trim() || "10",
-            weight: Math.max(0, Number(weightTextField.text) || 0),
-            weightUnit: root.preferredWeightUnit,
-            durationSec: durMin > 0 ? Math.round(durMin * 60) : 0,
-            restSec: Math.max(15, Math.min(600, Number(restTextField.text) || root.draftRestSec || 90))
+            weight: root._parseDecimalInput(weightTextField.text),
+            weightUnit: (root.draftWeightUnit === "lb" || root.draftWeightUnit === "kg") ? root.draftWeightUnit : root.preferredWeightUnit,
+            durationSec: resolvedDurationSec,
+            restSec: root._parseRestSecText(restTextField.text, root.draftRestSec)
         }
-        if (root.draftNexusRelPath.length > 0)
-            payload.nexusRelPath = root.draftNexusRelPath
+        if (root.editingExerciseId.length > 0) {
+            const renamedWithoutLookup = !root.draftNexusMeta
+                && root._editOriginalName.length > 0
+                && cleanName.toLowerCase() !== root._editOriginalName.toLowerCase()
+            payload.nexusRelPath = renamedWithoutLookup ? "" : root.draftNexusRelPath
+            if (root.draftSetStyle !== root._editInitialSetStyle)
+                payload.setStyle = root.draftSetStyle
+        } else {
+            if (root.draftNexusRelPath.length > 0)
+                payload.nexusRelPath = root.draftNexusRelPath
+            if (root.draftSetStyle === "dropset")
+                payload.setStyle = "dropset"
+        }
         if (root.draftNexusMeta) {
             if (root.draftNexusMeta.equipment)
                 payload.equipment = String(root.draftNexusMeta.equipment)
@@ -1063,6 +1248,8 @@ Item {
                 root.clearSearchSelection()
                 return true
             }
+            searchCloseTimer.stop()
+            searchDebounceTimer.stop()
             root.exerciseSearchOpen = false
             root.exerciseSearchIndex = -1
             return true
@@ -1085,6 +1272,10 @@ Item {
         }
         if (root.confirmDeleteCheckinId.length > 0) {
             root.confirmDeleteCheckinId = ""
+            return true
+        }
+        if (root.showSaveTemplateBar) {
+            root.showSaveTemplateBar = false
             return true
         }
         if (root.showPhotoPathInput) {
@@ -1114,10 +1305,11 @@ Item {
             if (!root.exerciseDragActive || checklistView.contentHeight <= checklistView.height)
                 return
             const edgeZone = 34
-            const maxY = Math.max(0, checklistView.contentHeight - checklistView.height)
-            if (root.dragPointerY < edgeZone && checklistView.contentY > 0) {
+            const originY = checklistView.originY
+            const maxY = originY + Math.max(0, checklistView.contentHeight - checklistView.height)
+            if (root.dragPointerY < edgeZone && checklistView.contentY > originY) {
                 const step = Math.max(2, ((edgeZone - root.dragPointerY) / edgeZone) * 10)
-                checklistView.contentY = Math.max(0, checklistView.contentY - step)
+                checklistView.contentY = Math.max(originY, checklistView.contentY - step)
                 root.dragTargetSlot = root.computeDropSlotForY(root.dragPointerY)
             } else if (root.dragPointerY > checklistView.height - edgeZone && checklistView.contentY < maxY) {
                 const dist = root.dragPointerY - (checklistView.height - edgeZone)
@@ -1134,9 +1326,20 @@ Item {
         repeat: false
         onTriggered: {
             if (!root.searchDropdownHovered && !exerciseNameField.activeFocus && root.selectedSearchItems.length === 0) {
+                searchDebounceTimer.stop()
                 root.exerciseSearchOpen = false
                 root.exerciseSearchIndex = -1
             }
+        }
+    }
+
+    Timer {
+        id: searchDebounceTimer
+        interval: 110
+        repeat: false
+        onTriggered: {
+            if (root.debouncedSearchQuery !== root.draftNameQuery)
+                root.debouncedSearchQuery = root.draftNameQuery
         }
     }
 
@@ -1145,8 +1348,14 @@ Item {
     }
 
     Keys.onPressed: event => {
-        const focusItem = Qt.application.focusObject
-        const isTextInput = focusItem && (focusItem.toString().indexOf("TextInput") !== -1 || focusItem.toString().indexOf("TextEdit") !== -1 || focusItem.toString().indexOf("TextField") !== -1)
+        const focusItem = root.Window.activeFocusItem || Qt.application.focusObject
+        const focusStr = focusItem ? String(focusItem) : ""
+        const isTextInput = Boolean(focusItem) && (
+            typeof focusItem.cursorPosition === "number"
+            || focusStr.indexOf("TextInput") !== -1
+            || focusStr.indexOf("TextEdit") !== -1
+            || focusStr.indexOf("TextField") !== -1
+        )
         if (!isTextInput && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
             if (root.backend?.canUndo && root.backend.undoLastAction()) {
                 event.accepted = true
@@ -1180,6 +1389,12 @@ Item {
             if (root.exerciseSelectionAnchor < 0 || root.exerciseSelectionAnchor >= list.length)
                 root.exerciseSelectionAnchor = Math.max(0, Math.min(list.length - 1, cur < 0 ? 0 : cur))
             root.handleChecklistItemClick(list[nextIdx], nextIdx, Qt.ShiftModifier)
+            event.accepted = true
+            return
+        }
+        if (!isTextInput && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_L
+                && root.selectedExerciseIds.length >= 2) {
+            root.toggleSelectedExercisesSuperset()
             event.accepted = true
             return
         }
@@ -1318,9 +1533,15 @@ Item {
                         PillButton {
                             objectName: "exercisesTodayButton"
                             iconName: "today"
-                            label: (root.backend?.selectedDate ?? "") === (root.backend?.todayStr ?? "")
-                                ? Translation.tr("Today") + " · " + (root.backend?.selectedDate ?? "")
-                                : (root.backend?.selectedDate ?? Translation.tr("Today"))
+                            label: {
+                                const sel = String(root.backend?.selectedDate ?? "")
+                                const isToday = sel === String(root.backend?.todayStr ?? "")
+                                if (root.width < 680)
+                                    return isToday ? Translation.tr("Today") : (sel.length >= 10 ? sel.slice(5) : Translation.tr("Today"))
+                                return isToday
+                                    ? (Translation.tr("Today") + " · " + sel)
+                                    : (sel || Translation.tr("Today"))
+                            }
                             toggled: (root.backend?.selectedDate ?? "") === (root.backend?.todayStr ?? "")
                             onClicked: root.backend?.jumpToToday()
                         }
@@ -1356,7 +1577,7 @@ Item {
                                         : root.colCardElevated
                                 colBackgroundHover: root.colCardHover
                                 colBackgroundToggled: root.colAccentFill
-                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.10)
+                                colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                 onClicked: root.backend?.selectDate(modelData.date)
                                 contentItem: Item {
                                     Row {
@@ -1446,7 +1667,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: (root.backend?.restRemainingSec ?? 0) > 0
                                     ? root.formatSecondsClock(root.backend.restRemainingSec)
-                                    : (Translation.tr("Rest") + " " + root.formatSecondsClock(root.backend?.restTotalSec ?? 90))
+                                    : ((root.width < 680 ? "" : (Translation.tr("Rest") + " ")) + root.formatSecondsClock(root.backend?.restTotalSec ?? 90))
                                 font.family: Appearance.font.family.monospace
                                 font.pixelSize: Appearance.font.pixelSize.smallest
                                 font.weight: Font.DemiBold
@@ -1491,6 +1712,7 @@ Item {
                                         color: root.colAccent
                                     }
                                 }
+                                StyledToolTip { text: (root.backend?.restRunning ?? false) ? Translation.tr("Pause rest timer") : Translation.tr("Start rest timer") }
                             }
 
                             RippleButton {
@@ -1511,6 +1733,7 @@ Item {
                                         color: root.colSubtext
                                     }
                                 }
+                                StyledToolTip { text: Translation.tr("Reset rest timer") }
                             }
                         }
 
@@ -1559,10 +1782,12 @@ Item {
                 }
 
                 // Routine template chips + KPI summary bar
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    spacing: 8
+                    columns: root.width >= 720 ? 2 : 1
+                    columnSpacing: 8
+                    rowSpacing: 5
 
                     Flow {
                         Layout.fillWidth: true
@@ -1586,7 +1811,7 @@ Item {
                                     colBackground: toggled ? root.colAccentFill : root.colCardElevated
                                     colBackgroundHover: root.colCardHover
                                     colBackgroundToggled: root.colAccentFill
-                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.10)
+                                    colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                     onClicked: root.backend?.applyTemplate(routineWrap.modelData.id, false)
                                     contentItem: Item {
                                         Row {
@@ -1639,19 +1864,18 @@ Item {
                         }
                     }
 
-                    Row {
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 10
-
-                        StyledText {
-                            objectName: "exercisesSummaryStatsText"
-                            text: root.dayPlan.completedExercises + "/" + root.dayPlan.totalExercises + " " + Translation.tr("done")
-                                + " · " + root.formatWeightDisplay(root.dayPlan.volumeKg, 0)
-                                + " · " + root.summary.currentStreakDays + "d " + Translation.tr("streak")
-                            font.pixelSize: Appearance.font.pixelSize.smallest
-                            font.weight: Font.Medium
-                            color: root.colSubtext
-                        }
+                    StyledText {
+                        objectName: "exercisesSummaryStatsText"
+                        Layout.alignment: root.width >= 720 ? Qt.AlignVCenter : Qt.AlignLeft
+                        Layout.fillWidth: root.width < 720
+                        Layout.minimumWidth: 0
+                        wrapMode: root.width < 720 ? Text.WordWrap : Text.NoWrap
+                        text: root.dayPlan.completedExercises + "/" + root.dayPlan.totalExercises + " " + Translation.tr("done")
+                            + " · " + root.formatWeightDisplay(root.dayPlan.volumeKg, 0)
+                            + " · " + root.summary.currentStreakDays + "d " + Translation.tr("streak")
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        font.weight: Font.Medium
+                        color: root.colSubtext
                     }
                 }
 
@@ -1827,7 +2051,12 @@ Item {
                                         font.pixelSize: Appearance.font.pixelSize.small
                                         onActiveFocusChanged: {
                                             if (activeFocus) {
+                                                if (root._suppressFocusSearchOpen)
+                                                    return
                                                 searchCloseTimer.stop()
+                                                searchDebounceTimer.stop()
+                                                root.draftNameQuery = text
+                                                root.debouncedSearchQuery = text
                                                 root.exerciseSearchOpen = true
                                             } else {
                                                 searchCloseTimer.restart()
@@ -1836,19 +2065,34 @@ Item {
                                         onTextEdited: {
                                             searchCloseTimer.stop()
                                             root.draftNameQuery = text
-                                            root.exerciseSearchOpen = true
+                                            if (!root.exerciseSearchOpen) {
+                                                root.debouncedSearchQuery = text
+                                                root.exerciseSearchOpen = true
+                                            } else {
+                                                searchDebounceTimer.restart()
+                                            }
                                             root.exerciseSearchIndex = -1
                                             root.searchSelectionAnchor = -1
                                             if (root.draftNexusMeta && text.trim() !== String(root.draftNexusMeta.title || "")) {
                                                 root.draftNexusRelPath = ""
                                                 root.draftNexusMeta = null
+                                            } else if (root.editingExerciseId.length > 0 && root.draftNexusRelPath.length > 0
+                                                    && text.trim().toLowerCase() !== root._editOriginalName.toLowerCase()) {
+                                                root.draftNexusRelPath = ""
                                             }
                                         }
                                         onTextChanged: {
-                                            if (root.draftNameQuery !== text)
+                                            if (root.draftNameQuery !== text) {
                                                 root.draftNameQuery = text
+                                                if (root.exerciseSearchOpen)
+                                                    searchDebounceTimer.restart()
+                                            }
                                         }
                                         Keys.onDownPressed: event => {
+                                            if (searchDebounceTimer.running) {
+                                                searchDebounceTimer.stop()
+                                                root.debouncedSearchQuery = root.draftNameQuery
+                                            }
                                             const count = root.exerciseSearchResults.length
                                             if (count > 0) {
                                                 root.exerciseSearchOpen = true
@@ -1861,6 +2105,10 @@ Item {
                                             }
                                         }
                                         Keys.onUpPressed: event => {
+                                            if (searchDebounceTimer.running) {
+                                                searchDebounceTimer.stop()
+                                                root.debouncedSearchQuery = root.draftNameQuery
+                                            }
                                             const count = root.exerciseSearchResults.length
                                             if (count > 0) {
                                                 root.exerciseSearchOpen = true
@@ -1907,10 +2155,14 @@ Item {
                                         toggled: root.exerciseSearchOpen
                                         onClicked: {
                                             searchCloseTimer.stop()
-                                            root.exerciseSearchOpen = !root.exerciseSearchOpen
-                                            if (root.exerciseSearchOpen) {
+                                            searchDebounceTimer.stop()
+                                            if (!root.exerciseSearchOpen) {
                                                 root.draftNameQuery = exerciseNameField.text
+                                                root.debouncedSearchQuery = exerciseNameField.text
+                                                root.exerciseSearchOpen = true
                                                 exerciseNameField.forceActiveFocus()
+                                            } else {
+                                                root.exerciseSearchOpen = false
                                             }
                                         }
                                         StyledToolTip { text: Translation.tr("Search existing exercises") }
@@ -1958,7 +2210,9 @@ Item {
                                         Layout.preferredWidth: 62
                                         Layout.minimumWidth: 48
                                         Layout.preferredHeight: 34
-                                        placeholderText: root.preferredWeightUnit
+                                        placeholderText: (root.draftWeightUnit === "lb" || root.draftWeightUnit === "kg")
+                                            ? root.draftWeightUnit
+                                            : root.preferredWeightUnit
                                         text: root.draftWeight
                                         font.pixelSize: Appearance.font.pixelSize.small
                                         onAccepted: root.submitExerciseDraft()
@@ -1999,66 +2253,9 @@ Item {
                                         visible: root.editingExerciseId.length > 0
                                         iconName: "close"
                                         onClicked: root.resetExerciseDraft()
+                                        StyledToolTip { text: Translation.tr("Cancel editing") }
                                     }
                                 }
-                            }
-
-                            // Linked Nexus badge when an existing Nexus exercise is selected
-                            RowLayout {
-                                visible: root.draftNexusRelPath.length > 0
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Rectangle {
-                                    radius: 10
-                                    implicitHeight: 22
-                                    implicitWidth: linkedBadgeRow.implicitWidth + 14
-                                    color: root.colBannerBg
-
-                                    Row {
-                                        id: linkedBadgeRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
-
-                                        MaterialSymbol {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "link"
-                                            iconSize: 13
-                                            color: root.colOnBanner
-                                        }
-
-                                        StyledText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: Translation.tr("Linked to Nexus exercise")
-                                            font.pixelSize: Appearance.font.pixelSize.smallest
-                                            font.weight: Font.DemiBold
-                                            color: root.colOnBanner
-                                        }
-                                    }
-                                }
-
-                                RippleButton {
-                                    implicitWidth: 20
-                                    implicitHeight: 20
-                                    buttonRadius: 10
-                                    colBackground: "transparent"
-                                    colBackgroundHover: root.colCardHover
-                                    onClicked: {
-                                        root.draftNexusRelPath = ""
-                                        root.draftNexusMeta = null
-                                    }
-                                    contentItem: Item {
-                                        MaterialSymbol {
-                                            anchors.centerIn: parent
-                                            text: "close"
-                                            iconSize: 13
-                                            color: root.colSubtext
-                                        }
-                                    }
-                                    StyledToolTip { text: Translation.tr("Clear Nexus link") }
-                                }
-
-                                Item { Layout.fillWidth: true }
                             }
 
                             // Search autocomplete dropdown (Nexus library + recent history + presets; supports Ctrl/Shift multi-select)
@@ -2091,6 +2288,7 @@ Item {
                                         Layout.minimumWidth: 0
                                         spacing: 3
                                         clip: true
+                                        cacheBuffer: 44
                                         boundsBehavior: Flickable.StopAtBounds
                                         model: root.exerciseSearchResults
 
@@ -2157,6 +2355,7 @@ Item {
                                                         exerciseMeta: searchItemBtn.modelData
                                                         gender: String(root.backend?.bodyProfile?.gender ?? "male")
                                                         cropFill: true
+                                                        loadDelayMs: 120
                                                         fallbackIconColor: root.colAccent
                                                         fallbackIconSize: 14
                                                     }
@@ -2280,7 +2479,7 @@ Item {
                                                 implicitWidth: addSearchSelRow.implicitWidth + 16
                                                 buttonRadius: 12
                                                 colBackground: root.colAccentFill
-                                                colBackgroundHover: Qt.lighter(root.colAccentFill, 1.08)
+                                                colBackgroundHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                                 onClicked: root.addSelectedSearchExercises()
                                                 contentItem: Item {
                                                     Row {
@@ -2327,7 +2526,7 @@ Item {
                                         colBackground: toggled ? root.colBannerBg : root.colCardElevated
                                         colBackgroundHover: root.colCardHover
                                         colBackgroundToggled: root.colBannerBg
-                                        colBackgroundToggledHover: Qt.lighter(root.colBannerBg, 1.12)
+                                        colBackgroundToggledHover: ColorUtils.tonalStep(root.colBannerBg, root.tonalDir * 0.04, 1.05)
                                         onClicked: root.draftCategory = modelData.id
                                         contentItem: Item {
                                             StyledText {
@@ -2341,6 +2540,75 @@ Item {
                                             }
                                         }
                                     }
+                                }
+
+                                Rectangle {
+                                    width: 1
+                                    height: 16
+                                    y: 4
+                                    color: root.colInputBorder
+                                }
+
+                                RippleButton {
+                                    id: styleNormalBtn
+                                    objectName: "exerciseDraftStyleNormal"
+                                    implicitHeight: 24
+                                    implicitWidth: styleNormalLbl.implicitWidth + 14
+                                    buttonRadius: 12
+                                    toggled: root.draftSetStyle === "normal"
+                                    colBackground: toggled ? root.colToggledBg : root.colCardElevated
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colToggledBg
+                                    colBackgroundToggledHover: ColorUtils.tonalStep(root.colToggledBg, root.tonalDir * 0.04, 1.05)
+                                    onClicked: root.draftSetStyle = "normal"
+                                    contentItem: Item {
+                                        StyledText {
+                                            id: styleNormalLbl
+                                            anchors.centerIn: parent
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: Translation.tr("Normal")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: styleNormalBtn.toggled ? Font.DemiBold : Font.Normal
+                                            color: styleNormalBtn.toggled ? root.colOnToggled : root.colSubtext
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Standard straight sets") }
+                                }
+
+                                RippleButton {
+                                    id: styleDropsetBtn
+                                    objectName: "exerciseDraftStyleDropset"
+                                    implicitHeight: 24
+                                    implicitWidth: styleDropRow.implicitWidth + 14
+                                    buttonRadius: 12
+                                    toggled: root.draftSetStyle === "dropset"
+                                    colBackground: toggled ? root.colSecondaryBannerBg : root.colCardElevated
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colSecondaryBannerBg
+                                    colBackgroundToggledHover: ColorUtils.tonalStep(root.colSecondaryBannerBg, root.tonalDir * 0.04, 1.05)
+                                    onClicked: root.draftSetStyle = "dropset"
+                                    contentItem: Item {
+                                        Row {
+                                            id: styleDropRow
+                                            anchors.centerIn: parent
+                                            spacing: 3
+                                            MaterialSymbol {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "trending_down"
+                                                iconSize: 13
+                                                color: styleDropsetBtn.toggled ? root.colOnSecondaryBanner : root.colSubtext
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: Translation.tr("Drop Set")
+                                                font.pixelSize: Appearance.font.pixelSize.smallest
+                                                font.weight: styleDropsetBtn.toggled ? Font.DemiBold : Font.Normal
+                                                color: styleDropsetBtn.toggled ? root.colOnSecondaryBanner : root.colSubtext
+                                            }
+                                        }
+                                    }
+                                    StyledToolTip { text: Translation.tr("Auto-create descending drop sets (~80% weight)") }
                                 }
                             }
                         }
@@ -2430,7 +2698,7 @@ Item {
                                 implicitWidth: selDoneRow.implicitWidth + 14
                                 buttonRadius: 12
                                 colBackground: root.colAccentFill
-                                colBackgroundHover: Qt.lighter(root.colAccentFill, 1.08)
+                                colBackgroundHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                 onClicked: root.toggleSelectedExercisesDone()
                                 contentItem: Item {
                                     Row {
@@ -2453,6 +2721,39 @@ Item {
                                         }
                                     }
                                 }
+                            }
+
+                            RippleButton {
+                                objectName: "exercisesSelectionSupersetButton"
+                                visible: root.selectedExerciseIds.length >= 2
+                                implicitHeight: 24
+                                implicitWidth: selSsRow.implicitWidth + 14
+                                buttonRadius: 12
+                                colBackground: root.colCardElevated
+                                colBackgroundHover: root.colCardHover
+                                onClicked: root.toggleSelectedExercisesSuperset()
+                                contentItem: Item {
+                                    Row {
+                                        id: selSsRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        MaterialSymbol {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.allSelectedInSameSuperset ? "link_off" : "link"
+                                            iconSize: 13
+                                            color: root.colAccent
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: root.allSelectedInSameSuperset ? Translation.tr("Unlink SS") : Translation.tr("Superset")
+                                            font.pixelSize: Appearance.font.pixelSize.smallest
+                                            font.weight: Font.DemiBold
+                                            color: root.colText
+                                        }
+                                    }
+                                }
+                                StyledToolTip { text: Translation.tr("Link or unlink selected exercises as a Superset (Ctrl+L)") }
                             }
 
                             RippleButton {
@@ -2667,15 +2968,33 @@ Item {
                             id: exRow
                             required property var modelData
                             required property int index
-                            objectName: "exerciseItem_" + modelData.id
-                            readonly property bool isInspected: root.inspectedExerciseId === modelData.id
-                            readonly property bool isMultiSelected: root.selectedExerciseIds.includes(modelData.id)
-                            readonly property bool isBeingDragged: root.exerciseDragActive && root.dragExerciseIds.includes(modelData.id)
+                            readonly property string exId: String(modelData.id ?? "")
+                            objectName: "exerciseItem_" + exRow.exId
+                            readonly property bool isInspected: root.inspectedExerciseId === exRow.exId
+                            readonly property bool isMultiSelected: root.selectedExerciseIds.includes(exRow.exId)
+                            readonly property bool isBeingDragged: root.exerciseDragActive && root.dragExerciseIds.includes(exRow.exId)
                             ListView.delayRemove: exRow.isBeingDragged
                             readonly property bool showSelectedStyle: root.selectedExerciseIds.length > 0
                                 ? exRow.isMultiSelected
                                 : exRow.isInspected
-                            property bool setDetailsExpanded: false
+                            readonly property var supersetMeta: (root.backend?.daySupersetMeta ?? ({}))[exRow.exId] ?? null
+                            readonly property bool isSupersetMember: exRow.supersetMeta !== null
+                            readonly property bool isActiveNext: String(root.backend?.activeNextExerciseId ?? "") === exRow.exId
+                            readonly property bool hasDropSets: Boolean(root.backend?.hasDropSet && root.backend.hasDropSet(exRow.modelData))
+                            readonly property bool setDetailsExpanded: {
+                                void root.expandedSetExerciseIds
+                                return root.isSetDetailsExpanded(exRow.exId)
+                            }
+                            readonly property bool allSetChipsExpanded: {
+                                void root.expandedAllChipsIds
+                                return root.isAllSetChipsExpanded(exRow.exId)
+                            }
+                            readonly property var rowLastPerf: {
+                                void root.backend?.dayLastPerformanceMap
+                                return root.backend?.lastPerformanceForExercise
+                                    ? root.backend.lastPerformanceForExercise(exRow.modelData.name)
+                                    : null
+                            }
                             width: checklistView.width
                             implicitHeight: Math.max(50, exCardCol.implicitHeight + 14)
                             radius: Appearance.rounding.small
@@ -2685,8 +3004,21 @@ Item {
                                 : modelData.completed
                                     ? root.colCompletedRowBg
                                     : root.colCardElevated
-                            border.width: exRow.showSelectedStyle ? 1.5 : (exRow.isBeingDragged ? 1 : 0)
-                            border.color: (exRow.showSelectedStyle || exRow.isBeingDragged) ? root.colAccent : "transparent"
+                            border.width: exRow.showSelectedStyle ? 1.5 : ((exRow.isBeingDragged || exRow.isActiveNext) ? 1 : 0)
+                            border.color: (exRow.showSelectedStyle || exRow.isBeingDragged || exRow.isActiveNext) ? root.colAccent : "transparent"
+
+                            Rectangle {
+                                objectName: "exerciseSupersetRail_" + exRow.exId
+                                visible: exRow.isSupersetMember
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: exRow.supersetMeta?.isFirst ? 6 : 0
+                                anchors.bottomMargin: exRow.supersetMeta?.isLast ? 6 : 0
+                                width: 3
+                                radius: 1.5
+                                color: ((exRow.supersetMeta?.groupIndex ?? 0) % 2 === 0) ? root.colAccentFill : root.colSecondaryMuscle
+                            }
 
                             MouseArea {
                                 id: exRowBgMouseArea
@@ -2842,6 +3174,7 @@ Item {
                                             color: exRow.modelData.completed ? root.colOnAccent : root.colSubtext
                                         }
                                     }
+                                    StyledToolTip { text: exRow.modelData.completed ? Translation.tr("Mark exercise incomplete") : Translation.tr("Mark exercise complete") }
                                 }
 
                                 Item {
@@ -2878,18 +3211,34 @@ Item {
                                                 }
                                             }
 
+                                            Rectangle {
+                                                id: ssBadge
+                                                objectName: "exerciseSupersetBadge_" + exRow.exId
+                                                visible: exRow.isSupersetMember
+                                                Layout.alignment: Qt.AlignVCenter
+                                                implicitHeight: 17
+                                                implicitWidth: ssBadgeTxt.implicitWidth + 10
+                                                radius: 8
+                                                color: ((exRow.supersetMeta?.groupIndex ?? 0) % 2 === 0) ? root.colBannerBg : root.colSecondaryBannerBg
+
+                                                StyledText {
+                                                    id: ssBadgeTxt
+                                                    anchors.centerIn: parent
+                                                    text: "SS " + String(exRow.supersetMeta?.code ?? "")
+                                                    font.family: Appearance.font.family.monospace
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.Bold
+                                                    color: ((exRow.supersetMeta?.groupIndex ?? 0) % 2 === 0) ? root.colOnBanner : root.colOnSecondaryBanner
+                                                }
+                                            }
+
                                             StyledText {
                                                 id: exTitleText
                                                 objectName: "exerciseTitleText_" + exRow.modelData.id
                                                 Layout.alignment: Qt.AlignVCenter
-                                                Layout.fillWidth: false
+                                                Layout.fillWidth: true
                                                 Layout.minimumWidth: 0
-                                                Layout.maximumWidth: Math.max(
-                                                    0,
-                                                    exTitleRow.width
-                                                        - (exRow.isMultiSelected ? 21 : 0)
-                                                        - (exNexusHubIcon.visible ? 24 : 5)
-                                                )
+                                                Layout.maximumWidth: exTitleText.implicitWidth
                                                 text: exRow.modelData.name
                                                 font.pixelSize: Appearance.font.pixelSize.small
                                                 font.weight: Font.DemiBold
@@ -2898,37 +3247,28 @@ Item {
                                                 elide: Text.ElideRight
                                             }
 
-                                            MaterialSymbol {
-                                                id: exNexusHubIcon
-                                                objectName: "exerciseNexusIcon_" + exRow.modelData.id
-                                                visible: String(exRow.modelData.nexusRelPath || "").length > 0
-                                                Layout.alignment: Qt.AlignVCenter
-                                                text: "hub"
-                                                iconSize: 13
-                                                color: root.colAccent
-                                            }
-
                                             Item {
                                                 Layout.fillWidth: true
                                                 Layout.minimumWidth: 0
                                             }
                                         }
 
-                                         StyledText {
+                                        StyledText {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                             text: String(exRow.modelData.category).toUpperCase()
                                                 + " · " + (root.backend?.formatExerciseTarget(exRow.modelData) ?? "")
-                                                + " · " + Translation.tr("Rest") + " " + exRow.modelData.restSec + "s"
+                                                + (Number(exRow.modelData.restSec) > 0
+                                                    ? (" · " + Translation.tr("Rest") + " " + exRow.modelData.restSec + "s")
+                                                    : (" · " + Translation.tr("No rest")))
+                                                + (exRow.hasDropSets ? (" · " + Translation.tr("Drop")) : "")
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             color: root.colSubtext
                                             elide: Text.ElideRight
                                         }
 
                                         StyledText {
-                                            readonly property var lastPerf: root.backend?.findLastExercisePerformance
-                                                ? root.backend.findLastExercisePerformance(exRow.modelData.name, root.backend.selectedDate)
-                                                : null
+                                            readonly property var lastPerf: exRow.rowLastPerf
                                             visible: lastPerf !== null
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
@@ -3041,6 +3381,7 @@ Item {
                                                     color: root.colSubtext
                                                 }
                                             }
+                                            StyledToolTip { text: Translation.tr("Undo last completed set") }
                                         }
 
                                         StyledText {
@@ -3067,6 +3408,7 @@ Item {
                                                     color: root.colAccent
                                                 }
                                             }
+                                            StyledToolTip { text: Translation.tr("Complete next set") }
                                         }
                                     }
                                 }
@@ -3076,6 +3418,7 @@ Item {
                                     implicitWidth: 28
                                     implicitHeight: 28
                                     buttonRadius: 14
+                                    opacity: Number(exRow.modelData.restSec) > 0 ? 1.0 : 0.48
                                     colBackground: "transparent"
                                     colBackgroundHover: root.colCardHover
                                     onClicked: root.backend?.startRestTimer(exRow.modelData.restSec, exRow.modelData.name)
@@ -3084,10 +3427,14 @@ Item {
                                             anchors.centerIn: parent
                                             text: "timer"
                                             iconSize: 16
-                                            color: root.colAccent
+                                            color: Number(exRow.modelData.restSec) > 0 ? root.colAccent : root.colSubtext
                                         }
                                     }
-                                    StyledToolTip { text: Translation.tr("Start rest timer") }
+                                    StyledToolTip {
+                                        text: Number(exRow.modelData.restSec) > 0
+                                            ? Translation.tr("Start rest timer (%1s)").arg(exRow.modelData.restSec)
+                                            : Translation.tr("No rest configured for this exercise")
+                                    }
                                 }
 
                                 RippleButton {
@@ -3150,6 +3497,7 @@ Item {
                                             color: root.colSubtext
                                         }
                                     }
+                                    StyledToolTip { text: Translation.tr("Edit exercise") }
                                 }
 
                                 RippleButton {
@@ -3168,110 +3516,360 @@ Item {
                                             color: root.colSubtext
                                         }
                                     }
+                                    StyledToolTip { text: Translation.tr("Delete exercise") }
                                 }
                             }
 
                             Flow {
-                                visible: (exRow.modelData.sets ?? 0) >= 1 && (exRow.modelData.sets ?? 0) <= 8
+                                id: setChipsFlow
+                                readonly property int totalSetsCount: Math.max(0, Number(exRow?.modelData?.sets ?? 0))
+                                readonly property int visibleChipCount: (totalSetsCount > 12 && !Boolean(exRow?.allSetChipsExpanded)) ? 12 : totalSetsCount
+                                visible: totalSetsCount >= 1
                                 Layout.fillWidth: true
                                 Layout.leftMargin: root.dragReorderEnabled ? 52 : 36
                                 spacing: 4
 
                                 Repeater {
-                                    model: Math.min(8, Math.max(0, Number(exRow.modelData.sets ?? 0)))
+                                    model: setChipsFlow.visibleChipCount
                                     delegate: RippleButton {
+                                        id: setChipBtn
                                         required property int index
-                                        readonly property bool setDone: Array.isArray(exRow.modelData.setLogs) && exRow.modelData.setLogs[index]
-                                            ? exRow.modelData.setLogs[index].done === true
-                                            : (index < Number(exRow.modelData.completedSets ?? 0))
-                                        objectName: "exerciseSetChip_" + exRow.modelData.id + "_" + index
+                                        readonly property var rowData: exRow?.modelData ?? null
+                                        readonly property string rowExId: String(exRow?.exId ?? "")
+                                        readonly property var setEntry: (rowData && Array.isArray(rowData.setLogs)) ? rowData.setLogs[index] : null
+                                        readonly property bool setDone: setEntry
+                                            ? setEntry.done === true
+                                            : (index < Number(rowData?.completedSets ?? 0))
+                                        readonly property bool isDropSet: Boolean(setEntry && setEntry.setType === "dropset")
+                                        readonly property bool isNextTarget: Boolean(exRow?.isActiveNext) && Number(root.backend?.activeNextSetIndex ?? -1) === index
+                                        readonly property string setChipLabel: (rowData && root.backend?.getSetDisplayLabel)
+                                            ? root.backend.getSetDisplayLabel(rowData, index)
+                                            : ("S" + (index + 1))
+                                        objectName: "exerciseSetChip_" + setChipBtn.rowExId + "_" + index
                                         implicitHeight: 20
-                                        implicitWidth: 32
+                                        implicitWidth: Math.max(32, setChipText.implicitWidth + 10)
                                         buttonRadius: 6
                                         toggled: setDone
-                                        colBackground: setDone ? Qt.alpha(root.colAccentFill, 0.22) : root.colInputBg
+                                        colBackground: setDone
+                                            ? root.colAccentFill
+                                            : (isDropSet ? root.colSecondaryBannerBg : (isNextTarget ? root.colBannerBg : root.colInputBg))
                                         colBackgroundHover: root.colCardHover
                                         colBackgroundToggled: root.colAccentFill
-                                        colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.1)
-                                        onClicked: root.backend?.toggleExerciseSetLog(exRow.modelData.id, index)
+                                        colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
+                                        onClicked: {
+                                            const targetExId = setChipBtn.rowExId
+                                            const targetIdx = setChipBtn.index
+                                            if (targetExId.length === 0)
+                                                return
+                                            let rowPatch = null
+                                            if (exRow?.setDetailsExpanded) {
+                                                const curItem = setEditRepeater.itemAt(targetIdx)
+                                                if (curItem && typeof curItem.pendingEditPatch === "function")
+                                                    rowPatch = curItem.pendingEditPatch()
+                                                setDetailsEditor.commitPendingEdits(targetIdx)
+                                            }
+                                            root.backend?.toggleExerciseSetLog(targetExId, targetIdx, rowPatch)
+                                        }
                                         contentItem: StyledText {
+                                            id: setChipText
                                             anchors.centerIn: parent
-                                            text: "S" + (index + 1)
+                                            text: setChipBtn.setChipLabel
                                             horizontalAlignment: Text.AlignHCenter
                                             font.family: Appearance.font.family.monospace
                                             font.pixelSize: 10
-                                            font.weight: setDone ? Font.Bold : Font.Normal
-                                            color: setDone ? root.colOnAccent : root.colSubtext
+                                            font.weight: (setChipBtn.setDone || setChipBtn.isDropSet || setChipBtn.isNextTarget) ? Font.Bold : Font.Normal
+                                            color: setChipBtn.setDone
+                                                ? root.colOnAccent
+                                                : (setChipBtn.isDropSet
+                                                    ? root.colOnSecondaryBanner
+                                                    : (setChipBtn.isNextTarget ? root.colOnBanner : root.colSubtext))
+                                        }
+                                        StyledToolTip {
+                                            text: setChipBtn.isDropSet
+                                                ? Translation.tr("Drop set %1 — click to toggle done").arg(setChipBtn.setChipLabel)
+                                                : Translation.tr("Set %1 — click to toggle done").arg(setChipBtn.setChipLabel)
                                         }
                                     }
                                 }
 
                                 RippleButton {
-                                    objectName: "exerciseSetDetailsToggle_" + exRow.modelData.id
+                                    objectName: "exerciseSetMoreChip_" + (exRow?.exId ?? "")
+                                    visible: setChipsFlow.totalSetsCount > 12
+                                    implicitHeight: 20
+                                    implicitWidth: moreChipLbl.implicitWidth + 10
+                                    buttonRadius: 6
+                                    colBackground: root.colInputBg
+                                    colBackgroundHover: root.colCardHover
+                                    onClicked: {
+                                        if (exRow?.exId)
+                                            root.toggleAllSetChipsExpanded(exRow.exId)
+                                    }
+                                    contentItem: StyledText {
+                                        id: moreChipLbl
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: Boolean(exRow?.allSetChipsExpanded) ? Translation.tr("Less") : ("+" + (setChipsFlow.totalSetsCount - 12))
+                                        font.family: Appearance.font.family.monospace
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        color: root.colAccent
+                                    }
+                                    StyledToolTip { text: Boolean(exRow?.allSetChipsExpanded) ? Translation.tr("Show fewer set chips") : Translation.tr("Show all sets") }
+                                }
+
+                                RippleButton {
+                                    objectName: "exerciseSetDetailsToggle_" + (exRow?.exId ?? "")
                                     implicitHeight: 20
                                     implicitWidth: 24
                                     buttonRadius: 6
-                                    toggled: exRow.setDetailsExpanded
+                                    toggled: Boolean(exRow?.setDetailsExpanded)
                                     colBackground: root.colInputBg
                                     colBackgroundHover: root.colCardHover
                                     colBackgroundToggled: root.colAccentFill
-                                    colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.1)
-                                    onClicked: exRow.setDetailsExpanded = !exRow.setDetailsExpanded
+                                    colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
+                                    onClicked: {
+                                        if (exRow?.exId)
+                                            root.toggleSetDetailsExpanded(exRow.exId)
+                                    }
                                     contentItem: MaterialSymbol {
                                         anchors.centerIn: parent
-                                        text: exRow.setDetailsExpanded ? "expand_less" : "tune"
+                                        text: Boolean(exRow?.setDetailsExpanded) ? "expand_less" : "tune"
                                         iconSize: 13
-                                        color: exRow.setDetailsExpanded ? root.colOnAccent : root.colSubtext
+                                        color: Boolean(exRow?.setDetailsExpanded) ? root.colOnAccent : root.colSubtext
                                     }
-                                    StyledToolTip { text: Translation.tr("Edit per-set weight & reps") }
+                                    StyledToolTip { text: Translation.tr("Edit per-set weight, reps & drop sets") }
+                                }
+
+                                RippleButton {
+                                    id: supersetToggleBtn
+                                    objectName: "exerciseSupersetToggle_" + (exRow?.exId ?? "")
+                                    visible: Boolean(exRow?.isSupersetMember) || (root.activeMuscleFilter.length === 0 && checklistView.count >= 2)
+                                    implicitHeight: 20
+                                    implicitWidth: 24
+                                    buttonRadius: 6
+                                    toggled: Boolean(exRow?.isSupersetMember)
+                                    colBackground: root.colInputBg
+                                    colBackgroundHover: root.colCardHover
+                                    colBackgroundToggled: root.colToggledBg
+                                    colBackgroundToggledHover: ColorUtils.tonalStep(root.colToggledBg, root.tonalDir * 0.04, 1.05)
+                                    onClicked: {
+                                        if (!exRow)
+                                            return
+                                        if (exRow.isSupersetMember) {
+                                            root.backend?.unlinkSuperset(exRow.exId)
+                                        } else {
+                                            const list = root.filteredDayExercises ?? []
+                                            const pairWithNext = exRow.index < list.length - 1
+                                            const partnerIdx = pairWithNext ? (exRow.index + 1) : (exRow.index - 1)
+                                            const partnerId = (partnerIdx >= 0 && partnerIdx < list.length) ? String(list[partnerIdx]?.id ?? "") : ""
+                                            if (partnerId.length > 0) {
+                                                const partnerMeta = (root.backend?.daySupersetMeta ?? ({}))[partnerId] ?? null
+                                                const partnerMembers = (partnerMeta && Array.isArray(partnerMeta.memberIds) && partnerMeta.memberIds.length >= 2)
+                                                    ? partnerMeta.memberIds.slice()
+                                                    : [partnerId]
+                                                const linkIds = pairWithNext
+                                                    ? [exRow.exId].concat(partnerMembers)
+                                                    : partnerMembers.concat([exRow.exId])
+                                                root.backend?.linkSuperset(linkIds)
+                                            }
+                                        }
+                                    }
+                                    contentItem: MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: Boolean(exRow?.isSupersetMember) ? "link_off" : "link"
+                                        iconSize: 13
+                                        color: supersetToggleBtn.toggled ? root.colOnToggled : root.colSubtext
+                                    }
+                                    StyledToolTip {
+                                        text: Boolean(exRow?.isSupersetMember)
+                                            ? Translation.tr("Unlink from superset")
+                                            : ((exRow?.index ?? 0) < checklistView.count - 1
+                                                ? Translation.tr("Pair with next exercise as Superset")
+                                                : Translation.tr("Pair with previous exercise as Superset"))
+                                    }
                                 }
                             }
 
                             ColumnLayout {
                                 id: setDetailsEditor
-                                objectName: "exerciseSetDetailsEditor_" + exRow.modelData.id
-                                visible: exRow.setDetailsExpanded && (exRow.modelData.sets ?? 0) >= 1 && (exRow.modelData.sets ?? 0) <= 8
+                                objectName: "exerciseSetDetailsEditor_" + (exRow?.exId ?? "")
+                                visible: Boolean(exRow?.setDetailsExpanded) && Number(exRow?.modelData?.sets ?? 0) >= 1
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 Layout.leftMargin: 36
                                 spacing: 4
 
+                                function commitPendingEdits(skipIdx = -1): void {
+                                    const pending = []
+                                    const n = setEditRepeater.count
+                                    for (let k = 0; k < n; k++) {
+                                        if (k === skipIdx)
+                                            continue
+                                        const item = setEditRepeater.itemAt(k)
+                                        if (item && typeof item.pendingEditPatch === "function") {
+                                            const patch = item.pendingEditPatch()
+                                            if (patch && item.rowExId.length > 0)
+                                                pending.push({ exId: item.rowExId, idx: item.index, patch: patch })
+                                        }
+                                    }
+                                    for (let j = 0; j < pending.length; j++)
+                                        root.backend?.updateExerciseSetLog(pending[j].exId, pending[j].idx, pending[j].patch)
+                                }
+
                                 Repeater {
-                                    model: Math.min(8, Math.max(0, Number(exRow.modelData.sets ?? 0)))
+                                    id: setEditRepeater
+                                    model: Boolean(exRow?.setDetailsExpanded) ? Math.max(0, Number(exRow?.modelData?.sets ?? 0)) : 0
                                     delegate: RowLayout {
+                                        id: setEditRow
                                         required property int index
-                                        readonly property var setEntry: Array.isArray(exRow.modelData.setLogs) ? exRow.modelData.setLogs[index] : null
+                                        readonly property var rowData: exRow?.modelData ?? null
+                                        readonly property string rowExId: String(exRow?.exId ?? "")
+                                        readonly property var setEntry: (rowData && Array.isArray(rowData.setLogs)) ? rowData.setLogs[index] : null
+                                        readonly property bool setDone: setEntry
+                                            ? setEntry.done === true
+                                            : (index < Number(rowData?.completedSets ?? 0))
+                                        readonly property bool isDropSet: Boolean(setEntry && setEntry.setType === "dropset")
+                                        readonly property string setDisplayLabel: (rowData && root.backend?.getSetDisplayLabel)
+                                            ? root.backend.getSetDisplayLabel(rowData, index)
+                                            : ("S" + (index + 1))
+                                        readonly property real savedWeight: (setEntry && setEntry.weight !== undefined && setEntry.weight !== null)
+                                            ? Number(setEntry.weight)
+                                            : (Number(rowData?.weight) || 0)
+                                        readonly property string savedReps: String(setEntry?.reps ?? rowData?.reps ?? "10")
+
+                                        function pendingEditPatch(): var {
+                                            const rawW = setWeightField.text.trim()
+                                            const parsedW = rawW.length === 0 ? 0 : Number(rawW.replace(",", "."))
+                                            const rawR = setRepsField.text.trim()
+                                            const patch = ({})
+                                            let hasPatch = false
+                                            if (Number.isFinite(parsedW) && parsedW >= 0) {
+                                                const roundedW = Math.round(parsedW * 100) / 100
+                                                if (roundedW !== setEditRow.savedWeight) {
+                                                    patch.weight = roundedW
+                                                    hasPatch = true
+                                                }
+                                            } else {
+                                                setWeightField.text = String(setEditRow.savedWeight)
+                                            }
+                                            if (rawR.length > 0 && rawR !== setEditRow.savedReps) {
+                                                patch.reps = rawR
+                                                hasPatch = true
+                                            } else if (rawR.length === 0) {
+                                                setRepsField.text = setEditRow.savedReps
+                                            }
+                                            return hasPatch ? patch : null
+                                        }
+
                                         Layout.fillWidth: true
-                                        spacing: 6
+                                        Layout.minimumWidth: 0
+                                        spacing: 5
+
+                                        RippleButton {
+                                            objectName: "exerciseSetDoneBtn_" + setEditRow.rowExId + "_" + setEditRow.index
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            buttonRadius: 11
+                                            toggled: setEditRow.setDone
+                                            colBackground: root.colInputBg
+                                            colBackgroundHover: root.colCardHover
+                                            colBackgroundToggled: root.colAccentFill
+                                            colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
+                                            onClicked: {
+                                                if (setEditRow.rowExId.length === 0)
+                                                    return
+                                                const patch = setEditRow.pendingEditPatch()
+                                                root.backend?.toggleExerciseSetLog(setEditRow.rowExId, setEditRow.index, patch)
+                                            }
+                                            contentItem: Item {
+                                                MaterialSymbol {
+                                                    anchors.centerIn: parent
+                                                    text: setEditRow.setDone ? "check" : "radio_button_unchecked"
+                                                    iconSize: 13
+                                                    color: setEditRow.setDone ? root.colOnAccent : root.colSubtext
+                                                }
+                                            }
+                                            StyledToolTip { text: setEditRow.setDone ? Translation.tr("Mark set incomplete") : Translation.tr("Mark set done") }
+                                        }
 
                                         StyledText {
-                                            Layout.preferredWidth: 24
-                                            text: "S" + (index + 1)
+                                            Layout.preferredWidth: 22
+                                            text: setEditRow.setDisplayLabel
                                             font.family: Appearance.font.family.monospace
                                             font.pixelSize: 10
                                             font.weight: Font.DemiBold
-                                            color: root.colSubtext
+                                            color: setEditRow.isDropSet ? root.colSecondaryMuscleText : root.colSubtext
+                                        }
+
+                                        RippleButton {
+                                            id: setTypeBtn
+                                            objectName: "exerciseSetTypeBtn_" + setEditRow.rowExId + "_" + setEditRow.index
+                                            implicitWidth: 24
+                                            implicitHeight: 22
+                                            buttonRadius: 6
+                                            toggled: setEditRow.isDropSet
+                                            colBackground: root.colInputBg
+                                            colBackgroundHover: root.colCardHover
+                                            colBackgroundToggled: root.colSecondaryBannerBg
+                                            colBackgroundToggledHover: ColorUtils.tonalStep(root.colSecondaryBannerBg, root.tonalDir * 0.04, 1.05)
+                                            onClicked: {
+                                                if (setEditRow.rowExId.length === 0)
+                                                    return
+                                                const patch = setEditRow.pendingEditPatch()
+                                                root.backend?.toggleExerciseSetType(setEditRow.rowExId, setEditRow.index, patch)
+                                            }
+                                            contentItem: StyledText {
+                                                anchors.centerIn: parent
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: setEditRow.isDropSet ? "D" : "N"
+                                                font.family: Appearance.font.family.monospace
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                color: setTypeBtn.toggled ? root.colOnSecondaryBanner : root.colSubtext
+                                            }
+                                            StyledToolTip {
+                                                text: setEditRow.isDropSet
+                                                    ? Translation.tr("Drop set — click to switch to Normal set")
+                                                    : Translation.tr("Normal set — click to switch to Drop set")
+                                            }
                                         }
 
                                         TrackerTextField {
-                                            objectName: "exerciseSetWeightField_" + exRow.modelData.id + "_" + index
-                                            Layout.preferredWidth: 64
+                                            id: setWeightField
+                                            objectName: "exerciseSetWeightField_" + setEditRow.rowExId + "_" + setEditRow.index
+                                            Layout.preferredWidth: 58
+                                            Layout.minimumWidth: 42
                                             Layout.preferredHeight: 26
-                                            leftPadding: 8
-                                            rightPadding: 8
+                                            leftPadding: 6
+                                            rightPadding: 6
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                            text: String(setEntry?.weight ?? exRow.modelData.weight ?? 0)
+                                            text: String(setEditRow.savedWeight)
+                                            Connections {
+                                                target: setEditRow
+                                                function onSavedWeightChanged() {
+                                                    if (!setWeightField.activeFocus)
+                                                        setWeightField.text = String(setEditRow.savedWeight)
+                                                }
+                                            }
                                             onEditingFinished: {
-                                                const v = Number(text.trim())
-                                                if (!isNaN(v) && v >= 0)
-                                                    root.backend?.updateExerciseSetLog(exRow.modelData.id, index, { weight: v })
-                                                else
-                                                    text = String(setEntry?.weight ?? exRow.modelData.weight ?? 0)
+                                                if (setEditRow.rowExId.length === 0)
+                                                    return
+                                                const trimmed = text.trim()
+                                                const v = trimmed.length === 0 ? 0 : Number(trimmed.replace(",", "."))
+                                                if (Number.isFinite(v) && v >= 0) {
+                                                    const rounded = Math.round(v * 100) / 100
+                                                    if (rounded !== setEditRow.savedWeight)
+                                                        root.backend?.updateExerciseSetLog(setEditRow.rowExId, setEditRow.index, { weight: rounded })
+                                                    text = String(rounded)
+                                                } else {
+                                                    text = String(setEditRow.savedWeight)
+                                                }
                                             }
                                         }
 
                                         StyledText {
-                                            text: String(exRow.modelData.weightUnit || root.backend?.preferences?.weightUnit || "kg")
+                                            text: String(setEditRow.rowData?.weightUnit || root.backend?.preferences?.weightUnit || "kg")
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             color: root.colSubtext
                                         }
@@ -3283,23 +3881,181 @@ Item {
                                         }
 
                                         TrackerTextField {
-                                            objectName: "exerciseSetRepsField_" + exRow.modelData.id + "_" + index
-                                            Layout.preferredWidth: 68
+                                            id: setRepsField
+                                            objectName: "exerciseSetRepsField_" + setEditRow.rowExId + "_" + setEditRow.index
+                                            Layout.preferredWidth: 62
+                                            Layout.minimumWidth: 42
                                             Layout.preferredHeight: 26
-                                            leftPadding: 8
-                                            rightPadding: 8
+                                            leftPadding: 6
+                                            rightPadding: 6
                                             font.pixelSize: Appearance.font.pixelSize.smallest
-                                            text: String(setEntry?.reps ?? exRow.modelData.reps ?? "10")
+                                            text: setEditRow.savedReps
+                                            Connections {
+                                                target: setEditRow
+                                                function onSavedRepsChanged() {
+                                                    if (!setRepsField.activeFocus)
+                                                        setRepsField.text = setEditRow.savedReps
+                                                }
+                                            }
                                             onEditingFinished: {
+                                                if (setEditRow.rowExId.length === 0)
+                                                    return
                                                 const clean = text.trim()
-                                                if (clean.length > 0)
-                                                    root.backend?.updateExerciseSetLog(exRow.modelData.id, index, { reps: clean })
-                                                else
-                                                    text = String(setEntry?.reps ?? exRow.modelData.reps ?? "10")
+                                                if (clean.length > 0) {
+                                                    if (clean !== setEditRow.savedReps)
+                                                        root.backend?.updateExerciseSetLog(setEditRow.rowExId, setEditRow.index, { reps: clean })
+                                                } else {
+                                                    text = setEditRow.savedReps
+                                                }
                                             }
                                         }
 
+                                        RippleButton {
+                                            objectName: "exerciseSetRemoveBtn_" + setEditRow.rowExId + "_" + setEditRow.index
+                                            visible: Number(setEditRow.rowData?.sets ?? 1) > 1
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            buttonRadius: 11
+                                            colBackground: "transparent"
+                                            colBackgroundHover: root.colCardHover
+                                            onClicked: {
+                                                const targetExId = setEditRow.rowExId
+                                                const targetIdx = setEditRow.index
+                                                if (targetExId.length === 0)
+                                                    return
+                                                setDetailsEditor.commitPendingEdits(targetIdx)
+                                                root.backend?.removeExerciseSet(targetExId, targetIdx)
+                                            }
+                                            contentItem: Item {
+                                                MaterialSymbol {
+                                                    anchors.centerIn: parent
+                                                    text: "close"
+                                                    iconSize: 13
+                                                    color: root.colSubtext
+                                                }
+                                            }
+                                            StyledToolTip { text: Translation.tr("Remove set") }
+                                        }
+
                                         Item { Layout.fillWidth: true }
+                                    }
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 2
+                                    spacing: 6
+
+                                    RippleButton {
+                                        objectName: "exerciseAddNormalSetBtn_" + (exRow?.exId ?? "")
+                                        implicitHeight: 22
+                                        implicitWidth: addNormSetRow.implicitWidth + 12
+                                        buttonRadius: 11
+                                        colBackground: root.colInputBg
+                                        colBackgroundHover: root.colCardHover
+                                        onClicked: {
+                                            const targetExId = String(exRow?.exId ?? "")
+                                            if (targetExId.length === 0)
+                                                return
+                                            setDetailsEditor.commitPendingEdits()
+                                            root.backend?.addExerciseSet(targetExId, "normal")
+                                        }
+                                        contentItem: Item {
+                                            Row {
+                                                id: addNormSetRow
+                                                anchors.centerIn: parent
+                                                spacing: 3
+                                                MaterialSymbol {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: "add"
+                                                    iconSize: 12
+                                                    color: root.colAccent
+                                                }
+                                                StyledText {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    text: Translation.tr("Set")
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                    color: root.colText
+                                                }
+                                            }
+                                        }
+                                        StyledToolTip { text: Translation.tr("Append a normal set") }
+                                    }
+
+                                    RippleButton {
+                                        objectName: "exerciseAddDropSetBtn_" + (exRow?.exId ?? "")
+                                        implicitHeight: 22
+                                        implicitWidth: addDropSetRow.implicitWidth + 12
+                                        buttonRadius: 11
+                                        colBackground: root.colSecondaryBannerBg
+                                        colBackgroundHover: ColorUtils.tonalStep(root.colSecondaryBannerBg, root.tonalDir * 0.04, 1.05)
+                                        onClicked: {
+                                            const targetExId = String(exRow?.exId ?? "")
+                                            if (targetExId.length === 0)
+                                                return
+                                            setDetailsEditor.commitPendingEdits()
+                                            root.backend?.addExerciseSet(targetExId, "dropset")
+                                        }
+                                        contentItem: Item {
+                                            Row {
+                                                id: addDropSetRow
+                                                anchors.centerIn: parent
+                                                spacing: 3
+                                                MaterialSymbol {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: "trending_down"
+                                                    iconSize: 12
+                                                    color: root.colOnSecondaryBanner
+                                                }
+                                                StyledText {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    text: Translation.tr("Drop")
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                    color: root.colOnSecondaryBanner
+                                                }
+                                            }
+                                        }
+                                        StyledToolTip { text: Translation.tr("Append a drop set (~80% weight)") }
+                                    }
+
+                                    RippleButton {
+                                        objectName: "exerciseApplyLastBtn_" + (exRow?.exId ?? "")
+                                        visible: (exRow?.rowLastPerf ?? null) !== null
+                                        implicitHeight: 22
+                                        implicitWidth: applyLastRow.implicitWidth + 12
+                                        buttonRadius: 11
+                                        colBackground: root.colBannerBg
+                                        colBackgroundHover: ColorUtils.tonalStep(root.colBannerBg, root.tonalDir * 0.04, 1.05)
+                                        onClicked: {
+                                            if (exRow?.exId)
+                                                root.backend?.applyLastPerformanceToExercise(exRow.exId)
+                                        }
+                                        contentItem: Item {
+                                            Row {
+                                                id: applyLastRow
+                                                anchors.centerIn: parent
+                                                spacing: 3
+                                                MaterialSymbol {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: "history"
+                                                    iconSize: 12
+                                                    color: root.colOnBanner
+                                                }
+                                                StyledText {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    text: Translation.tr("Apply Last")
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                    color: root.colOnBanner
+                                                }
+                                            }
+                                        }
+                                        StyledToolTip { text: Translation.tr("Fill sets, weights & reps from last session") }
                                     }
                                 }
                             }
@@ -3545,6 +4301,7 @@ Item {
                                     visible: root.stagedPhotoPath.length > 0
                                     iconName: "close"
                                     onClicked: root.stagedPhotoPath = ""
+                                    StyledToolTip { text: Translation.tr("Remove staged photo") }
                                 }
 
                                 PillButton {
@@ -3926,6 +4683,7 @@ Item {
                     PillButton {
                         iconName: "close"
                         onClicked: root.previewCheckin = null
+                        StyledToolTip { text: Translation.tr("Close preview") }
                     }
                 }
 
@@ -3965,8 +4723,9 @@ Item {
         anchors.fill: parent
         visible: root.expandedDemoMeta !== null
 
-        readonly property bool compactHeader: root.width < 760
+        readonly property bool compactHeader: root.width < 790
         readonly property bool splitRow: root.width >= 820
+        readonly property bool use2DTargetMuscle: String(root.backend?.preferences?.targetMuscleDisplayMode ?? "3d") === "2d"
         readonly property var primaryMusclesList: root.expandedDemoMeta?.primaryMuscles ?? []
         readonly property var secondaryMusclesList: root.expandedDemoMeta?.secondaryMuscles ?? []
 
@@ -4025,7 +4784,7 @@ Item {
                         }
                     }
 
-                    // Mode switcher: 3D Demo | 360° Map
+                    // Mode switcher: Demo | Target Muscle
                     Rectangle {
                         objectName: "exercisesLargeDemoModeToggle"
                         implicitHeight: 32
@@ -4048,7 +4807,7 @@ Item {
                                 colBackground: "transparent"
                                 colBackgroundHover: root.colCardHover
                                 colBackgroundToggled: root.colAccentFill
-                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                 onClicked: root.largeDemoStageMode = "demo"
                                 contentItem: Item {
                                     implicitWidth: largeModeDemoInner.implicitWidth
@@ -4066,14 +4825,14 @@ Item {
                                         StyledText {
                                             anchors.verticalCenter: parent.verticalCenter
                                             visible: !largeDemoView.compactHeader
-                                            text: Translation.tr("3D Demo")
+                                            text: Translation.tr("Demo")
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             font.weight: largeModeDemoBtn.toggled ? Font.Bold : Font.Medium
                                             color: largeModeDemoBtn.toggled ? root.colOnAccent : root.colText
                                         }
                                     }
                                 }
-                                StyledToolTip { text: Translation.tr("3D animated exercise demonstration") }
+                                StyledToolTip { text: Translation.tr("Animated exercise demonstration") }
                             }
 
                             RippleButton {
@@ -4086,7 +4845,7 @@ Item {
                                 colBackground: "transparent"
                                 colBackgroundHover: root.colCardHover
                                 colBackgroundToggled: root.colAccentFill
-                                colBackgroundToggledHover: Qt.lighter(root.colAccentFill, 1.08)
+                                colBackgroundToggledHover: ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
                                 onClicked: root.largeDemoStageMode = "orbit"
                                 contentItem: Item {
                                     implicitWidth: largeModeOrbitInner.implicitWidth
@@ -4097,21 +4856,25 @@ Item {
                                         spacing: 4
                                         MaterialSymbol {
                                             anchors.verticalCenter: parent.verticalCenter
-                                            text: "360"
+                                            text: "accessibility_new"
                                             iconSize: 15
                                             color: largeModeOrbitBtn.toggled ? root.colOnAccent : root.colSubtext
                                         }
                                         StyledText {
                                             anchors.verticalCenter: parent.verticalCenter
                                             visible: !largeDemoView.compactHeader
-                                            text: Translation.tr("360° Map")
+                                            text: Translation.tr("Target Muscle")
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             font.weight: largeModeOrbitBtn.toggled ? Font.Bold : Font.Medium
                                             color: largeModeOrbitBtn.toggled ? root.colOnAccent : root.colText
                                         }
                                     }
                                 }
-                                StyledToolTip { text: Translation.tr("Inspect 360° target muscle anatomy") }
+                                StyledToolTip {
+                                    text: largeDemoView.use2DTargetMuscle
+                                        ? Translation.tr("Inspect interactive 2D target muscle anatomy")
+                                        : Translation.tr("Inspect 3D target muscle anatomy")
+                                }
                             }
                         }
                     }
@@ -4216,7 +4979,7 @@ Item {
                         objectName: "exercisesLargeDemoOrbitCanvas"
                         anchors.fill: parent
                         anchors.margins: 10
-                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit"
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit" && !largeDemoView.use2DTargetMuscle
                         mode: "muscle"
                         gender: String(root.backend?.bodyProfile?.gender ?? "male")
                         primaryMuscles: largeDemoView.primaryMusclesList
@@ -4234,9 +4997,34 @@ Item {
                         }
                     }
 
+                    ExComp.TargetMuscle2DCanvas {
+                        id: largeDemoTargetMuscle2D
+                        objectName: "exercisesLargeDemoTargetMuscle2D"
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit" && largeDemoView.use2DTargetMuscle
+                        anatomyData: ExerciseAnatomyData
+                        gender: String(root.backend?.bodyProfile?.gender ?? "male")
+                        primaryMuscles: largeDemoView.primaryMusclesList
+                        secondaryMuscles: largeDemoView.secondaryMusclesList
+                        selectedMuscle: String(root.activeMuscleFilter ?? "")
+                        primaryColor: root.colAccent
+                        secondaryColor: root.colSecondaryMuscle
+                        surfaceColor: root.colCardElevated
+                        textColor: root.colText
+                        subtextColor: root.colSubtext
+                        borderColor: root.colBorder
+                        accentForegroundColor: root.colOnAccent
+                        onMuscleClicked: muscleKey => {
+                            if (typeof root.toggleMuscleFilter === "function")
+                                root.toggleMuscleFilter(muscleKey)
+                        }
+                    }
+
                     ExComp.BodyOrbitControls {
+                        objectName: "exercisesLargeDemoOrbitControls"
                         target: largeDemoOrbitCanvas
-                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit"
+                        visible: largeDemoView.visible && root.largeDemoStageMode === "orbit" && !largeDemoView.use2DTargetMuscle
                         z: 12
                         anchors.top: parent.top
                         anchors.right: parent.right
@@ -4332,13 +5120,14 @@ Item {
                                             radius: 10
                                             implicitHeight: 22
                                             implicitWidth: lsChipTxt.implicitWidth + 14
-                                            color: root.colInputBg
+                                            color: root.colSecondaryBannerBg
                                             StyledText {
                                                 id: lsChipTxt
                                                 anchors.centerIn: parent
                                                 text: Translation.tr("Secondary") + ": " + modelData
                                                 font.pixelSize: Appearance.font.pixelSize.smallest
-                                                color: root.colText
+                                                font.weight: Font.Medium
+                                                color: root.colOnSecondaryBanner
                                             }
                                         }
                                     }

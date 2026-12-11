@@ -1038,7 +1038,7 @@ function paintTurntableOverlay(ctx, width, height, opts) {
                 z: isSelM ? baseZ + 5 : baseZ
             });
 
-            if (mode !== "body" && (isPri || isSec || isSelM)) {
+            if (!tintShaderActive && mode !== "body" && (isPri || isSec || isSelM)) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.moveTo(polyPts[0].sx, polyPts[0].sy);
@@ -1047,30 +1047,17 @@ function paintTurntableOverlay(ctx, width, height, opts) {
                 ctx.closePath();
 
                 if (isPri) {
-                    if (!tintShaderActive) {
-                        ctx.fillStyle = _rgba(colPrimary, isSelM ? 0.62 : 0.55);
-                        ctx.fill();
-                    }
-                    ctx.strokeStyle = _rgba(colPrimary, tintShaderActive ? (isSelM ? 0.72 : 0.40) : 0.85);
-                    ctx.lineWidth = tintShaderActive ? (isSelM ? 1.5 : 0.9) : (isSelM ? 2.0 : 1.5);
-                    ctx.stroke();
+                    ctx.fillStyle = _rgba(colPrimary, isSelM ? 0.62 : 0.55);
+                    ctx.fill();
                 } else if (isSec) {
-                    if (!tintShaderActive) {
-                        ctx.fillStyle = _rgba(colSecondary, isSelM ? 0.45 : 0.35);
-                        ctx.fill();
-                    }
-                    ctx.strokeStyle = _rgba(colSecondary, tintShaderActive ? (isSelM ? 0.58 : 0.32) : 0.72);
-                    ctx.lineWidth = tintShaderActive ? (isSelM ? 1.3 : 0.8) : (isSelM ? 1.6 : 1.1);
-                    ctx.stroke();
+                    ctx.fillStyle = _rgba(colSecondary, isSelM ? 0.45 : 0.35);
+                    ctx.fill();
                 } else {
                     ctx.fillStyle = _rgba(colAccent, 0.25);
                     ctx.fill();
-                    ctx.strokeStyle = _rgba(colAccent, 0.86);
-                    ctx.lineWidth = 1.6;
-                    ctx.stroke();
                 }
                 ctx.restore();
-            } else if (mode === "body" && isSelM) {
+            } else if (!tintShaderActive && mode === "body" && isSelM) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.moveTo(polyPts[0].sx, polyPts[0].sy);
@@ -1079,9 +1066,6 @@ function paintTurntableOverlay(ctx, width, height, opts) {
                 ctx.closePath();
                 ctx.fillStyle = _rgba(colAccent, 0.22);
                 ctx.fill();
-                ctx.strokeStyle = _rgba(colAccent, 0.80);
-                ctx.lineWidth = 1.4;
-                ctx.stroke();
                 ctx.restore();
             }
         }
@@ -1453,14 +1437,6 @@ function paintMannequin(ctx, width, height, opts) {
                 var pAlpha = 0.88 * fade;
                 _applyPartGradient(ctx, minX, (minY + maxY) * 0.5, maxX, (minY + maxY) * 0.5, mPal, pAlpha);
                 ctx.fill();
-                ctx.strokeStyle = _rgba(mPal.skin, 0.20 * fade);
-                ctx.lineWidth = isSelM ? 1.4 : 0.8;
-                ctx.stroke();
-            } else {
-                // Non-targeted anatomy contour lines only in "muscle" mode
-                ctx.strokeStyle = _rgba(colOutline, 0.11 * fade);
-                ctx.lineWidth = 0.9;
-                ctx.stroke();
             }
 
             hitZones.push({

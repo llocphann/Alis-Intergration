@@ -242,7 +242,7 @@ EXERCISE_SPECS: dict[str, dict] = {
         "secondaryMuscles": ["middle back", "traps"],
         "prop": "cable_face_pull",
         "ground": "feet",
-        "camAzDeg": 36.0,
+        "camAzDeg": -22.0,
         "camElDeg": 10.0,
         "orthoScale": 2.66,
         "aimZ": 1.12,
@@ -269,11 +269,11 @@ EXERCISE_SPECS: dict[str, dict] = {
         "secondaryMuscles": ["forearms"],
         "prop": "cable_pushdown",
         "ground": "feet",
-        "camAzDeg": 14.0,
+        "camAzDeg": -38.0,
         "camElDeg": 8.0,
-        "orthoScale": 2.62,
-        "aimZ": 1.12,
-        "aimX": -0.32,
+        "orthoScale": 2.48,
+        "aimZ": 1.08,
+        "aimX": -0.24,
         "previewFraction": 0.45,
         "motionArrowJoint": "hand.L",
     },
@@ -519,8 +519,8 @@ EXERCISE_SPECS: dict[str, dict] = {
         "secondaryMuscles": ["biceps", "shoulders", "forearms"],
         "prop": "flat_bench_dumbbell_left",
         "ground": "floor",
-        "camAzDeg": 54.0,
-        "camElDeg": 16.0,
+        "camAzDeg": 52.0,
+        "camElDeg": 14.0,
         "orthoScale": 2.15,
         "aimZ": 0.62,
         "previewFraction": 0.50,
@@ -610,8 +610,8 @@ EXERCISE_SPECS: dict[str, dict] = {
         "secondaryMuscles": ["middle back", "traps"],
         "prop": "dumbbells",
         "ground": "feet",
-        "camAzDeg": 36.0,
-        "camElDeg": 14.0,
+        "camAzDeg": 128.0,
+        "camElDeg": 16.0,
         "orthoScale": 2.28,
         "aimZ": 0.84,
         "previewFraction": 0.50,
@@ -623,7 +623,7 @@ EXERCISE_SPECS: dict[str, dict] = {
         "secondaryMuscles": ["shoulders"],
         "prop": "single_dumbbell",
         "ground": "feet",
-        "camAzDeg": 122.0,
+        "camAzDeg": 132.0,
         "camElDeg": 10.0,
         "orthoScale": 2.62,
         "verticalFill": 0.80,
@@ -670,7 +670,1536 @@ EXERCISE_SPECS: dict[str, dict] = {
         "previewFraction": 0.50,
         "motionArrowJoint": "hand.L",
     },
+    # =========================================================================
+    # Expanded 48 Biomechanical Specialist Archetypes (49..96)
+    # =========================================================================
+    "incline_barbell_press": {
+        "name": "Incline Barbell Bench Press",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["shoulders", "triceps"],
+        "prop": "incline_bench_barbell",
+        "ground": "bench_incline",
+        "camAzDeg": 48.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimZ": 0.80,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "decline_bench_press": {
+        "name": "Decline Barbell Bench Press",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "decline_bench_barbell",
+        "ground": "bench_decline",
+        "camAzDeg": 54.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.30,
+        "aimZ": 0.64,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "cable_crossover": {
+        "name": "Cable Crossover",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "dual_cable_crossover",
+        "ground": "feet",
+        "camAzDeg": 24.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.65,
+        "aimZ": 1.05,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "pec_deck_fly": {
+        "name": "Pec Deck Butterfly Fly",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "pec_deck_machine",
+        "ground": "seated",
+        "camAzDeg": 32.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.48,
+        "aimZ": 0.96,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "cable_chest_press": {
+        "name": "Standing Cable Chest Press",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "dual_cable_chest_press",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.58,
+        "aimZ": 1.02,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "floor_press": {
+        "name": "Barbell Floor Press",
+        "primaryMuscles": ["chest", "triceps"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "gym_mat_barbell",
+        "ground": "mat",
+        "camAzDeg": 54.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.42,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "straight_arm_pulldown": {
+        "name": "Straight-Arm Lat Pulldown",
+        "primaryMuscles": ["lats"],
+        "secondaryMuscles": ["triceps", "abdominals"],
+        "prop": "cable_high_bar",
+        "ground": "feet",
+        "camAzDeg": -42.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.52,
+        "aimZ": 1.06,
+        "aimX": -0.22,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "chest_supported_row": {
+        "name": "Chest-Supported Incline Row",
+        "primaryMuscles": ["middle back", "lats"],
+        "secondaryMuscles": ["biceps", "shoulders"],
+        "prop": "incline_bench_dumbbells",
+        "ground": "bench_incline",
+        "camAzDeg": 118.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.72,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "back_extension": {
+        "name": "45-Degree Back Extension",
+        "primaryMuscles": ["lower back"],
+        "secondaryMuscles": ["glutes", "hamstrings"],
+        "prop": "hyperextension_bench",
+        "ground": "hyperextension",
+        "camAzDeg": 66.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.72,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "chest",
+    },
+    "upright_row": {
+        "name": "Upright Barbell Row",
+        "primaryMuscles": ["shoulders", "traps"],
+        "secondaryMuscles": ["biceps"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 28.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.92,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "elbow.L",
+    },
+    "seated_dumbbell_press": {
+        "name": "Seated Dumbbell Shoulder Press",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["triceps"],
+        "prop": "upright_bench_dumbbells",
+        "ground": "seated",
+        "camAzDeg": 34.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.96,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "landmine_press": {
+        "name": "Landmine Press",
+        "primaryMuscles": ["shoulders", "chest"],
+        "secondaryMuscles": ["triceps", "abdominals"],
+        "prop": "landmine_bar",
+        "ground": "feet",
+        "camAzDeg": 60.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.64,
+        "aimZ": 1.08,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "external_rotation": {
+        "name": "Cable External Rotation",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["middle back"],
+        "prop": "cable_mid_single",
+        "ground": "feet",
+        "camAzDeg": 26.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.38,
+        "verticalFill": 0.88,
+        "aimZ": 1.04,
+        "aimX": -0.20,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "neck_resistance": {
+        "name": "Seated Neck Resistance",
+        "primaryMuscles": ["neck"],
+        "secondaryMuscles": ["traps"],
+        "prop": "flat_bench",
+        "ground": "seated",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 1.98,
+        "aimZ": 0.86,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "head",
+    },
+    "hammer_curl": {
+        "name": "Dumbbell Hammer Curl",
+        "primaryMuscles": ["biceps", "forearms"],
+        "secondaryMuscles": [],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 36.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.90,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "preacher_curl": {
+        "name": "Preacher Barbell Curl",
+        "primaryMuscles": ["biceps"],
+        "secondaryMuscles": ["forearms"],
+        "prop": "preacher_bench_barbell",
+        "ground": "seated",
+        "camAzDeg": 54.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.10,
+        "aimZ": 0.78,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "cable_bicep_curl": {
+        "name": "Standing Cable Bicep Curl",
+        "primaryMuscles": ["biceps"],
+        "secondaryMuscles": ["forearms"],
+        "prop": "cable_low_bar",
+        "ground": "feet",
+        "camAzDeg": -46.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.44,
+        "aimZ": 0.98,
+        "aimX": -0.20,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "wrist_curl": {
+        "name": "Seated Barbell Wrist Curl",
+        "primaryMuscles": ["forearms"],
+        "secondaryMuscles": [],
+        "prop": "flat_bench_barbell",
+        "ground": "seated",
+        "camAzDeg": 60.0,
+        "camElDeg": 12.0,
+        "orthoScale": 1.98,
+        "verticalFill": 0.88,
+        "aimZ": 0.72,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "leg_press": {
+        "name": "45-Degree Sled Leg Press",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["glutes", "hamstrings"],
+        "prop": "leg_press_machine",
+        "ground": "seated",
+        "camAzDeg": 68.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimZ": 0.72,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "leg_extension": {
+        "name": "Seated Leg Extension",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": [],
+        "prop": "leg_extension_machine",
+        "ground": "seated",
+        "camAzDeg": 62.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.34,
+        "aimZ": 0.82,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "lying_leg_curl": {
+        "name": "Lying Machine Leg Curl",
+        "primaryMuscles": ["hamstrings"],
+        "secondaryMuscles": ["calves"],
+        "prop": "lying_leg_curl_machine",
+        "ground": "prone",
+        "camAzDeg": 68.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.16,
+        "aimZ": 0.62,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "seated_leg_curl": {
+        "name": "Seated Machine Leg Curl",
+        "primaryMuscles": ["hamstrings"],
+        "secondaryMuscles": ["calves"],
+        "prop": "seated_leg_curl_machine",
+        "ground": "seated",
+        "camAzDeg": 62.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.34,
+        "aimZ": 0.82,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "front_squat": {
+        "name": "Barbell Front Squat",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["glutes", "abdominals"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.88,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "good_morning": {
+        "name": "Barbell Good Morning",
+        "primaryMuscles": ["hamstrings", "lower back"],
+        "secondaryMuscles": ["glutes"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.88,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "glute_kickback": {
+        "name": "Glute Kickback",
+        "primaryMuscles": ["glutes"],
+        "secondaryMuscles": ["hamstrings"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 66.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.46,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "seated_calf_raise": {
+        "name": "Seated Calf Raise",
+        "primaryMuscles": ["calves"],
+        "secondaryMuscles": [],
+        "prop": "seated_calf_bench",
+        "ground": "seated",
+        "camAzDeg": 56.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.08,
+        "aimZ": 0.68,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "knee.L",
+    },
+    "hip_abduction_adduction": {
+        "name": "Seated Hip Abductor / Adductor",
+        "primaryMuscles": ["abductors", "adductors"],
+        "secondaryMuscles": ["glutes"],
+        "prop": "seated_hip_machine",
+        "ground": "seated",
+        "camAzDeg": 24.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.72,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "knee.L",
+    },
+    "step_up": {
+        "name": "Dumbbell Box Step-Up",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["hamstrings", "calves"],
+        "prop": "plyo_box_dumbbells",
+        "ground": "feet",
+        "camAzDeg": 64.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.06,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "olympic_clean": {
+        "name": "Barbell Power Clean",
+        "primaryMuscles": ["hamstrings", "quadriceps"],
+        "secondaryMuscles": ["glutes", "traps", "shoulders"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.34,
+        "aimZ": 0.90,
+        "previewFraction": 0.48,
+        "motionArrowJoint": "hand.L",
+    },
+    "olympic_snatch": {
+        "name": "Barbell Power Snatch",
+        "primaryMuscles": ["quadriceps", "hamstrings", "shoulders"],
+        "secondaryMuscles": ["glutes", "traps"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 38.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.52,
+        "aimZ": 1.08,
+        "previewFraction": 0.55,
+        "motionArrowJoint": "hand.L",
+    },
+    "farmers_walk": {
+        "name": "Farmer's Walk",
+        "primaryMuscles": ["forearms", "traps"],
+        "secondaryMuscles": ["abdominals", "quadriceps"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.90,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "sled_push_drag": {
+        "name": "Prowler Sled Push",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["calves", "abdominals"],
+        "prop": "prowler_sled",
+        "ground": "feet",
+        "camAzDeg": 62.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.48,
+        "aimZ": 0.74,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "cable_crunch": {
+        "name": "Kneeling Cable Crunch",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["obliques"],
+        "prop": "cable_high_rope_mat",
+        "ground": "mat",
+        "camAzDeg": -14.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.58,
+        "aimZ": 0.90,
+        "aimX": -0.12,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "head",
+    },
+    "lying_leg_raise": {
+        "name": "Lying Straight-Leg Raise",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["quadriceps"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 66.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.44,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "bicycle_crunch": {
+        "name": "Air Bike / Bicycle Crunch",
+        "primaryMuscles": ["abdominals", "obliques"],
+        "secondaryMuscles": [],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 54.0,
+        "camElDeg": 24.0,
+        "orthoScale": 2.04,
+        "aimZ": 0.36,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "knee.L",
+    },
+    "side_plank": {
+        "name": "Side Plank / Side Bridge",
+        "primaryMuscles": ["obliques", "abdominals"],
+        "secondaryMuscles": ["shoulders", "abductors"],
+        "prop": "gym_mat_x",
+        "ground": "mat",
+        "camAzDeg": 22.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.54,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "dead_bug_bird_dog": {
+        "name": "Dead Bug Core Stability",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["lower back"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 62.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.42,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "russian_twist": {
+        "name": "Seated Russian Twist",
+        "primaryMuscles": ["abdominals", "obliques"],
+        "secondaryMuscles": [],
+        "prop": "gym_mat_medball",
+        "ground": "mat",
+        "camAzDeg": 34.0,
+        "camElDeg": 20.0,
+        "orthoScale": 1.98,
+        "aimZ": 0.48,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hand.L",
+    },
+    "side_bend": {
+        "name": "Dumbbell Side Bend",
+        "primaryMuscles": ["obliques"],
+        "secondaryMuscles": ["abdominals"],
+        "prop": "dumbbell_left",
+        "ground": "feet",
+        "camAzDeg": 22.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.14,
+        "aimZ": 0.90,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "stationary_bike": {
+        "name": "Stationary Cycling",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["calves", "hamstrings"],
+        "prop": "stationary_bike",
+        "ground": "seated",
+        "camAzDeg": 62.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.20,
+        "aimZ": 0.86,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "box_jump": {
+        "name": "Plyometric Box Jump",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["calves", "hamstrings"],
+        "prop": "plyo_box",
+        "ground": "feet",
+        "camAzDeg": 80.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.66,
+        "aimZ": 1.08,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hip",
+    },
+    "burpee_climber": {
+        "name": "Mountain Climbers",
+        "primaryMuscles": ["abdominals", "quadriceps"],
+        "secondaryMuscles": ["shoulders", "chest"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 62.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.14,
+        "aimZ": 0.42,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "knee.L",
+    },
+    "jump_rope": {
+        "name": "Jump Rope Skipping",
+        "primaryMuscles": ["calves", "quadriceps"],
+        "secondaryMuscles": ["shoulders", "forearms"],
+        "prop": "jump_rope",
+        "ground": "feet",
+        "camAzDeg": 46.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.00,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "med_ball_slam": {
+        "name": "Medicine Ball Overhead Slam",
+        "primaryMuscles": ["abdominals", "lats"],
+        "secondaryMuscles": ["shoulders", "quadriceps"],
+        "prop": "medicine_ball",
+        "ground": "feet",
+        "camAzDeg": 48.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.06,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "foam_roll_smr": {
+        "name": "Foam Roller Myofascial Release",
+        "primaryMuscles": ["hamstrings", "glutes"],
+        "secondaryMuscles": ["quadriceps", "calves"],
+        "prop": "foam_roller_mat",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.08,
+        "aimZ": 0.42,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "stretch_upper_body": {
+        "name": "Upper Body Mobility Stretch",
+        "primaryMuscles": ["chest", "shoulders"],
+        "secondaryMuscles": ["lats", "triceps"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 26.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.92,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "stretch_hamstring_fold": {
+        "name": "Seated Hamstring & Calf Stretch",
+        "primaryMuscles": ["hamstrings"],
+        "secondaryMuscles": ["calves", "lower back"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 16.0,
+        "orthoScale": 1.98,
+        "aimZ": 0.46,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "stretch_floor_spine": {
+        "name": "Floor Spine & Child's Pose Stretch",
+        "primaryMuscles": ["lower back", "lats"],
+        "secondaryMuscles": ["shoulders", "glutes"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.02,
+        "aimZ": 0.42,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "ball_leg_curl": {
+        "name": "Stability Ball Leg Curl",
+        "primaryMuscles": ["hamstrings"],
+        "secondaryMuscles": ["glutes", "calves"],
+        "prop": "gym_mat_exercise_ball",
+        "ground": "mat",
+        "camAzDeg": 66.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.42,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "knee.L",
+    },
+    # Tier 1-3 new biomechanical archetypes (98..119)
+    "band_pull_apart": {
+        "name": "Band Pull-Apart",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["middle back", "traps"],
+        "prop": "resistance_band",
+        "ground": "feet",
+        "camAzDeg": 32.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.96,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "support_leg_raise": {
+        "name": "Parallel Bar Straight-Leg Raise",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["quadriceps", "obliques"],
+        "prop": "dip_bars",
+        "ground": "bars",
+        "camAzDeg": 62.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.38,
+        "aimZ": 0.96,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "pike_pushup": {
+        "name": "Pike Push-Up",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["triceps", "chest"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.15,
+        "aimZ": 0.46,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "head",
+    },
+    "plank_pull_through": {
+        "name": "Plank Dumbbell Pull-Through",
+        "primaryMuscles": ["abdominals", "obliques"],
+        "secondaryMuscles": ["shoulders", "lats"],
+        "prop": "gym_mat_single_dumbbell",
+        "ground": "mat",
+        "camAzDeg": 32.0,
+        "camElDeg": 22.0,
+        "orthoScale": 2.15,
+        "aimZ": 0.42,
+        "previewFraction": 0.35,
+        "motionArrowJoint": "hand.L",
+    },
+    "hollow_body_hold": {
+        "name": "Hollow Body Hold",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["obliques", "quadriceps"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 72.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.30,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "suitcase_carry": {
+        "name": "Single-Arm Suitcase Carry",
+        "primaryMuscles": ["obliques", "forearms"],
+        "secondaryMuscles": ["traps", "abdominals"],
+        "prop": "dumbbell_left",
+        "ground": "feet",
+        "camAzDeg": 34.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.90,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "glute_bridge": {
+        "name": "Supine Glute Bridge",
+        "primaryMuscles": ["glutes"],
+        "secondaryMuscles": ["hamstrings", "lower back"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 68.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.14,
+        "aimZ": 0.36,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "bird_dog": {
+        "name": "Quadruped Bird Dog",
+        "primaryMuscles": ["lower back", "abdominals"],
+        "secondaryMuscles": ["glutes", "shoulders"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 58.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.44,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hand.L",
+    },
+    "prone_superman": {
+        "name": "Prone Floor Superman",
+        "primaryMuscles": ["lower back"],
+        "secondaryMuscles": ["glutes", "hamstrings"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 68.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.30,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "standing_hip_abduction": {
+        "name": "Standing Leg Hip Abduction",
+        "primaryMuscles": ["abductors", "glutes"],
+        "secondaryMuscles": ["adductors"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 24.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "standing_calf_wall_stretch": {
+        "name": "Standing Wall Calf Stretch",
+        "primaryMuscles": ["calves"],
+        "secondaryMuscles": ["hamstrings"],
+        "prop": "wall_panel",
+        "ground": "feet",
+        "camAzDeg": 74.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "stretch_supine_floor": {
+        "name": "Supine Floor Leg & Hamstring Stretch",
+        "primaryMuscles": ["hamstrings", "glutes"],
+        "secondaryMuscles": ["lower back", "adductors"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 68.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.42,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "stretch_prone_quad": {
+        "name": "Prone Floor Quadriceps Stretch",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["glutes"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": -68.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.36,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.R",
+    },
+    "stretch_seated_hip": {
+        "name": "Seated 90-90 Hip Switch",
+        "primaryMuscles": ["glutes", "abductors"],
+        "secondaryMuscles": ["adductors"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 28.0,
+        "camElDeg": 26.0,
+        "orthoScale": 2.12,
+        "aimZ": 0.36,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "knee.L",
+    },
+    "foam_roll_back_quad": {
+        "name": "Thoracic Back Foam Roll SMR",
+        "primaryMuscles": ["middle back", "lats"],
+        "secondaryMuscles": ["lower back", "traps"],
+        "prop": "foam_roller_mat",
+        "ground": "mat",
+        "camAzDeg": 66.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.16,
+        "aimZ": 0.34,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "chest",
+    },
+    "reverse_pec_deck": {
+        "name": "Reverse Machine Pec-Deck Fly",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["middle back", "traps"],
+        "prop": "pec_deck_machine",
+        "ground": "seated",
+        "camAzDeg": 42.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.46,
+        "aimZ": 0.96,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "dragon_flag": {
+        "name": "Supine Bench Dragon Flag",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["obliques", "lower back"],
+        "prop": "flat_bench",
+        "ground": "bench_supine",
+        "camAzDeg": 68.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.52,
+        "aimZ": 0.82,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "bench_dip": {
+        "name": "Bench Triceps Dip",
+        "primaryMuscles": ["triceps"],
+        "secondaryMuscles": ["chest", "shoulders"],
+        "prop": "flat_bench_transverse",
+        "ground": "bench",
+        "camAzDeg": 58.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.54,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "single_leg_rdl": {
+        "name": "Single-Leg Dumbbell RDL",
+        "primaryMuscles": ["hamstrings", "glutes"],
+        "secondaryMuscles": ["lower back"],
+        "prop": "dumbbell_left",
+        "ground": "feet",
+        "camAzDeg": 64.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.78,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "chest",
+    },
+    "med_ball_chest_pass": {
+        "name": "Medicine Ball Chest Pass",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "medicine_ball",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.92,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "incline_dumbbell_curl": {
+        "name": "Incline Dumbbell Bicep Curl",
+        "primaryMuscles": ["biceps"],
+        "secondaryMuscles": ["forearms"],
+        "prop": "incline_bench_dumbbells",
+        "ground": "bench_incline",
+        "camAzDeg": 54.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.72,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "cossack_squat": {
+        "name": "Cossack Lateral Squat",
+        "primaryMuscles": ["quadriceps", "adductors"],
+        "secondaryMuscles": ["glutes", "hamstrings"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 24.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.78,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hip",
+    },
+    "dumbbell_dead_bug": {
+        "name": "Dumbbell Dead Bug",
+        "primaryMuscles": ["abdominals"],
+        "secondaryMuscles": ["obliques", "shoulders", "lower back"],
+        "prop": "gym_mat_dumbbells",
+        "ground": "mat",
+        "camAzDeg": 58.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.38,
+        "aimZ": 0.36,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_rdl": {
+        "name": "Dumbbell Romanian Deadlift",
+        "primaryMuscles": ["hamstrings", "glutes"],
+        "secondaryMuscles": ["lower back"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 52.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.86,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "bulgarian_split_squat": {
+        "name": "Bulgarian Split Squat",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["hamstrings"],
+        "prop": "flat_bench_rear_dumbbells",
+        "ground": "feet",
+        "camAzDeg": 62.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.38,
+        "aimY": 0.08,
+        "aimZ": 0.82,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "single_leg_glute_bridge": {
+        "name": "Single-Leg Glute Bridge",
+        "primaryMuscles": ["glutes"],
+        "secondaryMuscles": ["hamstrings", "abdominals"],
+        "prop": "gym_mat",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.44,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "single_leg_calf_raise": {
+        "name": "Single-Leg Standing Calf Raise",
+        "primaryMuscles": ["calves"],
+        "secondaryMuscles": [],
+        "prop": "calf_block_dumbbell_left",
+        "ground": "calf_block",
+        "camAzDeg": 58.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.20,
+        "aimZ": 0.94,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "foot.L",
+    },
+    "deficit_parallettes_pushup": {
+        "name": "Deficit Parallettes Push-Up",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders", "abdominals"],
+        "prop": "gym_mat_low_parallettes",
+        "ground": "mat",
+        "camAzDeg": 56.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.40,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "band_leg_curl": {
+        "name": "Prone Band Leg Curl",
+        "primaryMuscles": ["hamstrings"],
+        "secondaryMuscles": ["glutes", "calves"],
+        "prop": "gym_mat_ankle_band",
+        "ground": "mat",
+        "camAzDeg": 64.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimY": 0.14,
+        "aimZ": 0.36,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    # Wave B — 33 Multi-Variant Specialist Archetypes (127..159 -> 20 packed 8-slot atlases)
+    "hip_adduction": {
+        "name": "Seated Hip Adduction",
+        "primaryMuscles": ["adductors"],
+        "secondaryMuscles": ["glutes"],
+        "prop": "seated_hip_machine",
+        "ground": "floor",
+        "camAzDeg": 24.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.18,
+        "aimZ": 0.64,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "knee.L",
+    },
+    "standing_hip_adduction": {
+        "name": "Standing Hip Adduction",
+        "primaryMuscles": ["adductors"],
+        "secondaryMuscles": ["glutes", "abdominals"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 22.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "internal_rotation": {
+        "name": "Cable Internal Rotation",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["chest"],
+        "prop": "cable_mid_single",
+        "ground": "feet",
+        "camAzDeg": 28.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.34,
+        "aimZ": 1.06,
+        "aimX": -0.22,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.R",
+    },
+    "low_cable_crossover": {
+        "name": "Low-to-High Cable Fly",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "dual_cable_low_crossover",
+        "ground": "feet",
+        "camAzDeg": 26.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.68,
+        "aimZ": 1.04,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "cable_lift_low_to_high": {
+        "name": "Low-to-High Cable Lift",
+        "primaryMuscles": ["obliques", "abdominals"],
+        "secondaryMuscles": ["shoulders", "glutes"],
+        "prop": "cable_low_lift",
+        "ground": "feet",
+        "camAzDeg": 24.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.68,
+        "aimZ": 1.12,
+        "aimX": -0.28,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "pallof_press": {
+        "name": "Cable Pallof Press",
+        "primaryMuscles": ["obliques", "abdominals"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "cable_mid_single",
+        "ground": "feet",
+        "camAzDeg": 28.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.04,
+        "aimX": -0.22,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "reverse_wrist_curl": {
+        "name": "Reverse Barbell Wrist Curl",
+        "primaryMuscles": ["forearms"],
+        "secondaryMuscles": [],
+        "prop": "flat_bench_barbell",
+        "ground": "floor",
+        "camAzDeg": 48.0,
+        "camElDeg": 16.0,
+        "orthoScale": 1.98,
+        "aimZ": 0.68,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "tibialis_raise": {
+        "name": "Wall Tibialis Raise",
+        "primaryMuscles": ["calves"],
+        "secondaryMuscles": ["quadriceps"],
+        "prop": "wall_panel_rear",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "foot.L",
+    },
+    "chinup_supinated": {
+        "name": "Supinated Chin-Up",
+        "primaryMuscles": ["lats", "biceps"],
+        "secondaryMuscles": ["middle back", "forearms"],
+        "prop": "pullup_station",
+        "ground": "bar_hands",
+        "camAzDeg": 28.0,
+        "camElDeg": 6.0,
+        "orthoScale": 2.74,
+        "aimZ": 1.18,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "chest",
+    },
+    "supinated_inverted_row": {
+        "name": "Underhand Inverted Row",
+        "primaryMuscles": ["middle back", "biceps"],
+        "secondaryMuscles": ["lats", "forearms"],
+        "prop": "inverted_row",
+        "ground": "bar_hands",
+        "camAzDeg": 52.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimY": -0.44,
+        "aimZ": 0.66,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "chest",
+    },
+    "supinated_band_pull_apart": {
+        "name": "Underhand Band Pull-Apart",
+        "primaryMuscles": ["shoulders", "middle back"],
+        "secondaryMuscles": ["traps", "biceps"],
+        "prop": "resistance_band",
+        "ground": "feet",
+        "camAzDeg": 30.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.16,
+        "aimZ": 1.06,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "close_grip_bench_press": {
+        "name": "Close-Grip Barbell Bench Press",
+        "primaryMuscles": ["triceps", "chest"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "flat_bench_barbell",
+        "ground": "bench_supine",
+        "camAzDeg": 44.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.48,
+        "aimZ": 0.68,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "close_grip_parallettes_pushup": {
+        "name": "Close-Grip Parallettes Push-Up",
+        "primaryMuscles": ["triceps", "chest"],
+        "secondaryMuscles": ["shoulders", "abdominals"],
+        "prop": "gym_mat_narrow_parallettes",
+        "ground": "mat",
+        "camAzDeg": 54.0,
+        "camElDeg": 16.0,
+        "orthoScale": 2.22,
+        "aimZ": 0.40,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "incline_pushup": {
+        "name": "Incline Bench Push-Up",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders", "abdominals"],
+        "prop": "flat_bench_front_pushup",
+        "ground": "floor",
+        "camAzDeg": 58.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.38,
+        "aimY": 0.08,
+        "aimZ": 0.58,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "decline_pushup": {
+        "name": "Decline Feet-Elevated Push-Up",
+        "primaryMuscles": ["chest", "shoulders"],
+        "secondaryMuscles": ["triceps", "abdominals"],
+        "prop": "flat_bench_rear_pushup",
+        "ground": "floor",
+        "camAzDeg": 58.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.42,
+        "aimY": 0.14,
+        "aimZ": 0.46,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "reverse_curl": {
+        "name": "Reverse-Grip Barbell Curl",
+        "primaryMuscles": ["forearms", "biceps"],
+        "secondaryMuscles": [],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 36.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.14,
+        "aimZ": 0.96,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "reverse_grip_pushdown": {
+        "name": "Reverse-Grip Triceps Pushdown",
+        "primaryMuscles": ["triceps"],
+        "secondaryMuscles": ["forearms"],
+        "prop": "cable_pushdown",
+        "ground": "feet",
+        "camAzDeg": -38.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.08,
+        "aimX": -0.24,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "sumo_deadlift": {
+        "name": "Sumo Barbell Deadlift",
+        "primaryMuscles": ["glutes", "adductors", "hamstrings"],
+        "secondaryMuscles": ["quadriceps", "lower back", "traps"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 34.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "trap_bar_deadlift": {
+        "name": "Trap Bar Deadlift",
+        "primaryMuscles": ["quadriceps", "glutes", "hamstrings"],
+        "secondaryMuscles": ["lower back", "traps", "forearms"],
+        "prop": "trap_bar",
+        "ground": "feet",
+        "camAzDeg": 44.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.26,
+        "aimZ": 0.88,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "reverse_lunge": {
+        "name": "Dumbbell Reverse Lunge",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["hamstrings", "calves"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.86,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "walking_lunge": {
+        "name": "Dumbbell Walking Lunge",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["hamstrings", "calves"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.86,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "knee.L",
+    },
+    "overhead_squat": {
+        "name": "Barbell Overhead Squat",
+        "primaryMuscles": ["quadriceps", "glutes", "shoulders"],
+        "secondaryMuscles": ["hamstrings", "lower back", "abdominals"],
+        "prop": "barbell",
+        "ground": "feet",
+        "camAzDeg": 40.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.74,
+        "aimZ": 1.12,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hip",
+    },
+    "renegade_row": {
+        "name": "Alternating Renegade Row",
+        "primaryMuscles": ["lats", "middle back", "abdominals"],
+        "secondaryMuscles": ["biceps", "shoulders", "triceps"],
+        "prop": "gym_mat_dumbbells",
+        "ground": "mat",
+        "camAzDeg": 48.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.24,
+        "aimZ": 0.42,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "hand.L",
+    },
+    "arnold_press": {
+        "name": "Seated Arnold Press",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["triceps"],
+        "prop": "upright_bench_dumbbells",
+        "ground": "floor",
+        "camAzDeg": 32.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.34,
+        "aimZ": 1.02,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "cable_lateral_raise": {
+        "name": "Single-Arm Cable Lateral Raise",
+        "primaryMuscles": ["shoulders"],
+        "secondaryMuscles": ["traps"],
+        "prop": "cable_low_single",
+        "ground": "feet",
+        "camAzDeg": 24.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.48,
+        "aimZ": 1.04,
+        "aimX": -0.22,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_shrug": {
+        "name": "Dumbbell Shrug",
+        "primaryMuscles": ["traps"],
+        "secondaryMuscles": ["forearms", "shoulders"],
+        "prop": "dumbbells",
+        "ground": "feet",
+        "camAzDeg": 32.0,
+        "camElDeg": 12.0,
+        "orthoScale": 2.04,
+        "aimZ": 1.02,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "shoulder.L",
+    },
+    "decline_dumbbell_press": {
+        "name": "Decline Dumbbell Bench Press",
+        "primaryMuscles": ["chest"],
+        "secondaryMuscles": ["triceps", "shoulders"],
+        "prop": "decline_bench_dumbbells",
+        "ground": "floor",
+        "camAzDeg": 48.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.48,
+        "aimZ": 0.62,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "dumbbell_floor_press": {
+        "name": "Dumbbell Floor Press",
+        "primaryMuscles": ["chest", "triceps"],
+        "secondaryMuscles": ["shoulders"],
+        "prop": "gym_mat_dumbbells",
+        "ground": "mat",
+        "camAzDeg": 52.0,
+        "camElDeg": 20.0,
+        "orthoScale": 2.28,
+        "aimZ": 0.42,
+        "previewFraction": 0.45,
+        "motionArrowJoint": "hand.L",
+    },
+    "rowing_ergometer": {
+        "name": "Indoor Rowing Machine",
+        "primaryMuscles": ["middle back", "lats", "quadriceps"],
+        "secondaryMuscles": ["hamstrings", "glutes", "biceps"],
+        "prop": "rowing_ergometer",
+        "ground": "floor",
+        "camAzDeg": 58.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.52,
+        "aimY": -0.06,
+        "aimZ": 0.64,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hand.L",
+    },
+    "foam_roll_prone_quad": {
+        "name": "Prone Quad Foam Roll",
+        "primaryMuscles": ["quadriceps"],
+        "secondaryMuscles": ["abdominals"],
+        "prop": "foam_roller_mat",
+        "ground": "mat",
+        "camAzDeg": 62.0,
+        "camElDeg": 14.0,
+        "orthoScale": 2.34,
+        "aimZ": 0.34,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "foam_roll_side_itb": {
+        "name": "Side IT-Band Foam Roll",
+        "primaryMuscles": ["abductors", "quadriceps"],
+        "secondaryMuscles": ["glutes", "obliques"],
+        "prop": "foam_roller_mat",
+        "ground": "mat",
+        "camAzDeg": 48.0,
+        "camElDeg": 18.0,
+        "orthoScale": 2.34,
+        "aimZ": 0.36,
+        "previewFraction": 0.50,
+        "motionArrowJoint": "hip",
+    },
+    "light_walk": {
+        "name": "Brisk Walk",
+        "primaryMuscles": ["quadriceps", "calves"],
+        "secondaryMuscles": ["hamstrings", "glutes"],
+        "prop": "none",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 8.0,
+        "orthoScale": 2.15,
+        "aimZ": 0.90,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "foot.L",
+    },
+    "sled_backward_drag": {
+        "name": "Backward Sled Drag",
+        "primaryMuscles": ["quadriceps", "glutes"],
+        "secondaryMuscles": ["calves", "middle back", "forearms"],
+        "prop": "prowler_sled",
+        "ground": "feet",
+        "camAzDeg": 58.0,
+        "camElDeg": 10.0,
+        "orthoScale": 2.52,
+        "aimY": -0.18,
+        "aimZ": 0.78,
+        "previewFraction": 0.25,
+        "motionArrowJoint": "knee.L",
+    },
 }
+
+CYCLIC_ARCHETYPES: frozenset[str] = frozenset({
+    "cardio_run_cycle",
+    "stationary_bike",
+    "farmers_walk",
+    "sled_push_drag",
+    "bicycle_crunch",
+    "burpee_climber",
+    "jump_rope",
+    "russian_twist",
+    "dead_bug_bird_dog",
+    "dumbbell_dead_bug",
+    "box_jump",
+    "olympic_clean",
+    "olympic_snatch",
+    "plank_pull_through",
+    "suitcase_carry",
+    "bird_dog",
+    "stretch_seated_hip",
+    "cossack_squat",
+    "walking_lunge",
+    "renegade_row",
+    "rowing_ergometer",
+    "light_walk",
+    "sled_backward_drag",
+})
+
+ECCENTRIC_FIRST_ARCHETYPES: frozenset[str] = frozenset({
+    "squat",
+    "split_squat",
+    "bulgarian_split_squat",
+    "hinge_rdl",
+    "dumbbell_rdl",
+    "leg_curl_nordic",
+    "bench_press",
+    "incline_barbell_press",
+    "pushup",
+    "deficit_parallettes_pushup",
+    "dip",
+    "ab_wheel",
+    "pistol_squat",
+    "handstand_pushup",
+    "barbell_squat",
+    "goblet_squat",
+    "dumbbell_bench_press",
+    "dumbbell_pullover",
+    "decline_bench_press",
+    "floor_press",
+    "front_squat",
+    "good_morning",
+    "pike_pushup",
+    "dragon_flag",
+    "bench_dip",
+    "single_leg_rdl",
+    "close_grip_bench_press",
+    "close_grip_parallettes_pushup",
+    "incline_pushup",
+    "decline_pushup",
+    "reverse_lunge",
+    "overhead_squat",
+    "decline_dumbbell_press",
+    "dumbbell_floor_press",
+})
 
 # Explicit pilot aliases kept for 100% compatibility with existing demo3d manifest tests
 PILOT_ALIASES: dict[str, str] = {
@@ -692,10 +2221,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--bundle", type=str, default="")
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_demo3d_render"))
     parser.add_argument("--rig-cache-dir", type=Path, default=Path("/tmp/alis_demo3d_rig_cache"))
-    parser.add_argument("--frames", type=int, default=12)
-    parser.add_argument("--width", type=int, default=768)
-    parser.add_argument("--height", type=int, default=600)
-    parser.add_argument("--samples", type=int, default=32)
+    parser.add_argument("--frames", type=int, default=24)
+    parser.add_argument("--width", type=int, default=640)
+    parser.add_argument("--height", type=int, default=500)
+    parser.add_argument("--mask-scale", type=float, default=0.5, help="Scale factor for 1-sample mask resolution relative to beauty")
+    parser.add_argument("--samples", type=int, default=24)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--engine", type=str, default="eevee", choices=("eevee", "cycles"))
     parser.add_argument("--skip-mask", action="store_true")
@@ -971,7 +2501,7 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
         ctx["single_dumbbell"] = db
     elif prop_kind == "flat_bench_dumbbell_left":
         bench = eq.create_flat_bench("Equip_FlatBench")
-        bench.location = Vector((0.0, 0.06, 0.0))
+        bench.location = Vector((-0.07, 0.06, 0.0))
         db = eq.create_dumbbell("Equip_Dumbbell_L")
         equip_objs.extend([bench, db])
         ctx["dumbbells"] = {"L": db}
@@ -1061,20 +2591,282 @@ def _setup_props_for_spec(arm_obj: bpy.types.Object, spec: dict) -> tuple[list[b
         ctx["cable_line"] = cable_line
         ctx["handle_style"] = "lat_bar"
     elif prop_kind == "seated_cable_row":
-        st, pulley_pt = eq.create_low_row_station("Equip_LowRow", seat_z=0.44, pulley_z=0.56)
+        st, pulley_pt = eq.create_low_row_station("Equip_LowRow", seat_z=0.44, pulley_z=0.78)
         cable_line = eq.create_dynamic_cable("Equip_CableLine")
         equip_objs.extend([st, cable_line])
         ctx["pulley_pt"] = pulley_pt
         ctx["cable_line"] = cable_line
         ctx["handle_style"] = "v_bar"
     elif prop_kind == "inverted_row":
-        st = eq.create_inverted_row_bar("Equip_InvertedRowBar", bar_z=0.94, width_x=1.52)
+        st = eq.create_inverted_row_bar("Equip_InvertedRowBar", bar_z=1.14, width_x=1.52)
         equip_objs.append(st)
-        ctx["bar_z"] = 0.94
+        ctx["bar_z"] = 1.14
     elif prop_kind == "kettlebell":
         kb = eq.create_kettlebell("Equip_Kettlebell")
         equip_objs.append(kb)
         ctx["kettlebell"] = kb
+    elif prop_kind == "flat_bench":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.06, 0.0))
+        equip_objs.append(bench)
+    elif prop_kind == "incline_bench_barbell":
+        bench = eq.create_incline_bench("Equip_InclineBench", backrest_deg=38.0)
+        bench.location = Vector((0.0, 0.14, 0.0))
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.68)
+        equip_objs.extend([bench, bb])
+        ctx["barbell"] = bb
+    elif prop_kind == "decline_bench_barbell":
+        bench = eq.create_decline_bench("Equip_DeclineBench", decline_deg=18.0)
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.68)
+        equip_objs.extend([bench, bb])
+        ctx["barbell"] = bb
+    elif prop_kind == "upright_bench_dumbbells":
+        bench = eq.create_upright_bench("Equip_UprightBench", backrest_deg=82.0)
+        objs, db_map = _create_dumbbells()
+        equip_objs.append(bench)
+        equip_objs.extend(objs)
+        ctx["dumbbells"] = db_map
+    elif prop_kind in ("dual_cable_crossover", "dual_cable_chest_press"):
+        pz = 1.76 if prop_kind == "dual_cable_crossover" else 1.22
+        frame, pl, pr = eq.create_dual_cable_crossover("Equip_DualCable", span_x=1.96, pulley_z=pz)
+        cables = eq.create_dynamic_cable("Equip_DualCableLine")
+        equip_objs.extend([frame, cables])
+        ctx["dual_cable_line"] = cables
+        ctx["pulley_l"] = pl
+        ctx["pulley_r"] = pr
+    elif prop_kind == "pec_deck_machine":
+        base, arms = eq.create_pec_deck_machine("Equip_PecDeck")
+        equip_objs.extend([base, arms])
+        ctx["pec_deck_arms"] = arms
+    elif prop_kind == "gym_mat_barbell":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.78, width_y=1.96)
+        mat_obj.location = Vector((0.0, -0.02, 0.0))
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.68)
+        equip_objs.extend([mat_obj, bb])
+        ctx["barbell"] = bb
+    elif prop_kind == "gym_mat_x":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=2.04, width_y=0.78)
+        mat_obj.location = Vector((0.0, 0.0, 0.0))
+        equip_objs.append(mat_obj)
+    elif prop_kind in ("cable_high_bar", "cable_low_bar", "cable_mid_single", "cable_high_rope_mat"):
+        pulley_z = 1.88 if "high" in prop_kind else (0.24 if "low" in prop_kind else 1.06)
+        tower_x = -0.96 if prop_kind == "cable_high_rope_mat" else -0.92
+        tower_y = -0.28 if prop_kind == "cable_mid_single" else 0.0
+        tower_h = 2.04 if "high" in prop_kind else 1.96
+        tower, pulley_pt = eq.create_cable_tower(
+            "Equip_CableTower", tower_pos=Vector((tower_x, tower_y, 0.0)), pulley_z=pulley_z, tower_height=tower_h
+        )
+        cable_line = eq.create_dynamic_cable("Equip_CableLine")
+        equip_objs.extend([tower, cable_line])
+        if prop_kind == "cable_high_rope_mat":
+            mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=1.50, width_y=0.78)
+            mat_obj.location = Vector((0.18, 0.0, 0.0))
+            equip_objs.append(mat_obj)
+        ctx["pulley_pt"] = pulley_pt
+        ctx["cable_line"] = cable_line
+        ctx["handle_style"] = "rope" if "rope" in prop_kind else ("single" if "single" in prop_kind else "bar")
+    elif prop_kind == "hyperextension_bench":
+        equip_objs.append(eq.create_hyperextension_bench("Equip_HyperBench"))
+    elif prop_kind == "preacher_bench_barbell":
+        pb = eq.create_preacher_bench("Equip_PreacherBench")
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.16)
+        equip_objs.extend([pb, bb])
+        ctx["barbell"] = bb
+    elif prop_kind == "leg_press_machine":
+        base, sled = eq.create_leg_press_machine("Equip_LegPress")
+        equip_objs.extend([base, sled])
+        ctx["leg_press_sled"] = sled
+    elif prop_kind == "leg_extension_machine":
+        base, lever = eq.create_leg_extension_machine("Equip_LegExt")
+        equip_objs.extend([base, lever])
+        ctx["roller_lever"] = lever
+    elif prop_kind == "seated_leg_curl_machine":
+        base, lever = eq.create_leg_extension_machine("Equip_SeatedCurl", lap_pad=True)
+        equip_objs.extend([base, lever])
+        ctx["roller_lever"] = lever
+    elif prop_kind == "lying_leg_curl_machine":
+        base, lever = eq.create_lying_leg_curl_machine("Equip_LyingCurl")
+        equip_objs.extend([base, lever])
+        ctx["roller_lever"] = lever
+    elif prop_kind == "seated_calf_bench":
+        bench = eq.create_flat_bench("Equip_FlatBench", length_y=0.96)
+        bench.location = Vector((0.0, 0.40, 0.0))
+        blk = eq.create_calf_block("Equip_CalfBlock")
+        blk.location = Vector((0.0, -0.39, 0.0))
+        bb = eq.create_barbell("Equip_Barbell", length_m=1.42)
+        equip_objs.extend([bench, blk, bb])
+        ctx["barbell"] = bb
+    elif prop_kind == "seated_hip_machine":
+        base, pads = eq.create_seated_hip_machine("Equip_HipAbduct")
+        equip_objs.extend([base, pads])
+        ctx["hip_pads"] = pads
+    elif prop_kind == "plyo_box":
+        box = eq.create_plyo_box("Equip_PlyoBox", height_z=0.46)
+        box.location = Vector((0.0, -0.28, 0.0))
+        equip_objs.append(box)
+    elif prop_kind == "plyo_box_dumbbells":
+        box = eq.create_plyo_box("Equip_PlyoBox", height_z=0.46)
+        box.location = Vector((0.0, -0.34, 0.0))
+        objs, db_map = _create_dumbbells()
+        equip_objs.append(box)
+        equip_objs.extend(objs)
+        ctx["dumbbells"] = db_map
+    elif prop_kind == "prowler_sled":
+        sled = eq.create_prowler_sled("Equip_ProwlerSled")
+        sled.location = Vector((0.0, -0.84, 0.0))
+        equip_objs.append(sled)
+    elif prop_kind == "stationary_bike":
+        base, cranks = eq.create_stationary_bike("Equip_Bike")
+        equip_objs.extend([base, cranks])
+        ctx["bike_cranks"] = cranks
+    elif prop_kind == "gym_mat_medball":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.78, width_y=1.96)
+        mat_obj.location = Vector((0.0, -0.02, 0.0))
+        mb = eq.create_medicine_ball("Equip_MedBall")
+        equip_objs.extend([mat_obj, mb])
+        ctx["med_ball"] = mb
+    elif prop_kind == "medicine_ball":
+        mb = eq.create_medicine_ball("Equip_MedBall")
+        equip_objs.append(mb)
+        ctx["med_ball"] = mb
+    elif prop_kind == "dumbbell_left":
+        db = eq.create_dumbbell("Equip_Dumbbell_L")
+        equip_objs.append(db)
+        ctx["dumbbells"] = {"L": db}
+    elif prop_kind == "jump_rope":
+        jr = eq.create_jump_rope("Equip_JumpRope")
+        equip_objs.append(jr)
+        ctx["jump_rope"] = jr
+    elif prop_kind == "foam_roller_mat":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.84, width_y=2.24)
+        mat_obj.location = Vector((0.0, 0.12, 0.0))
+        fr = eq.create_foam_roller("Equip_FoamRoller")
+        equip_objs.extend([mat_obj, fr])
+        ctx["foam_roller"] = fr
+    elif prop_kind == "gym_mat_exercise_ball":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.88, width_y=2.36)
+        mat_obj.location = Vector((0.0, -0.06, 0.0))
+        eb = eq.create_exercise_ball("Equip_ExerciseBall", radius=0.30)
+        equip_objs.extend([mat_obj, eb])
+        ctx["exercise_ball"] = eb
+    elif prop_kind == "landmine_bar":
+        lb = eq.create_landmine_bar("Equip_LandmineBar")
+        equip_objs.append(lb)
+        ctx["landmine_bar"] = lb
+        ctx["landmine_pivot"] = Vector((0.28, -1.62, 0.05))
+    elif prop_kind == "resistance_band":
+        band = eq.create_resistance_band("Equip_ResistanceBand")
+        equip_objs.append(band)
+        ctx["resistance_band"] = band
+    elif prop_kind == "gym_mat_single_dumbbell":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.86, width_y=1.96)
+        mat_obj.location = Vector((0.0, -0.02, 0.0))
+        db = eq.create_dumbbell("Equip_Dumbbell_Single")
+        equip_objs.extend([mat_obj, db])
+        ctx["single_dumbbell"] = db
+    elif prop_kind == "wall_panel":
+        wall = eq.create_wall_panel("Equip_WallPanel", y_pos=-0.62)
+        equip_objs.append(wall)
+    elif prop_kind == "flat_bench_transverse":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.22, 0.0))
+        bench.rotation_euler = (0.0, 0.0, math.pi * 0.5)
+        equip_objs.append(bench)
+    elif prop_kind == "gym_mat_dumbbells":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.84, width_y=2.04)
+        mat_obj.location = Vector((0.0, -0.02, 0.0))
+        objs, db_map = _create_dumbbells()
+        equip_objs.append(mat_obj)
+        equip_objs.extend(objs)
+        ctx["dumbbells"] = db_map
+    elif prop_kind == "flat_bench_rear_dumbbells":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.58, 0.0))
+        bench.rotation_euler = (0.0, 0.0, math.pi * 0.5)
+        objs, db_map = _create_dumbbells()
+        equip_objs.append(bench)
+        equip_objs.extend(objs)
+        ctx["dumbbells"] = db_map
+    elif prop_kind == "calf_block_dumbbell_left":
+        blk = eq.create_calf_block("Equip_CalfBlock")
+        blk.location = Vector((0.0, -0.10, 0.0))
+        db = eq.create_dumbbell("Equip_Dumbbell_L")
+        equip_objs.extend([blk, db])
+        ctx["dumbbells"] = {"L": db}
+    elif prop_kind == "gym_mat_low_parallettes":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.86, width_y=2.04)
+        mat_obj.location = Vector((0.0, 0.04, 0.0))
+        p_obj = eq.create_low_parallettes(
+            "Equip_LowParallettes", handle_z=0.145, spacing_x=0.56, length_y=0.38, center_y=-0.34, z_base=0.018
+        )
+        equip_objs.extend([mat_obj, p_obj])
+    elif prop_kind == "gym_mat_ankle_band":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.82, width_y=2.04)
+        mat_obj.location = Vector((0.0, -0.02, 0.0))
+        ab = eq.create_ankle_band("Equip_AnkleBand")
+        equip_objs.extend([mat_obj, ab])
+        ctx["ankle_band"] = ab
+        ctx["ankle_band_anchor"] = Vector((0.0, 1.24, 0.14))
+    elif prop_kind == "dual_cable_low_crossover":
+        frame, pl, pr = eq.create_dual_cable_crossover("Equip_DualCable", span_x=1.96, pulley_z=0.28)
+        cables = eq.create_dynamic_cable("Equip_DualCableLine")
+        equip_objs.extend([frame, cables])
+        ctx["dual_cable_line"] = cables
+        ctx["pulley_l"] = pl
+        ctx["pulley_r"] = pr
+    elif prop_kind == "cable_low_lift":
+        tower, pulley_pt = eq.create_cable_tower(
+            "Equip_CableTower", tower_pos=Vector((-0.96, -0.36, 0.0)), pulley_z=0.30
+        )
+        cable_line = eq.create_dynamic_cable("Equip_CableLine")
+        equip_objs.extend([tower, cable_line])
+        ctx["pulley_pt"] = pulley_pt
+        ctx["cable_line"] = cable_line
+        ctx["handle_style"] = "single"
+    elif prop_kind == "cable_low_single":
+        tower, pulley_pt = eq.create_cable_tower(
+            "Equip_CableTower", tower_pos=Vector((-0.92, 0.0, 0.0)), pulley_z=0.26
+        )
+        cable_line = eq.create_dynamic_cable("Equip_CableLine")
+        equip_objs.extend([tower, cable_line])
+        ctx["pulley_pt"] = pulley_pt
+        ctx["cable_line"] = cable_line
+        ctx["handle_style"] = "single"
+    elif prop_kind == "wall_panel_rear":
+        wall = eq.create_wall_panel("Equip_WallPanel", y_pos=0.34)
+        equip_objs.append(wall)
+    elif prop_kind == "gym_mat_narrow_parallettes":
+        mat_obj = eq.create_gym_mat("Equip_GymMat", length_x=0.86, width_y=2.04)
+        mat_obj.location = Vector((0.0, 0.04, 0.0))
+        p_obj = eq.create_low_parallettes(
+            "Equip_LowParallettes", handle_z=0.145, spacing_x=0.34, length_y=0.38, center_y=-0.34, z_base=0.018
+        )
+        equip_objs.extend([mat_obj, p_obj])
+    elif prop_kind == "flat_bench_front_pushup":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, -0.46, 0.0))
+        bench.rotation_euler = (0.0, 0.0, math.pi * 0.5)
+        equip_objs.append(bench)
+    elif prop_kind == "flat_bench_rear_pushup":
+        bench = eq.create_flat_bench("Equip_FlatBench")
+        bench.location = Vector((0.0, 0.72, 0.0))
+        bench.rotation_euler = (0.0, 0.0, math.pi * 0.5)
+        equip_objs.append(bench)
+    elif prop_kind == "decline_bench_dumbbells":
+        bench = eq.create_decline_bench("Equip_DeclineBench", decline_deg=18.0)
+        objs, db_map = _create_dumbbells()
+        equip_objs.append(bench)
+        equip_objs.extend(objs)
+        ctx["dumbbells"] = db_map
+    elif prop_kind == "trap_bar":
+        tb = eq.create_trap_bar("Equip_TrapBar")
+        equip_objs.append(tb)
+        ctx["trap_bar"] = tb
+    elif prop_kind == "rowing_ergometer":
+        base, seat, handle = eq.create_rowing_ergometer("Equip_RowErg")
+        equip_objs.extend([base, seat, handle])
+        ctx["row_erg_seat"] = seat
+        ctx["row_erg_handle"] = handle
 
     return equip_objs, ctx
 
@@ -1169,6 +2961,67 @@ def _project_pt(scene: bpy.types.Scene, cam_obj: bpy.types.Object, pt_world: Vec
     u = max(0.03, min(0.97, float(co.x)))
     v = max(0.04, min(0.96, 1.0 - float(co.y)))
     return [round(u, 4), round(v, 4)]
+
+
+def _motion_joint_world_pt(arm_obj: bpy.types.Object, joint_spec: str) -> Vector:
+    """Resolve motionArrowJoint preserving exact .L/.R side suffix (e.g. foot.R on stretch_prone_quad)."""
+    raw = str(joint_spec or "hand.L").strip()
+    parts = raw.split(".")
+    base = parts[0]
+    side = parts[1] if len(parts) > 1 and parts[1] in ("L", "R") else "L"
+    mapping = {
+        "head": ("head", 0.55),
+        "neck": ("neck", 0.50),
+        "chest": ("chest", 0.45),
+        "hip": ("pelvis", 0.25),
+        "shoulder": (f"upper_arm.{side}", 0.05),
+        "elbow": (f"forearm.{side}", 0.05),
+        "hand": (f"hand.{side}", 0.45),
+        "knee": (f"shin.{side}", 0.05),
+        "foot": (f"foot.{side}", 0.45),
+    }
+    bname, frac = mapping.get(base, (f"hand.{side}", 0.45))
+    return _bone_world_pt(arm_obj, bname, frac)
+
+
+def _peak_t_for_archetype(arch: str) -> float:
+    if arch == "olympic_snatch":
+        return 0.55
+    if arch in ("bird_dog", "dumbbell_dead_bug"):
+        return 0.75
+    if arch in ("box_jump", "olympic_clean", "rowing_ergometer"):
+        return 0.50
+    if arch in CYCLIC_ARCHETYPES:
+        return 0.25
+    return 1.0
+
+
+def rep_t_for(arch: str, idx: int, frames: int = 24) -> float:
+    """Canonical 24-frame pacing curve shared by Blender renderer and biomechanical audit."""
+    p = float(idx) / float(max(1, frames))
+    if arch in CYCLIC_ARCHETYPES:
+        return p
+    if arch in ECCENTRIC_FIRST_ARCHETYPES:
+        # Controlled weighted eccentric descent -> brief bottom turnaround -> smooth concentric drive -> top lockout
+        if p < 0.47:
+            q = max(0.0, min(1.0, p / 0.47))
+            return q ** 1.03
+        if p <= 0.53:
+            return 1.0
+        if p < 0.96:
+            q = max(0.0, min(1.0, (0.96 - p) / (0.96 - 0.53)))
+            return q ** 0.97
+        return 0.0
+    # Concentric-first: smooth concentric -> brief isometric peak hold -> controlled eccentric -> turnaround
+    if p < 0.46:
+        q = max(0.0, min(1.0, p / 0.46))
+        return q ** 0.97
+    if p <= 0.54:
+        return 1.0
+    if p < 0.98:
+        q = max(0.0, min(1.0, (0.98 - p) / (0.98 - 0.54)))
+        return q ** 1.03
+    return 0.0
 
 
 def _extract_frame_anchors_and_bbox(
@@ -1346,31 +3199,29 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         indices = list(range(frames))
 
     def _rep_t_for(idx: int) -> float:
-        if arch == "cardio_run_cycle":
-            return float(idx) / float(frames)
-        half = frames / 2.0
-        if idx <= half:
-            return float(idx) / max(1.0, half)
-        return float(frames - idx) / max(1.0, frames - half)
+        return rep_t_for(arch, idx, frames)
 
     poser = sk.SkeletonPoser(arm_obj)
 
-    def _pose_frame(t_val: float) -> None:
-        poses.pose_exercise_and_props(poser, body, arch, spec, prop_ctx, t_val)
+    def _pose_frame(t_val: float, cycle_t: float | None = None) -> None:
+        poses.pose_exercise_and_props(poser, body, arch, spec, prop_ctx, t_val, cycle_t=cycle_t)
+
+    # Disable viewport-only high-poly subdivision/smoothing modifiers during IK/FK posing & bbox scans
+    # while keeping show_render=True and render_levels untouched so final beauty & mask outputs stay 100% HD!
+    for obj_vp in (body, body_mask):
+        for mod in obj_vp.modifiers:
+            if mod.type in ("MULTIRES", "SUBSURF", "CORRECTIVE_SMOOTH"):
+                mod.show_viewport = False
+    body_mask.hide_viewport = True
 
     # Auto-fit orthographic camera center & scale to the full motion union bbox (body + equipment)
     # across the entire rep cycle so heads, feet, hands, and props NEVER clip the viewport edges!
     bpy.context.view_layer.update()
-    multires_prev: list[tuple[bpy.types.Modifier, bool]] = []
-    for mod in body.modifiers:
-        if mod.type == "MULTIRES":
-            multires_prev.append((mod, mod.show_viewport))
-            mod.show_viewport = False
     cam_inv = cam_obj.matrix_world.inverted()
     deps_fit = bpy.context.evaluated_depsgraph_get()
     min_cx = min_cy = 1e9
     max_cx = max_cy = -1e9
-    fit_ts = (0.0, 0.167, 0.333, 0.5, 0.667, 0.833) if arch == "cardio_run_cycle" else (0.0, 0.25, 0.5, 0.75, 1.0)
+    fit_ts = (0.0, 0.167, 0.333, 0.5, 0.667, 0.833) if arch in CYCLIC_ARCHETYPES else (0.0, 0.25, 0.5, 0.75, 1.0)
     for t_fit in fit_ts:
         _pose_frame(t_fit)
         deps_fit.update()
@@ -1402,8 +3253,6 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
                     min_cy = c.y
                 if c.y > max_cy:
                     max_cy = c.y
-    for mod, prev_vis in multires_prev:
-        mod.show_viewport = prev_vis
     if max_cx > min_cx and max_cy > min_cy:
         cx_mid = 0.5 * (min_cx + max_cx)
         cy_mid = 0.5 * (min_cy + max_cy)
@@ -1418,13 +3267,16 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         cam_obj.data.ortho_scale = max(1.45, span_y / v_fill, span_x / (aspect * 0.80))
         bpy.context.view_layer.update()
 
-    # Measure motion arrow start (t=0) and peak (t=1 or t=0.25 for cyclic)
+    # Measure motion arrow start (t=0) and peak (t=1 or archetype-specific cyclic peak), preserving .L/.R side!
+    motion_joint_spec = str(spec.get("motionArrowJoint", "hand.L"))
     _pose_frame(0.0)
     a0, _ = _extract_frame_anchors_and_bbox(scene, cam_obj, arm_obj, body)
+    arrow_from = _project_pt(scene, cam_obj, _motion_joint_world_pt(arm_obj, motion_joint_spec))
 
-    peak_t = 0.25 if arch == "cardio_run_cycle" else 1.0
+    peak_t = _peak_t_for_archetype(arch)
     _pose_frame(peak_t)
     a1, _ = _extract_frame_anchors_and_bbox(scene, cam_obj, arm_obj, body)
+    arrow_to = _project_pt(scene, cam_obj, _motion_joint_world_pt(arm_obj, motion_joint_spec))
 
     preview_idx = max(0, min(frames - 1, int(round(frames * spec.get("previewFraction", 0.45)))))
     indices_to_render = sorted(set(indices + ([preview_idx] if not args.frame_indices.strip() else [])))
@@ -1436,7 +3288,8 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
     # 1. Beauty pass
     for idx in indices_to_render:
         t_val = _rep_t_for(idx)
-        _pose_frame(t_val)
+        c_val = float(idx) / float(frames)
+        _pose_frame(t_val, cycle_t=c_val)
         cur_anchors, cur_bbox = _extract_frame_anchors_and_bbox(scene, cam_obj, arm_obj, body)
         if 0 <= idx < frames:
             frame_anchors[idx] = {k: [round(v[0], 3), round(v[1], 3)] for k, v in cur_anchors.items()}
@@ -1446,11 +3299,16 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         scene.render.filepath = str(out_png)
         bpy.ops.render.render(write_still=True)
 
-    # 2. Crisp full-res emission anatomical muscle-ID mask pass using Level-1 BodyMaskMesh (1 sample, 0 bounces)
-    mask_w = int(args.width)
-    mask_h = int(args.height)
+    # 2. Crisp emission anatomical muscle-ID mask pass using Level-1 BodyMaskMesh (1 sample, 0 bounces)
+    m_scale = max(0.25, min(1.0, float(getattr(args, "mask_scale", 0.5))))
+    mask_w = max(64, int(round(int(args.width) * m_scale)))
+    mask_h = max(64, int(round(int(args.height) * m_scale)))
     if not args.skip_mask:
         body.hide_render = True
+        # Keep body.hide_viewport = False so _body_min_z(body) evaluates the posed Armature identically
+        # between beauty and mask passes (hiding body from viewport freezes its evaluated mesh and desyncs floor/mat poses!).
+        body.hide_viewport = False
+        body_mask.hide_viewport = False
         body_mask.hide_render = False
         _apply_mask_materials(body_mask, eyes, equip_objs, mask_labels)
         scene.render.engine = "CYCLES"
@@ -1467,14 +3325,11 @@ def render_exercise(ex_key: str, args: argparse.Namespace, bundle_path: str) -> 
         scene.render.dither_intensity = 0.0
         for idx in indices_to_render:
             t_val = _rep_t_for(idx)
-            _pose_frame(t_val)
+            c_val = float(idx) / float(frames)
+            _pose_frame(t_val, cycle_t=c_val)
             out_mask = work_ex / f"mask_{idx:02d}.png"
             scene.render.filepath = str(out_mask)
             bpy.ops.render.render(write_still=True)
-
-    joint_key = spec.get("motionArrowJoint", "hand.L").split(".")[0]
-    arrow_from = a0.get(joint_key, a0["hand"])
-    arrow_to = a1.get(joint_key, a1["hand"])
 
     meta = {
         "id": ex_key,

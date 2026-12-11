@@ -6,12 +6,13 @@ with cohesive matte **Clay Equipment** materials (cool slate-blue & stone-slate 
 roughness `0.64–0.72`) so Body and Equipment remain unmistakably distinct while sharing
 the exact same sculptural clay aesthetic as `BodyMannequin3DCanvas`.
 
-Each of the 48 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
-rigs at native HD `768×600` (`4×3`, `12` frames) and packed 2-per-atlas (`3072×3600`,
-`atlasGrid: [4, 6]`, `rowOffset ∈ {0,3}`) into `male_atlas_{0..23}.webp` /
-`female_atlas_{0..23}.webp` paired with 1:1 HD lossless anatomical muscle-ID masks
-(`*_mask_{0..23}.webp`, equipment masked to `0`) so `BodyMuscleTint.frag.qsb` dynamically
-tints each exercise's Primary and Secondary muscles using the active Alis theme.
+Each of the 159 movement archetypes is rendered for both Male (`1.78m`) and Female (`1.68m`)
+rigs at native HD `640×500` (`24` frames @ `58ms`) and packed into `male_atlas_{0..19}.webp` /
+`female_atlas_{0..19}.webp` (up to 8-per-atlas `12×16` = `7680×8000` to stay strictly within `<= 8192px`
+textures, `<= 1.8 MiB` WebP caps, and host package manifest/inventory limits) paired with `320×250`
+lossless anatomical muscle-ID masks (`*_mask_{0..19}.webp`, equipment masked to `0`) so
+`BodyMuscleTint.frag.qsb` dynamically tints each exercise's Primary and Secondary muscles using
+the active Alis theme.
 
 ## Human Mannequins & Internal Skeletons
 - **Assets:** Blender Studio Human Base Meshes v1.4.1 (`GEO-body_male_realistic`, `GEO-body_female_realistic`)

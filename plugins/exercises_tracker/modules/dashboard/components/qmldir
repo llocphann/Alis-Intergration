@@ -7,3 +7,4 @@ ExerciseDemoStage 1.0 ExerciseDemoStage.qml
 Body3DMetricsPanel 1.0 Body3DMetricsPanel.qml
 TrackerMetricField 1.0 TrackerMetricField.qml
 ExerciseDemo3dThumb 1.0 ExerciseDemo3dThumb.qml
+TargetMuscle2DCanvas 1.0 TargetMuscle2DCanvas.qml

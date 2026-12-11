@@ -644,6 +644,100 @@ ShellRoot {
                 check(view.exerciseSelectionAnchor === newIdx1 && newIdx1 >= 2,
                     "exerciseSelectionAnchor stale after drag: anchor=" + view.exerciseSelectionAnchor + " actualIdx=" + newIdx1)
 
+                // 4. Multi-select Superset link/unlink button + Ctrl+L + real pointer drag of superset block & non-superset snapping
+                view.clearExerciseSelection()
+                svc.applyTemplate("push", true)
+                wait(50)
+                const ssList = svc.dayPlan.exercises
+                check(ssList.length === 4, "Expected 4 push exercises for superset multi-select test")
+                const [sId0, sId1, sId2, sId3] = ssList.map(e => e.id)
+                tryVerify(() => findChild(view, "exerciseInspectArea_" + sId3) !== null, 2000)
+                const sa1 = findChild(view, "exerciseInspectArea_" + sId1)
+                const sa2 = findChild(view, "exerciseInspectArea_" + sId2)
+                mouseClick(sa1, sa1.width * 0.5, sa1.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                mouseClick(sa2, sa2.width * 0.5, sa2.height * 0.5, Qt.LeftButton, Qt.ControlModifier)
+                const ssSelBtn = findChild(view, "exercisesSelectionSupersetButton")
+                check(ssSelBtn !== null && ssSelBtn.visible === true, "exercisesSelectionSupersetButton missing when 2 exercises selected")
+                check(view.allSelectedInSameSuperset === false, "Selected exercises should not yet be in same superset")
+                ssSelBtn.clicked()
+                wait(40)
+                check(view.allSelectedInSameSuperset === true, "Superset button did not link selected exercises")
+                const b1 = findChild(view, "exerciseSupersetBadge_" + sId1)
+                const b2 = findChild(view, "exerciseSupersetBadge_" + sId2)
+                check(b1?.visible === true && b2?.visible === true, "SS A1/A2 badges not visible after linking")
+                // Plain click on sId1 inspect area STILL inspects cleanly even with SS A1 badge present!
+                view.clearExerciseSelection()
+                view.inspectedExerciseId = ""
+                tryVerify(() => findChild(view, "exerciseInspectArea_" + sId1) !== null, 2000)
+                const sa1After = findChild(view, "exerciseInspectArea_" + sId1)
+                mouseClick(sa1After, sa1After.width * 0.5, sa1After.height * 0.5, Qt.LeftButton, Qt.NoModifier)
+                check(view.inspectedExerciseId === sId1, "SS A1 badge interfered with clicking exerciseInspectArea")
+                view.inspectedExerciseId = ""
+                // Real pointer drag of single superset member sId1 below sId3 moves ENTIRE [sId1, sId2] block together!
+                tryVerify(() => findChild(view, "exerciseDragHandle_" + sId1) !== null, 2000)
+                const ssh1 = findChild(view, "exerciseDragHandle_" + sId1)
+                const ssRow3 = findChild(view, "exerciseItem_" + sId3)
+                const ssh1InList = ssh1.mapToItem(checklist, ssh1.width * 0.5, ssh1.height * 0.5)
+                const dySsBlock = (ssRow3.y + ssRow3.height - checklist.contentY + 6) - ssh1InList.y
+                mousePress(ssh1, ssh1.width * 0.5, ssh1.height * 0.5, Qt.LeftButton)
+                mouseMove(ssh1, ssh1.width * 0.5, ssh1.height * 0.5 + 12)
+                mouseMove(ssh1, ssh1.width * 0.5, ssh1.height * 0.5 + dySsBlock)
+                mouseRelease(ssh1, ssh1.width * 0.5, ssh1.height * 0.5 + dySsBlock, Qt.LeftButton)
+                wait(40)
+                const afterSsDrag = svc.dayPlan.exercises.map(e => e.id)
+                check(afterSsDrag[0] === sId0 && afterSsDrag[1] === sId3 && afterSsDrag[2] === sId1 && afterSsDrag[3] === sId2,
+                    "Dragging single superset member did not carry entire superset block: " + JSON.stringify(afterSsDrag))
+                // Re-select [sId1, sId2] and unlink via button -> badges disappear
+                tryVerify(() => findChild(view, "exerciseInspectArea_" + sId2) !== null, 2000)
+                mouseClick(findChild(view, "exerciseInspectArea_" + sId1), 12, 12, Qt.LeftButton, Qt.ControlModifier)
+                mouseClick(findChild(view, "exerciseInspectArea_" + sId2), 12, 12, Qt.LeftButton, Qt.ControlModifier)
+                check(view.allSelectedInSameSuperset === true, "Superset group broke after drag!")
+                findChild(view, "exercisesSelectionSupersetButton").clicked()
+                wait(30)
+                check(view.allSelectedInSameSuperset === false, "Unlink SS button did not unlink superset")
+
+                // 5. Ctrl+L keyboard shortcut links & unlinks selected exercises (and never fires while a TextField has focus)
+                view.forceActiveFocus()
+                wait(20)
+                keyClick(Qt.Key_L, Qt.ControlModifier)
+                wait(30)
+                check(view.allSelectedInSameSuperset === true, "Ctrl+L shortcut did not link selected exercises into a Superset")
+                const nameInput = findChild(view, "exerciseNameField")
+                check(nameInput !== null, "exerciseNameField missing")
+                nameInput.forceActiveFocus()
+                wait(20)
+                keyClick(Qt.Key_L, Qt.ControlModifier)
+                wait(30)
+                check(view.allSelectedInSameSuperset === true, "Ctrl+L must NOT toggle superset while a TextField has focus")
+                view.forceActiveFocus()
+                wait(20)
+                keyClick(Qt.Key_L, Qt.ControlModifier)
+                wait(30)
+                check(view.allSelectedInSameSuperset === false, "Ctrl+L shortcut did not unlink selected superset exercises")
+
+                // 6. Long-list dragAutoScrollTimer bounds clamping ([originY, originY + max(0, contentHeight - height)])
+                view.clearExerciseSelection()
+                for (let extraIdx = 0; extraIdx < 14; extraIdx++) {
+                    svc.addExercise({ name: "AutoScroll Move " + extraIdx, category: "legs", sets: 3, reps: "10", weight: 20 })
+                }
+                wait(60)
+                check(checklist.contentHeight > checklist.height + 60,
+                    "Expected scrollable checklist for dragAutoScrollTimer test, got ch=" + checklist.contentHeight + " h=" + checklist.height)
+                const firstEx = svc.dayPlan.exercises[0]
+                checklist.contentY = checklist.originY
+                view.beginExerciseDrag(firstEx, 0, checklist.height - 8, 12)
+                tryVerify(() => checklist.contentY > checklist.originY + 20, 1500)
+                const maxScrollY = checklist.originY + Math.max(0, checklist.contentHeight - checklist.height)
+                wait(120)
+                check(checklist.contentY >= checklist.originY && checklist.contentY <= maxScrollY + 0.5,
+                    "dragAutoScrollTimer exceeded bottom contentY bounds: y=" + checklist.contentY + " max=" + maxScrollY)
+                // Drag near top edge -> scrolls back up and clamps cleanly at originY
+                view.updateExerciseDrag(6)
+                tryVerify(() => checklist.contentY <= checklist.originY + 1, 2500)
+                check(checklist.contentY >= checklist.originY - 0.5,
+                    "dragAutoScrollTimer scrolled above originY: y=" + checklist.contentY + " originY=" + checklist.originY)
+                view.cancelExerciseDrag()
+
                 console.info("EXERCISES_MULTISELECT_RUNTIME_PASS")
             } catch (err) {
                 console.error("EXERCISES_MULTISELECT_RUNTIME_FAIL", err.message, err.stack)

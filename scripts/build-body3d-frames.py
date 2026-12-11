@@ -43,6 +43,10 @@ MASK_TILE_SIZE = (180, 360)
 BEAUTY_GRID = (5, 3)
 BEAUTY_TILE_SIZE = (360, 720)
 FRAMES_PER_SHEET = 15
+IDLE_GRID = (10, 5)
+IDLE_FRAMES = 50
+IDLE_YAW_DEG = 24.0
+IDLE_FRAME_MS = 55
 
 
 def _extract_polygons_and_mask(
@@ -219,11 +223,19 @@ def build_gender(
     resume: bool,
     id_only: bool = False,
     beauty_only: bool = False,
+    engine: str = "eevee",
+    idle_frames: int = IDLE_FRAMES,
+    idle_only: bool = False,
 ) -> None:
     gender_work = work_dir / gender
     if not skip_render:
-        if gender_work.exists() and not resume:
+        if gender_work.exists() and not resume and not idle_only:
             shutil.rmtree(gender_work)
+        if idle_only and not resume:
+            for sub in ("idle_beauty", "idle_id"):
+                sub_dir = gender_work / sub
+                if sub_dir.exists():
+                    shutil.rmtree(sub_dir)
         gender_work.mkdir(parents=True, exist_ok=True)
         cmd = [
             str(blender_bin),
@@ -235,10 +247,18 @@ def build_gender(
             "--",
             "--gender",
             gender,
+            "--bundle",
+            str(bundle_path),
             "--out",
             str(gender_work),
             "--frames",
             str(frames),
+            "--idle-frames",
+            str(idle_frames),
+            "--idle-yaw",
+            str(IDLE_YAW_DEG),
+            "--engine",
+            engine,
             "--samples",
             str(samples),
             "--threads",
@@ -250,8 +270,10 @@ def build_gender(
             cmd.append("--skip-beauty")
         if beauty_only:
             cmd.append("--skip-id")
+        if idle_only:
+            cmd.append("--idle-only")
         print(
-            f"RENDER_START gender={gender} frames={frames} samples={samples} threads={threads} "
+            f"RENDER_START gender={gender} frames={frames} idle_frames={idle_frames} idle_only={idle_only} engine={engine} samples={samples} threads={threads} "
             f"resume={resume} id_only={id_only} beauty_only={beauty_only}",
             flush=True,
         )
@@ -272,74 +294,155 @@ def build_gender(
     b_cols, b_rows = BEAUTY_GRID
     bt_w, bt_h = BEAUTY_TILE_SIZE
     num_sheets = (frames + FRAMES_PER_SHEET - 1) // FRAMES_PER_SHEET
-    beauty_sheets = [Image.new("RGBA", (b_cols * bt_w, b_rows * bt_h), (0, 0, 0, 0)) for _ in range(num_sheets)]
-    existing_sheet_cache: dict[int, Image.Image] = {}
     existing_frames_data: list[dict] | None = None
     existing_mask_sheet_src: Path | None = None
-    if beauty_only:
+    existing_beauty_sheet_srcs: list[Path] = []
+    if beauty_only or idle_only:
         existing_json_path = existing_webp_dir / f"{gender}.json"
         existing_mask_path = existing_webp_dir / f"{gender}_masks.webp"
         if not existing_json_path.is_file() or not existing_mask_path.is_file():
-            raise FileNotFoundError(f"beauty-only requires existing {existing_json_path} and {existing_mask_path}")
-        existing_meta_json = json.loads(existing_json_path.read_text(encoding="utf-8"))
-        existing_frames_data = list(existing_meta_json.get("frames", []))
-        if len(existing_frames_data) != frames:
-            raise ValueError(f"Existing {gender}.json has {len(existing_frames_data)} frames, expected {frames}")
-        mask_order = list(existing_meta_json.get("maskOrder", mask_order))
-        existing_mask_sheet_src = existing_mask_path
-
-    frames_data: list[dict] = []
-    for i in range(frames):
-        beauty_png = beauty_dir / f"{gender}_{i:02d}.png"
-        existing_webp = existing_webp_dir / f"{gender}_{i:02d}.webp"
-        s_idx = i // FRAMES_PER_SHEET
-        local_j = i % FRAMES_PER_SHEET
-        bc = local_j % b_cols
-        br = local_j // b_cols
-        existing_sheet_path = existing_webp_dir / f"{gender}_beauty_{s_idx}.webp"
-        id_png = id_dir / f"{gender}_{i:02d}.png"
-        if not beauty_only and not id_png.is_file():
-            raise FileNotFoundError(f"Missing rendered ID frame {i} for {gender}: {id_png}")
-        if beauty_png.is_file():
-            tile_rgba = _load_beauty_rgba(beauty_png)
-        elif id_only and existing_webp.is_file():
-            tile_rgba = _load_beauty_rgba(existing_webp)
-        elif id_only and existing_sheet_path.is_file():
-            if s_idx not in existing_sheet_cache:
-                existing_sheet_cache[s_idx] = Image.open(existing_sheet_path).convert("RGBA")
-            tile_rgba = existing_sheet_cache[s_idx].crop((bc * bt_w, br * bt_h, (bc + 1) * bt_w, (br + 1) * bt_h))
+            if beauty_only or not (beauty_dir.is_dir() and id_dir.is_dir()):
+                raise FileNotFoundError(f"requires existing {existing_json_path} and {existing_mask_path}")
         else:
-            raise FileNotFoundError(f"Missing beauty frame {i} for {gender}: {beauty_png}")
-        if tile_rgba.size != (bt_w, bt_h):
-            tile_rgba = tile_rgba.resize((bt_w, bt_h), Image.Resampling.LANCZOS)
-        beauty_sheets[s_idx].paste(tile_rgba, (bc * bt_w, br * bt_h))
+            existing_meta_json = json.loads(existing_json_path.read_text(encoding="utf-8"))
+            existing_frames_data = list(existing_meta_json.get("frames", []))
+            if len(existing_frames_data) != frames:
+                raise ValueError(f"Existing {gender}.json has {len(existing_frames_data)} frames, expected {frames}")
+            mask_order = list(existing_meta_json.get("maskOrder", mask_order))
+            existing_mask_sheet_src = existing_mask_path
+            existing_beauty_sheet_srcs = [existing_webp_dir / f"{gender}_beauty_{s}.webp" for s in range(num_sheets)]
 
-        if beauty_only and existing_frames_data is not None:
-            frames_data.append(existing_frames_data[i])
-        else:
-            polys, mask_tile = _extract_polygons_and_mask(id_png, meta["muscleColors"], mask_order)
-            c = i % cols
-            r = i // cols
-            mask_sheet_arr[r * tile_h:(r + 1) * tile_h, c * tile_w:(c + 1) * tile_w] = mask_tile
-            frames_data.append({"muscles": polys})
+    reuse_existing_turntable = (
+        idle_only
+        and existing_frames_data is not None
+        and existing_mask_sheet_src is not None
+        and len(existing_beauty_sheet_srcs) == num_sheets
+        and all(p.is_file() for p in existing_beauty_sheet_srcs)
+    )
 
     beauty_sheet_names: list[str] = []
-    for s_idx, b_sheet in enumerate(beauty_sheets):
-        b_name = f"{gender}_beauty_{s_idx}.webp"
-        b_path = stage_dir / b_name
-        b_sheet.save(b_path, format="WEBP", quality=90, method=6)
-        beauty_sheet_names.append(b_name)
-        print(f"BEAUTY_SHEET path={b_name} kb={b_path.stat().st_size / 1024:.1f}", flush=True)
-
+    frames_data: list[dict] = []
     mask_sheet_name = f"{gender}_masks.webp"
-    if beauty_only and existing_mask_sheet_src is not None:
+    if reuse_existing_turntable:
+        for src_p in existing_beauty_sheet_srcs:
+            shutil.copy2(src_p, stage_dir / src_p.name)
+            beauty_sheet_names.append(src_p.name)
         shutil.copy2(existing_mask_sheet_src, stage_dir / mask_sheet_name)
+        frames_data = existing_frames_data
     else:
-        Image.fromarray(mask_sheet_arr, mode="L").save(stage_dir / mask_sheet_name, format="WEBP", lossless=True)
+        beauty_sheets = [Image.new("RGBA", (b_cols * bt_w, b_rows * bt_h), (0, 0, 0, 0)) for _ in range(num_sheets)]
+        existing_sheet_cache: dict[int, Image.Image] = {}
+        for i in range(frames):
+            beauty_png = beauty_dir / f"{gender}_{i:02d}.png"
+            existing_webp = existing_webp_dir / f"{gender}_{i:02d}.webp"
+            s_idx = i // FRAMES_PER_SHEET
+            local_j = i % FRAMES_PER_SHEET
+            bc = local_j % b_cols
+            br = local_j // b_cols
+            existing_sheet_path = existing_webp_dir / f"{gender}_beauty_{s_idx}.webp"
+            id_png = id_dir / f"{gender}_{i:02d}.png"
+            if not beauty_only and not id_png.is_file():
+                raise FileNotFoundError(f"Missing rendered ID frame {i} for {gender}: {id_png}")
+            if beauty_png.is_file():
+                tile_rgba = _load_beauty_rgba(beauty_png)
+            elif id_only and existing_webp.is_file():
+                tile_rgba = _load_beauty_rgba(existing_webp)
+            elif id_only and existing_sheet_path.is_file():
+                if s_idx not in existing_sheet_cache:
+                    existing_sheet_cache[s_idx] = Image.open(existing_sheet_path).convert("RGBA")
+                tile_rgba = existing_sheet_cache[s_idx].crop((bc * bt_w, br * bt_h, (bc + 1) * bt_w, (br + 1) * bt_h))
+            else:
+                raise FileNotFoundError(f"Missing beauty frame {i} for {gender}: {beauty_png}")
+            if tile_rgba.size != (bt_w, bt_h):
+                tile_rgba = tile_rgba.resize((bt_w, bt_h), Image.Resampling.LANCZOS)
+            beauty_sheets[s_idx].paste(tile_rgba, (bc * bt_w, br * bt_h))
+
+            if beauty_only and existing_frames_data is not None:
+                frames_data.append(existing_frames_data[i])
+            else:
+                polys, mask_tile = _extract_polygons_and_mask(id_png, meta["muscleColors"], mask_order)
+                c = i % cols
+                r = i // cols
+                mask_sheet_arr[r * tile_h:(r + 1) * tile_h, c * tile_w:(c + 1) * tile_w] = mask_tile
+                frames_data.append({"muscles": polys})
+
+        for s_idx, b_sheet in enumerate(beauty_sheets):
+            b_name = f"{gender}_beauty_{s_idx}.webp"
+            b_path = stage_dir / b_name
+            b_sheet.save(b_path, format="WEBP", quality=90, method=6)
+            beauty_sheet_names.append(b_name)
+            print(f"BEAUTY_SHEET path={b_name} kb={b_path.stat().st_size / 1024:.1f}", flush=True)
+
+        if beauty_only and existing_mask_sheet_src is not None:
+            shutil.copy2(existing_mask_sheet_src, stage_dir / mask_sheet_name)
+        else:
+            Image.fromarray(mask_sheet_arr, mode="L").save(stage_dir / mask_sheet_name, format="WEBP", lossless=True)
+
+    # Pack 50-frame 3D Relaxed Idle Loop beauty + exact muscle ID mask sheets
+    idle_beauty_dir = gender_work / "idle_beauty"
+    idle_id_dir = gender_work / "idle_id"
+    idle_count = int(meta.get("idleFrames", 0) or 0)
+    idle_meta_fields: dict = {}
+    if idle_count > 0:
+        ic, ir = IDLE_GRID
+        idle_sheet_img = Image.new("RGBA", (ic * bt_w, ir * bt_h), (0, 0, 0, 0))
+        idle_mask_arr = np.zeros((ir * tile_h, ic * tile_w), dtype=np.uint8)
+        idle_ok = True
+        for k in range(idle_count):
+            ib_png = idle_beauty_dir / f"{gender}_idle_{k:02d}.png"
+            im_png = idle_id_dir / f"{gender}_idle_{k:02d}.png"
+            if not ib_png.is_file() or (not beauty_only and not im_png.is_file()):
+                idle_ok = False
+                break
+            tile_rgba = _load_beauty_rgba(ib_png)
+            if tile_rgba.size != (bt_w, bt_h):
+                tile_rgba = tile_rgba.resize((bt_w, bt_h), Image.Resampling.LANCZOS)
+            kc = k % ic
+            kr = k // ic
+            idle_sheet_img.paste(tile_rgba, (kc * bt_w, kr * bt_h))
+            if im_png.is_file():
+                _polys, im_tile = _extract_polygons_and_mask(im_png, meta["muscleColors"], mask_order)
+                idle_mask_arr[kr * tile_h:(kr + 1) * tile_h, kc * tile_w:(kc + 1) * tile_w] = im_tile
+        if idle_ok:
+            idle_sheet_name = f"{gender}_idle.webp"
+            idle_mask_name = f"{gender}_idle_id.webp"
+            idle_sheet_path = stage_dir / idle_sheet_name
+            idle_sheet_img.save(idle_sheet_path, format="WEBP", quality=90, method=6)
+            Image.fromarray(idle_mask_arr, mode="L").save(stage_dir / idle_mask_name, format="WEBP", lossless=True)
+            print(
+                f"IDLE_SHEET path={idle_sheet_name} kb={idle_sheet_path.stat().st_size / 1024:.1f} "
+                f"mask_kb={(stage_dir / idle_mask_name).stat().st_size / 1024:.1f}",
+                flush=True,
+            )
+            idle_meta_fields = {
+                "idleSheet": idle_sheet_name,
+                "idleMaskSheet": idle_mask_name,
+                "idleGrid": [ic, ir],
+                "idleTileSize": [bt_w, bt_h],
+                "idleMaskTileSize": [tile_w, tile_h],
+                "idleFrames": idle_count,
+                "idleFrameMs": IDLE_FRAME_MS,
+                "idleYawDeg": float(meta.get("idleYawDeg", IDLE_YAW_DEG)),
+            }
+            # Visual inspection strip (frames 0, 12, 25, 37 on dark background)
+            strip = Image.new("RGB", (4 * bt_w + 5 * 12, bt_h + 44), DARK_BG)
+            s_draw = ImageDraw.Draw(strip)
+            for idx_col, k_show in enumerate((0, 12, 25, 37)):
+                if k_show >= idle_count:
+                    continue
+                kc = k_show % ic
+                kr = k_show // ic
+                crop = idle_sheet_img.crop((kc * bt_w, kr * bt_h, (kc + 1) * bt_w, (kr + 1) * bt_h))
+                ox = 12 + idx_col * (bt_w + 12)
+                strip.paste(crop, (ox, 32), crop)
+                s_draw.text((ox + 10, 10), f"{gender} idle k={k_show:02d}", fill=(225, 232, 230))
+            sheet_dir.mkdir(parents=True, exist_ok=True)
+            strip.save(sheet_dir / f"{gender}_idle_sheet.png")
 
     out_json = {
-        "version": 1,
+        "version": 2,
         "gender": gender,
+        "poseStyle": str(meta.get("poseStyle", "relaxed_athletic")),
         "frameCount": int(frames),
         "degPerFrame": float(meta["degPerFrame"]),
         "yawSign": int(meta["yawSign"]),
@@ -354,6 +457,7 @@ def build_gender(
         "maskSheet": mask_sheet_name,
         "maskGrid": [cols, rows],
         "maskTileSize": [tile_w, tile_h],
+        **idle_meta_fields,
         "frames": frames_data,
         "rings": meta["rings"],
     }
@@ -375,11 +479,14 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/alis_body3d_render"))
     parser.add_argument("--sheet-dir", type=Path, default=Path("/tmp/alis_body3d_sheets"))
     parser.add_argument("--frames", type=int, default=60)
-    parser.add_argument("--samples", type=int, default=48)
+    parser.add_argument("--idle-frames", type=int, default=IDLE_FRAMES)
+    parser.add_argument("--engine", choices=("eevee", "cycles"), default="eevee")
+    parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--skip-render", action="store_true", help="Reuse existing PNGs in --work-dir")
     parser.add_argument("--id-only", action="store_true", help="Re-render ID passes and reuse existing beauty WebPs")
     parser.add_argument("--beauty-only", action="store_true", help="Re-render beauty passes and reuse existing ID masks")
+    parser.add_argument("--idle-only", action="store_true", help="Render only 50-frame idle loop and reuse existing turntable sheets")
     parser.add_argument("--resume", action="store_true", help="Preserve existing PNGs and skip rendered frames")
     args = parser.parse_args()
 
@@ -414,6 +521,9 @@ def main() -> int:
                 args.resume,
                 args.id_only,
                 args.beauty_only,
+                args.engine,
+                args.idle_frames,
+                args.idle_only,
             )
         (stage_dir / "SOURCE.md").write_text(_source_markdown(args.frames, args.samples, bundle_path), encoding="utf-8")
 

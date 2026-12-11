@@ -108,7 +108,7 @@ Flickable {
         if (sev === "good")
             return root.colAccent
         if (sev === "warn" || sev === "high")
-            return root.colSecondaryMuscle
+            return root.colSecondaryMuscleText
         if (sev === "critical")
             return root.colErrorText
         return root.colSubtext
@@ -824,7 +824,7 @@ Flickable {
                     wrapMode: Text.WordWrap
                     text: String(body3dPanel.trend.intervalNote || "")
                     font.pixelSize: 10
-                    color: body3dPanel.trend.recommendedIntervalMet ? root.colSubtext : root.colSecondaryMuscle
+                    color: body3dPanel.trend.recommendedIntervalMet ? root.colSubtext : root.colSecondaryMuscleText
                 }
             }
         }

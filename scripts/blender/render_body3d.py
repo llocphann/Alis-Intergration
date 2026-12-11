@@ -80,10 +80,17 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--frame-indices", type=str, default="", help="Optional comma subset e.g. 0,15,30")
+    parser.add_argument("--idle-frames", type=int, default=50, help="Number of 3D relaxed idle loop frames at hero yaw")
+    parser.add_argument("--idle-yaw", type=float, default=24.0, help="Hero yaw angle (deg) for the 3D idle loop")
+    parser.add_argument("--idle-only", action="store_true", help="Skip 60-angle turntable and render only the idle loop")
+    parser.add_argument("--rig-cache-dir", type=Path, default=Path("/tmp/alis_demo3d_rig_cache"))
+    parser.add_argument("--bundle", type=str, default="")
+    parser.add_argument("--engine", choices=("eevee", "cycles"), default="eevee")
     parser.add_argument("--threads", type=int, default=6)
-    parser.add_argument("--samples", type=int, default=48)
+    parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--skip-id", action="store_true")
     parser.add_argument("--skip-beauty", action="store_true")
+    parser.add_argument("--skip-idle", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
     return parser.parse_args(argv)
 
@@ -324,7 +331,13 @@ def _clear_scene_and_prepare(gender: str) -> tuple[bpy.types.Object, bpy.types.O
     return pivot, body, eyes, target_h, r_max
 
 
-def _setup_camera_and_lights(target_h: float, r_max: float, threads: int) -> bpy.types.Object:
+def _setup_camera_and_lights(
+    target_h: float,
+    r_max: float,
+    threads: int,
+    engine: str = "eevee",
+    samples: int = 32,
+) -> bpy.types.Object:
     scene = bpy.context.scene
     scene.render.resolution_x = 360
     scene.render.resolution_y = 720
@@ -332,11 +345,28 @@ def _setup_camera_and_lights(target_h: float, r_max: float, threads: int) -> bpy
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
     scene.render.film_transparent = True
-
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
     scene.render.threads_mode = "FIXED"
     scene.render.threads = max(1, int(threads))
+
+    if str(engine).lower() == "eevee":
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+        scene.eevee.taa_render_samples = max(16, int(samples))
+        if hasattr(scene.eevee, "use_raytracing"):
+            scene.eevee.use_raytracing = True
+        if hasattr(scene.eevee, "ray_tracing_options") and hasattr(scene.eevee.ray_tracing_options, "resolution_scale"):
+            scene.eevee.ray_tracing_options.resolution_scale = "2"
+        if hasattr(scene.eevee, "shadow_ray_count"):
+            scene.eevee.shadow_ray_count = 4
+        if hasattr(scene.eevee, "shadow_step_count"):
+            scene.eevee.shadow_step_count = 10
+    else:
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = max(4, int(samples))
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
+        scene.cycles.filter_width = 1.4
 
     scene.display_settings.display_device = "sRGB"
     scene.view_settings.view_transform = "Standard"
@@ -435,8 +465,16 @@ def _extract_bisected_rings(body: bpy.types.Object, target_h: float) -> dict[str
     mat = body.matrix_world.copy()
 
     bm_base = bmesh.new()
-    bm_base.from_mesh(mesh)
-    bmesh.ops.transform(bm_base, matrix=mat, verts=bm_base.verts)
+    bm_verts = [bm_base.verts.new(mat @ v.co) for v in mesh.vertices]
+    bm_base.verts.ensure_lookup_table()
+    for poly in mesh.polygons:
+        try:
+            bm_base.faces.new([bm_verts[vi] for vi in poly.vertices])
+        except ValueError:
+            pass
+    bm_base.verts.index_update()
+    bm_base.edges.index_update()
+    bm_base.faces.index_update()
     bm_base.normal_update()
     ev.to_mesh_clear()
 
@@ -516,9 +554,9 @@ def _extract_bisected_rings(body: bpy.types.Object, target_h: float) -> dict[str
 
             chosen = max(loops, key=_torso_score)
         elif mode == "arm_pos_x":
-            pos_loops = [lp for lp in loops if (sum(p.x for p in lp) / len(lp)) > 0.17]
+            pos_loops = [lp for lp in loops if (sum(p.x for p in lp) / len(lp)) > 0.155]
             candidates = pos_loops or loops
-            chosen = min(candidates, key=lambda lp: abs((sum(p.x for p in lp) / len(lp)) - 0.27))
+            chosen = min(candidates, key=lambda lp: abs((sum(p.x for p in lp) / len(lp)) - 0.25))
         else:
             # +X leg loop (thigh / calf)
             pos_loops = [lp for lp in loops if (sum(p.x for p in lp) / len(lp)) > 0.025]
@@ -665,30 +703,226 @@ def _build_id_mesh(body: bpy.types.Object, pivot: bpy.types.Object, target_h: fl
     return id_obj
 
 
+def _apply_relaxed_idle_pose(
+    poser,
+    body: bpy.types.Object,
+    gender: str,
+    phase_rad: float = 0.0,
+    idle_amp: float = 0.0,
+) -> None:
+    """Pose the rigged body in a natural relaxed athletic standing stance with organic idle breathing.
+
+    When idle_amp == 0.0, produces the calm relaxed standing posture (soft elbows, softly curled
+    relaxed fingers, unlocked knees, natural posture — NOT a stiff A-pose statue).
+    When idle_amp > 0.0, animates a seamless 2*pi breathing, ribcage/shoulder rise, gentle hip
+    weight shift (with feet 100% grounded), secondary arm follow-through, and subtle head drift.
+    """
+    from mathutils import Quaternion
+
+    target_h = TARGET_HEIGHTS[gender]
+    hs = target_h / 1.78
+    is_f = gender == "female"
+    amp = max(0.0, float(idle_amp))
+
+    breath = (math.sin(phase_rad) + 0.14 * math.sin(2.0 * phase_rad - 0.6)) * amp
+    breath_lag = (math.sin(phase_rad - 0.55) + 0.12 * math.sin(2.0 * phase_rad - 1.15)) * amp
+    sway = math.sin(phase_rad - 0.90) * amp
+    head_drift = (math.cos(phase_rad) + 0.10 * math.sin(2.0 * phase_rad + 0.3)) * amp
+
+    poser.reset()
+    # Natural relaxed spine with unmistakably alive breathing expansion and gentle weight shift
+    pelvis_pitch = 1.6 - 1.0 * breath
+    spine_lo_pitch = -1.6 - 1.5 * breath
+    spine_hi_pitch = 2.0 - 3.1 * breath
+    chest_pitch = -1.2 - 5.0 * breath
+    neck_pitch = 1.2 + 2.3 * breath
+    head_pitch = -0.6 - 2.2 * breath_lag
+    spine_twist = 3.4 * sway
+    pelvis_roll = 2.5 * sway
+
+    poser.set_torso_chain(
+        yaw_deg=0.0,
+        pelvis_pitch=pelvis_pitch,
+        spine_lo_pitch=spine_lo_pitch,
+        spine_hi_pitch=spine_hi_pitch,
+        chest_pitch=chest_pitch,
+        neck_pitch=neck_pitch,
+        head_pitch=head_pitch,
+        spine_twist_deg=spine_twist,
+        pelvis_roll=pelvis_roll,
+        head_yaw_deg=4.8 * head_drift,
+        head_roll_deg=1.9 * sway,
+    )
+
+    # Subtle upright relaxed posture (soft ~4 deg knee unlock, NOT squat) + gentle lateral weight shift
+    pelvis_dx = 0.022 * hs * sway
+    pelvis_dy = 0.005 * hs * breath
+    pelvis_dz = -0.004 * hs + 0.0045 * hs * breath
+    poser.arm_obj.location = Vector((pelvis_dx, pelvis_dy, pelvis_dz))
+    poser.sync_deps()
+
+    # Grounded natural hip-width stance with slight athletic toe-out & soft unlocked knees
+    ank_z = poser.ankle_rest_z("L")
+    ank_x = (0.126 if is_f else 0.146) * hs
+    for side, s in (("L", 1.0), ("R", -1.0)):
+        knee_pole = Vector((s * 0.16, -1.0, 0.04)).normalized()
+        foot_dir = Vector((s * 0.14, -0.99, 0.0)).normalized()
+        poser.solve_leg_ik(
+            side,
+            ankle_world=Vector((s * ank_x, 0.062 * hs, ank_z)),
+            knee_pole_world=knee_pole,
+            foot_dir_world=foot_dir,
+        )
+
+    # Relaxed hanging arms with natural gentle elbow bend, lowered shoulders & softly curled hands,
+    # preserving clean torso separation so all 17 muscle masks and 8 measurement rings stay sharp.
+    for side, s in (("L", 1.0), ("R", -1.0)):
+        sh_pt = poser.bone_world_pt(f"upper_arm.{side}", 0.0)
+        out_x = (0.064 if is_f else 0.072) * hs + 0.015 * hs * breath_lag
+        fwd_y = -0.044 * hs - 0.013 * hs * breath_lag
+        drop_z = -0.576 * hs + 0.018 * hs * breath
+        # Subtle asymmetry during weight shift so arms react naturally to torso sway
+        asym_z = (0.008 * s) * hs * sway
+        hand_target = Vector((
+            sh_pt.x + s * out_x - 0.009 * hs * sway,
+            sh_pt.y + fwd_y,
+            sh_pt.z + drop_z + asym_z,
+        ))
+        elbow_pole = Vector((s * 0.36, 0.92, -0.15)).normalized()
+        palm_dir = Vector((-s * 0.88, 0.45, -0.12)).normalized()
+        poser.solve_arm_ik(
+            side,
+            target_world=hand_target,
+            elbow_pole_world=elbow_pole,
+            palm_dir_world=palm_dir,
+            grip_curl=0.28 + 0.08 * breath_lag,
+            wrist_ext_deg=4.0 + 3.8 * breath_lag,
+            shrug_boost_deg=-4.5 + 6.0 * breath,
+            protract_deg=-1.5 - 2.6 * breath,
+        )
+
+    poser.sync_deps()
+    # Ground-pin lowest foot vertex strictly onto Z=0 so heels/soles never float or clip floor
+    deps = bpy.context.evaluated_depsgraph_get()
+    deps.update()
+    ev = body.evaluated_get(deps)
+    mesh = ev.to_mesh()
+    mat = body.matrix_world
+    min_z = min((mat @ v.co).z for v in mesh.vertices)
+    ev.to_mesh_clear()
+    if abs(min_z) > 1e-4:
+        poser.arm_obj.location.z -= min_z
+        poser.sync_deps()
+
+
+def _assign_mask_rgb_materials(
+    body_mask: bpy.types.Object,
+    mask_labels: list[str],
+) -> None:
+    """Assign exact MUSCLE_ID_RGB emission materials onto the rigged Level-1 BodyMaskMesh."""
+    mesh = body_mask.data
+    id_names = [""] + sorted(MUSCLE_ID_RGB.keys())
+    mat_idx_map: dict[str, int] = {}
+    mesh.materials.clear()
+    for idx, m_name in enumerate(id_names):
+        rgb = MUSCLE_ID_RGB[m_name] if m_name else UNMAPPED_RGB
+        mat = bpy.data.materials.new(f"BodyIDMat_{m_name or 'unmapped'}")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out_node = nt.nodes.new("ShaderNodeOutputMaterial")
+        emit_node = nt.nodes.new("ShaderNodeEmission")
+        emit_node.inputs["Color"].default_value = (
+            _srgb_chan_to_linear(rgb[0]),
+            _srgb_chan_to_linear(rgb[1]),
+            _srgb_chan_to_linear(rgb[2]),
+            1.0,
+        )
+        emit_node.inputs["Strength"].default_value = 1.0
+        nt.links.new(emit_node.outputs["Emission"], out_node.inputs["Surface"])
+        mesh.materials.append(mat)
+        mat_idx_map[m_name] = idx
+
+    for fi, poly in enumerate(mesh.polygons):
+        lbl = mask_labels[fi] if fi < len(mask_labels) else ""
+        poly.material_index = mat_idx_map.get(lbl, 0)
+
+
 def main() -> int:
+    blender_dir = Path(__file__).resolve().parent
+    if str(blender_dir) not in sys.path:
+        sys.path.insert(0, str(blender_dir))
+    import human_skeleton_3d as sk  # noqa: E402
+    import render_exercise_demo3d as red  # noqa: E402
+
     args = _parse_args()
     out_dir = args.out.expanduser().resolve()
     beauty_dir = out_dir / "beauty"
     id_dir = out_dir / "id"
+    idle_beauty_dir = out_dir / "idle_beauty"
+    idle_id_dir = out_dir / "idle_id"
     beauty_dir.mkdir(parents=True, exist_ok=True)
     id_dir.mkdir(parents=True, exist_ok=True)
+    idle_beauty_dir.mkdir(parents=True, exist_ok=True)
+    idle_id_dir.mkdir(parents=True, exist_ok=True)
 
-    pivot, body, eyes, target_h, r_max = _clear_scene_and_prepare(args.gender)
-    cam_obj = _setup_camera_and_lights(target_h, r_max, args.threads)
+    bundle_path = args.bundle.strip() or str(bpy.data.filepath)
+    target_h = TARGET_HEIGHTS[args.gender]
+    body, body_mask, eyes, arm_obj, _base_labels, mask_labels = red._load_or_build_rigged_body(
+        bundle_path, args.rig_cache_dir, gender=args.gender
+    )
+
+    scene = bpy.context.scene
+    # Ensure high-res Multires for smooth beauty sculpt
+    for mod in body.modifiers:
+        if mod.type == "MULTIRES":
+            mod.levels = 2
+            mod.render_levels = 2
+
+    # Parent armature, body, mask, and eyes identically under TurntablePivot at world origin
+    pivot = bpy.data.objects.new("TurntablePivot", None)
+    scene.collection.objects.link(pivot)
+    pivot.location = (0.0, 0.0, 0.0)
+    pivot.rotation_euler = (0.0, 0.0, 0.0)
+    for obj in (arm_obj, body, body_mask, *eyes):
+        if obj.parent is None:
+            obj.parent = pivot
+            obj.matrix_parent_inverse = Matrix.Identity(4)
+
+    poser = sk.SkeletonPoser(arm_obj)
+    # Apply relaxed natural athletic stance at yaw=0 to measure envelope & bisect 3D rings
+    _apply_relaxed_idle_pose(poser, body, args.gender, phase_rad=0.0, idle_amp=0.0)
+    deps = bpy.context.evaluated_depsgraph_get()
+    deps.update()
+    ev = body.evaluated_get(deps)
+    m_eval = ev.to_mesh()
+    pts_eval = [body.matrix_world @ v.co for v in m_eval.vertices]
+    ev.to_mesh_clear()
+    r_max = max(math.hypot(p.x, p.y) for p in pts_eval)
+    posed_h = max(p.z for p in pts_eval)
+
+    cam_obj = _setup_camera_and_lights(target_h, r_max, args.threads, engine=args.engine, samples=args.samples)
     _assign_clay_materials(body, eyes)
-    rings = _extract_bisected_rings(body, target_h)
+    rings = _extract_bisected_rings(body_mask, target_h)
 
     ortho_scale = cam_obj.data.ortho_scale
     px_per_m = 720.0 / ortho_scale
     cx_px = 180.0
     ground_y_px = 360.0 + target_h * 0.5 * px_per_m
 
+    idle_frames = max(0, int(args.idle_frames)) if not args.skip_idle else 0
+    idle_yaw = float(args.idle_yaw)
+
     meta = {
         "gender": args.gender,
         "heightM": target_h,
+        "posedHeightM": round(posed_h, 4),
+        "poseStyle": "relaxed_athletic",
         "frameCount": args.frames,
         "degPerFrame": 360.0 / float(args.frames),
         "yawSign": YAW_SIGN,
+        "idleFrames": idle_frames,
+        "idleYawDeg": idle_yaw,
         "imageSize": [360, 720],
         "ortho": {
             "orthoScaleM": round(ortho_scale, 6),
@@ -702,61 +936,103 @@ def main() -> int:
     }
     (out_dir / f"{args.gender}_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    if args.frame_indices.strip():
+    if args.idle_only:
+        indices = []
+    elif args.frame_indices.strip():
         indices = [int(x.strip()) for x in args.frame_indices.split(",") if x.strip()]
     else:
         indices = list(range(args.frames))
 
-    scene = bpy.context.scene
-    # 1. Beauty Pass
+    # 1. Beauty Pass (60-frame relaxed stance turntable + 50-frame 3D relaxed idle loop)
     if not args.skip_beauty:
-        scene.cycles.samples = max(4, int(args.samples))
-        scene.cycles.use_denoising = True
-        scene.cycles.denoiser = "OPENIMAGEDENOISE"
-        scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
-        scene.cycles.filter_width = 1.4
-        for i in indices:
-            beauty_out = beauty_dir / f"{args.gender}_{i:02d}.png"
-            if args.skip_existing and beauty_out.is_file() and beauty_out.stat().st_size > 0:
+        body.hide_render = False
+        body_mask.hide_render = True
+        for eye in eyes:
+            eye.hide_render = False
+
+        # 1a. 60-angle turntable in relaxed standing stance
+        if indices:
+            pivot.rotation_euler = (0.0, 0.0, 0.0)
+            bpy.context.view_layer.update()
+            _apply_relaxed_idle_pose(poser, body, args.gender, phase_rad=0.0, idle_amp=0.0)
+            for i in indices:
+                beauty_out = beauty_dir / f"{args.gender}_{i:02d}.png"
+                if args.skip_existing and beauty_out.is_file() and beauty_out.stat().st_size > 0:
+                    continue
+                deg = YAW_SIGN * i * (360.0 / float(args.frames))
+                pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
+                scene.render.filepath = str(beauty_out)
+                bpy.ops.render.render(write_still=True)
+
+        # 1b. 50-frame 3D relaxed idle animation loop at hero yaw (24 deg)
+        for k in range(idle_frames):
+            idle_out = idle_beauty_dir / f"{args.gender}_idle_{k:02d}.png"
+            if args.skip_existing and idle_out.is_file() and idle_out.stat().st_size > 0:
                 continue
-            deg = YAW_SIGN * i * (360.0 / float(args.frames))
-            pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
-            scene.render.filepath = str(beauty_out)
+            pivot.rotation_euler = (0.0, 0.0, 0.0)
+            bpy.context.view_layer.update()
+            phase = (2.0 * math.pi * float(k)) / float(idle_frames)
+            _apply_relaxed_idle_pose(poser, body, args.gender, phase_rad=phase, idle_amp=1.0)
+            pivot.rotation_euler = (0.0, 0.0, math.radians(YAW_SIGN * idle_yaw))
+            scene.render.filepath = str(idle_out)
             bpy.ops.render.render(write_still=True)
 
-    # 2. Exact Muscle ID Pass
+    # 2. Exact Muscle ID Pass (1-sample Cycles emission on deformed Level-1 BodyMaskMesh)
     if not args.skip_id:
-        pivot.rotation_euler = (0.0, 0.0, 0.0)
-        bpy.context.view_layer.update()
-        id_obj = _build_id_mesh(body, pivot, target_h, args.gender)
+        _assign_mask_rgb_materials(body_mask, mask_labels)
         body.hide_render = True
         for eye in eyes:
             eye.hide_render = True
-        id_obj.hide_render = False
+        body_mask.hide_render = False
         for obj in scene.objects:
             if obj.type == "LIGHT":
                 obj.hide_render = True
 
-        # Disable world background emission during ID pass so alpha edges stay pure black
         bg_node = scene.world.node_tree.nodes.get("Background") if scene.world and scene.world.use_nodes else None
         if bg_node:
             bg_node.inputs[1].default_value = 0.0
 
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
         scene.cycles.samples = 1
         scene.cycles.use_denoising = False
+        scene.cycles.max_bounces = 0
         scene.cycles.pixel_filter_type = "BOX"
         scene.cycles.filter_width = 0.01
+        scene.render.dither_intensity = 0.0
 
-        for i in indices:
-            id_out = id_dir / f"{args.gender}_{i:02d}.png"
-            if args.skip_existing and id_out.is_file() and id_out.stat().st_size > 0:
+        # 2a. 60-angle turntable IDs
+        if indices:
+            pivot.rotation_euler = (0.0, 0.0, 0.0)
+            bpy.context.view_layer.update()
+            _apply_relaxed_idle_pose(poser, body, args.gender, phase_rad=0.0, idle_amp=0.0)
+            for i in indices:
+                id_out = id_dir / f"{args.gender}_{i:02d}.png"
+                if args.skip_existing and id_out.is_file() and id_out.stat().st_size > 0:
+                    continue
+                deg = YAW_SIGN * i * (360.0 / float(args.frames))
+                pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
+                scene.render.filepath = str(id_out)
+                bpy.ops.render.render(write_still=True)
+
+        # 2b. 50-frame idle animation IDs
+        for k in range(idle_frames):
+            idle_id_out = idle_id_dir / f"{args.gender}_idle_{k:02d}.png"
+            if args.skip_existing and idle_id_out.is_file() and idle_id_out.stat().st_size > 0:
                 continue
-            deg = YAW_SIGN * i * (360.0 / float(args.frames))
-            pivot.rotation_euler = (0.0, 0.0, math.radians(deg))
-            scene.render.filepath = str(id_out)
+            pivot.rotation_euler = (0.0, 0.0, 0.0)
+            bpy.context.view_layer.update()
+            phase = (2.0 * math.pi * float(k)) / float(idle_frames)
+            _apply_relaxed_idle_pose(poser, body, args.gender, phase_rad=phase, idle_amp=1.0)
+            pivot.rotation_euler = (0.0, 0.0, math.radians(YAW_SIGN * idle_yaw))
+            scene.render.filepath = str(idle_id_out)
             bpy.ops.render.render(write_still=True)
 
-    print(f"RENDER_BODY3D_OK gender={args.gender} frames={len(indices)} rings={len(rings)} out={out_dir}")
+    print(
+        f"RENDER_BODY3D_OK gender={args.gender} frames={len(indices)} idleFrames={idle_frames} "
+        f"rings={len(rings)} out={out_dir}",
+        flush=True,
+    )
     return 0
 
 

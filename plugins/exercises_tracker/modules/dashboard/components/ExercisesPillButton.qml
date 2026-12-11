@@ -28,14 +28,14 @@ RippleButton {
             ? root.colToggledBg
             : root.colCardElevated
     colBackgroundHover: pillBtn.accentFill
-        ? Qt.lighter(root.colAccentFill, 1.12)
+        ? ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
         : root.colCardHover
     colBackgroundToggled: pillBtn.accentFill
         ? root.colAccentFill
         : root.colToggledBg
     colBackgroundToggledHover: pillBtn.accentFill
-        ? Qt.lighter(root.colAccentFill, 1.12)
-        : Qt.lighter(root.colToggledBg, 1.10)
+        ? ColorUtils.tonalStep(root.colAccentFill, root.tonalDir * 0.04, 1.05)
+        : ColorUtils.tonalStep(root.colToggledBg, root.tonalDir * 0.04, 1.05)
     contentItem: Item {
         implicitWidth: pillInnerRow.implicitWidth
         implicitHeight: pillInnerRow.implicitHeight

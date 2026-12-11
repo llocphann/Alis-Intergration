@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import qs
 import qs.services
@@ -43,6 +42,7 @@ SettingsCardSection {
         bodyPhotosCustomDir: "",
         defaultGalleryMode: "body3d",
         showBodyMetrics: true,
+        targetMuscleDisplayMode: "3d",
         syncWeightWithJournal: true
     })
     readonly property var profile: tracker?.bodyProfile ?? ({
@@ -51,21 +51,6 @@ SettingsCardSection {
         heightCm: 0,
         bmiStandard: "asian"
     })
-
-    SettingsNativeDialogGuard { dialog: bodyPhotosFolderPicker; dialogKey: "exercisesBodyPhotosPicker" }
-    FolderDialog {
-        id: bodyPhotosFolderPicker
-        title: Translation.tr("Body Tracker photos folder")
-        onAccepted: {
-            const chosen = FileUtils.trimFileProtocol(String(selectedFolder)).trim()
-            if (chosen.length > 0 && root.tracker && typeof root.tracker.updatePreferences === "function") {
-                root.tracker.updatePreferences({
-                    bodyPhotosStorageMode: "custom",
-                    bodyPhotosCustomDir: chosen
-                })
-            }
-        }
-    }
 
     function ensureExercisesTrackerInPageOrder(): void {
         const current = Array.from(Config.options?.dashboard?.pageOrder ?? ["dashboard", "music", "weeklyPlanner"])
@@ -171,6 +156,7 @@ SettingsCardSection {
                         root.tracker.applySplitPreset(value)
                 }
                 options: [
+                    { displayName: Translation.tr("Upper / Lower + Core"), icon: "calendar_view_week", value: "upper_lower_core" },
                     { displayName: Translation.tr("Push / Pull / Legs"), icon: "fitness_center", value: "ppl" },
                     { displayName: Translation.tr("Upper / Lower"), icon: "swap_vert", value: "upper_lower" },
                     { displayName: Translation.tr("Full Body 3×"), icon: "sports_martial_arts", value: "full_body" },
@@ -197,9 +183,9 @@ SettingsCardSection {
                         id: wdChip
                         required property var modelData
                         objectName: "exercisesWeekdaySplit_" + modelData.key
-                        readonly property string routineId: String(root.tracker?.weeklyTemplates?.[modelData.key] ?? "push")
+                        readonly property string routineId: String(root.tracker?.weeklyTemplates?.[modelData.key] ?? "upper_1")
                         readonly property var orderIds: {
-                            const base = ["push", "pull", "legs", "core", "cardio", "full_body", "rest", "custom"];
+                            const base = ["upper_1", "lower_1", "core_a", "upper_2", "lower_2", "core_b", "rest", "push", "pull", "legs", "core", "cardio", "full_body", "custom"];
                             const customList = Array.isArray(root.tracker?.state?.customTemplates) ? root.tracker.state.customTemplates : [];
                             for (let i = 0; i < customList.length; i++) {
                                 const cid = String(customList[i]?.id ?? "");
@@ -209,8 +195,14 @@ SettingsCardSection {
                             return base;
                         }
                         readonly property string routineDisplayLabel: {
+                            if (wdChip.routineId === "upper_1") return "Upper 1";
+                            if (wdChip.routineId === "lower_1") return "Lower 1";
+                            if (wdChip.routineId === "core_a") return "Core A";
+                            if (wdChip.routineId === "upper_2") return "Upper 2";
+                            if (wdChip.routineId === "lower_2") return "Lower 2";
+                            if (wdChip.routineId === "core_b") return "Core B";
                             if (wdChip.routineId === "full_body") return "Full Body";
-                            if (wdChip.routineId === "rest") return "Recovery";
+                            if (wdChip.routineId === "rest") return "Rest";
                             const customList = Array.isArray(root.tracker?.state?.customTemplates) ? root.tracker.state.customTemplates : [];
                             for (let i = 0; i < customList.length; i++) {
                                 if (String(customList[i]?.id ?? "") === wdChip.routineId)
@@ -351,6 +343,16 @@ SettingsCardSection {
             }
 
             ConfigSelectionArray {
+                objectName: "exercisesSettingsTargetMuscleModeSelector"
+                currentValue: String(root.prefs.targetMuscleDisplayMode ?? "3d") === "2d" ? "2d" : "3d"
+                onSelected: value => root.setPref("targetMuscleDisplayMode", value)
+                options: [
+                    { displayName: Translation.tr("3D Target Muscle"), icon: "3d_rotation", value: "3d" },
+                    { displayName: Translation.tr("2D Target Muscle"), icon: "accessibility_new", value: "2d" }
+                ]
+            }
+
+            ConfigSelectionArray {
                 objectName: "exercisesSettingsBmiStandardSelector"
                 currentValue: String(root.profile.bmiStandard ?? "asian")
                 onSelected: value => root.setProfile("bmiStandard", value)
@@ -431,58 +433,9 @@ SettingsCardSection {
                 spacing: 6
 
                 StyledText {
-                    text: Translation.tr("Photo storage")
+                    text: Translation.tr("Photo storage (Nexus)")
                     color: Appearance.colors.colOnSurfaceVariant
                     font.pixelSize: Appearance.font.pixelSize.small
-                }
-
-                ConfigSelectionArray {
-                    objectName: "exercisesSettingsPhotoStorageModeSelector"
-                    currentValue: String(root.prefs.bodyPhotosStorageMode ?? "auto")
-                    onSelected: value => root.setPref("bodyPhotosStorageMode", value)
-                    options: [
-                        { displayName: Translation.tr("Nexus Auto (Smart)"), icon: "auto_awesome", value: "auto" },
-                        { displayName: Translation.tr("Custom Folder"), icon: "folder", value: "custom" }
-                    ]
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    visible: String(root.prefs.bodyPhotosStorageMode ?? "auto") === "custom"
-
-                    TextField {
-                        id: customPhotoDirField
-                        objectName: "exercisesSettingsCustomPhotoDirField"
-                        Layout.fillWidth: true
-                        wrapMode: TextInput.NoWrap
-                        placeholderText: Translation.tr("Absolute path or vault-relative folder (e.g. 90_System/95_Attachments/Body)")
-                        placeholderTextColor: Appearance.colors.colSubtext
-                        leftPadding: 10
-                        rightPadding: 10
-                        topPadding: 8
-                        bottomPadding: 8
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        font.family: Appearance.font.family.monospace
-                        color: Appearance.colors.colOnSurface
-                        text: String(root.prefs.bodyPhotosCustomDir ?? "")
-                        background: Rectangle {
-                            color: Appearance.colors.colLayer1
-                            radius: Appearance.rounding.small
-                            border.width: customPhotoDirField.activeFocus ? 2 : 1
-                            border.color: customPhotoDirField.activeFocus
-                                ? Appearance.colors.colPrimary
-                                : Appearance.colors.colLayer0Border
-                        }
-                        onEditingFinished: root.setPref("bodyPhotosCustomDir", text.trim())
-                    }
-
-                    RippleButtonWithIcon {
-                        objectName: "exercisesSettingsBrowsePhotoDirButton"
-                        materialIcon: "folder_open"
-                        mainText: Translation.tr("Browse")
-                        onClicked: bodyPhotosFolderPicker.open()
-                    }
                 }
 
                 Rectangle {
@@ -501,9 +454,7 @@ SettingsCardSection {
 
                         MaterialSymbol {
                             Layout.alignment: Qt.AlignVCenter
-                            text: root.tracker?.resolvedPhotosSource === "nexus-auto"
-                                ? "hub"
-                                : (root.tracker?.resolvedPhotosSource === "custom" ? "folder" : "info")
+                            text: "database"
                             iconSize: 18
                             color: Appearance.colors.colPrimary
                         }
@@ -518,15 +469,10 @@ SettingsCardSection {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: {
-                                    const src = String(root.tracker?.resolvedPhotosSource ?? "local-fallback")
                                     const vrel = String(root.tracker?.resolvedPhotosVaultRelDir ?? "")
-                                    if (src === "nexus-auto" && vrel.length > 0)
-                                        return Translation.tr("Synced with Nexus Vault · %1").arg(vrel)
-                                    if (src === "custom")
-                                        return vrel.length > 0
-                                            ? Translation.tr("Custom folder (inside Nexus Vault · %1)").arg(vrel)
-                                            : Translation.tr("Custom folder")
-                                    return String(root.tracker?.resolvedPhotosReason || Translation.tr("Local fallback folder"))
+                                    return vrel.length > 0
+                                        ? Translation.tr("Stored in Nexus · %1").arg(vrel)
+                                        : Translation.tr("Stored in Nexus Database")
                                 }
                                 font.pixelSize: Appearance.font.pixelSize.smaller
                                 font.weight: Font.DemiBold

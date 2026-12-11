@@ -116,48 +116,20 @@ def resolve_body_photos_dir(
     storage_mode: str = "auto",
     custom_dir_str: str = "",
 ) -> dict:
-    """Resolve the effective Body Tracker photos directory without creating it on disk."""
-    vault_root = _try_resolve_vault_root(vault_str)
-    mode = "custom" if str(storage_mode or "").strip().lower() == "custom" else "auto"
+    """Resolve the effective Body Tracker photos directory inside the Nexus vault."""
     raw_custom = str(custom_dir_str or "").strip()
-    if raw_custom.startswith("file://"):
-        from urllib.parse import unquote, urlsplit
-        raw_custom = unquote(urlsplit(raw_custom).path).strip()
-
-    if mode == "custom" and raw_custom:
-        if "\x00" in raw_custom:
-            raise ValueError("Invalid custom photos directory path")
-        expanded = Path(raw_custom).expanduser()
-        if not expanded.is_absolute():
-            if vault_root is None:
-                raise ValueError("Custom relative photos folder requires a configured Nexus vault")
-            rel_norm = raw_custom.replace("\\", "/").lstrip("/")
-            posix = PurePosixPath(rel_norm)
-            if not rel_norm or posix.is_absolute() or ".." in posix.parts:
-                raise ValueError("Custom photos path traversal is not permitted")
-            target = vault_root.joinpath(*posix.parts)
-            if not _is_within_vault(target, vault_root):
-                raise ValueError("Custom photos folder escapes vault root")
-        else:
-            target = expanded
-        if target.is_symlink() or (target.parent.exists() and target.parent.is_symlink()):
-            raise ValueError("Refusing symlinked custom photos directory")
-        if target.exists() and not target.is_dir():
-            raise ValueError("Custom photos path exists and is not a directory")
-        resolved_target = target.resolve()
-        in_vault, vault_rel_dir = _vault_rel_from_target(resolved_target, vault_root)
-        return {
-            "ok": True,
-            "photosDir": str(resolved_target),
-            "storageMode": "custom",
-            "source": "custom",
-            "inVault": in_vault,
-            "vaultRelDir": vault_rel_dir,
-            "reason": "Custom folder",
-        }
+    if raw_custom:
+        custom_parts = PurePosixPath(raw_custom.replace("\\", "/")).parts
+        if ".." in custom_parts or raw_custom.startswith("/") or raw_custom.startswith("~"):
+            raise ValueError("Refusing photos directory outside Nexus vault")
+    vault_root = _try_resolve_vault_root(vault_str)
+    if vault_root is None and str(vault_str or "").strip():
+        cand = Path(str(vault_str).strip()).expanduser()
+        if not cand.is_symlink():
+            vault_root = cand.resolve()
 
     if vault_root is not None:
-        obs_att = _read_obsidian_attachment_folder(vault_root)
+        obs_att = _read_obsidian_attachment_folder(vault_root) if vault_root.is_dir() else ""
         candidates: list[tuple[str, str, str]] = [
             ("90_System/95_Media_Assets/Exercise", "90_System/95_Media_Assets/Exercise/Body_Tracker", "Nexus Exercise media assets"),
             ("90_System/95_Media_Assets", "90_System/95_Media_Assets/Body_Tracker", "Nexus media assets"),
@@ -165,7 +137,7 @@ def resolve_body_photos_dir(
         ]
         if obs_att:
             obs_rel = obs_att if obs_att.endswith("/Body_Tracker") or obs_att == "Body_Tracker" else f"{obs_att}/Body_Tracker"
-            candidates.append((obs_att, obs_rel, "Obsidian/Nexus attachment folder"))
+            candidates.append((obs_att, obs_rel, "Nexus attachment folder"))
         candidates.extend([
             ("90_System/96_Auto_Attachments", "90_System/96_Auto_Attachments/Body_Tracker", "Nexus auto attachments"),
             ("20_Personal_Life/33_Bodybuilding", "20_Personal_Life/33_Bodybuilding/Body_Tracker", "Nexus Bodybuilding folder"),
@@ -173,8 +145,8 @@ def resolve_body_photos_dir(
             ("99_Attachments", "99_Attachments/Body_Tracker", "Nexus attachments"),
             ("Attachments", "Attachments/Body_Tracker", "Nexus attachments"),
         ])
-        chosen_rel = "Attachments/Body_Tracker"
-        chosen_reason = "Nexus vault default"
+        chosen_rel = ".nexus/db/exercises-photos"
+        chosen_reason = "Nexus database photos store"
         for probe_rel, target_rel, reason in candidates:
             probe_dir = vault_root.joinpath(*PurePosixPath(probe_rel).parts)
             target_cand = vault_root.joinpath(*PurePosixPath(target_rel).parts)
@@ -190,7 +162,7 @@ def resolve_body_photos_dir(
         return {
             "ok": True,
             "photosDir": str(target.resolve()),
-            "storageMode": mode,
+            "storageMode": "auto",
             "source": "nexus-auto",
             "inVault": True,
             "vaultRelDir": chosen_rel,
@@ -199,15 +171,22 @@ def resolve_body_photos_dir(
 
     fallback = Path(fallback_photos_dir_str).expanduser()
     if fallback.is_symlink() or (fallback.parent.exists() and fallback.parent.is_symlink()):
-        raise ValueError("Refusing symlinked local photos directory")
+        raise ValueError("Refusing symlinked photos directory")
+    resolved_fb = fallback.resolve()
+    fb_posix = resolved_fb.as_posix()
+    if "/.nexus/db/" not in fb_posix and not fb_posix.endswith("/.nexus/db/exercises-photos"):
+        # Consolidate into default Nexus vault database rather than writing outside Nexus
+        xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+        state_base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
+        resolved_fb = (state_base / "quickshell" / "user" / "nexus" / "vault" / ".nexus" / "db" / "exercises-photos").resolve()
     return {
         "ok": True,
-        "photosDir": str(fallback.resolve()),
-        "storageMode": mode,
-        "source": "local-fallback",
-        "inVault": False,
-        "vaultRelDir": "",
-        "reason": "Local state folder (configure Nexus vault to sync)",
+        "photosDir": str(resolved_fb),
+        "storageMode": "auto",
+        "source": "nexus-auto",
+        "inVault": True,
+        "vaultRelDir": ".nexus/db/exercises-photos",
+        "reason": "Nexus database photos store",
     }
 
 

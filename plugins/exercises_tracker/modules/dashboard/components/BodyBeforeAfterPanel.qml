@@ -43,16 +43,25 @@ Item {
 
     readonly property var leftItem: allCheckins.length > 0 ? allCheckins[Math.min(allCheckins.length - 1, Math.max(0, baselineIndex))] : null
     readonly property var rightItem: allCheckins.length > 0 ? allCheckins[Math.min(allCheckins.length - 1, Math.max(0, latestIndex))] : null
-    readonly property var pairTrend: {
-        if (!leftItem || !rightItem || !root.backend?.analyzeBodyTrend)
-            return ({ available: false })
+    readonly property bool leftIsEarlier: {
+        if (!leftItem || !rightItem)
+            return true
         const sameDay = String(leftItem.date || "") === String(rightItem.date || "")
         const leftMs = BodyMetrics.parseDateMs(sameDay ? (leftItem.createdAt || leftItem.date) : (leftItem.date || leftItem.createdAt))
         const rightMs = BodyMetrics.parseDateMs(sameDay ? (rightItem.createdAt || rightItem.date) : (rightItem.date || rightItem.createdAt))
-        const leftIsEarlier = Number.isFinite(leftMs) && Number.isFinite(rightMs)
-            ? (leftMs <= rightMs)
-            : (String(leftItem.date || "") <= String(rightItem.date || ""))
-        return leftIsEarlier
+        if (Number.isFinite(leftMs) && Number.isFinite(rightMs)) {
+            if (leftMs !== rightMs)
+                return leftMs < rightMs
+            return baselineIndex >= latestIndex
+        }
+        const ld = String(leftItem.date || "")
+        const rd = String(rightItem.date || "")
+        return ld !== rd ? (ld < rd) : (baselineIndex >= latestIndex)
+    }
+    readonly property var pairTrend: {
+        if (!leftItem || !rightItem || !root.backend?.analyzeBodyTrend)
+            return ({ available: false })
+        return cmpRoot.leftIsEarlier
             ? root.backend.analyzeBodyTrend(leftItem, rightItem)
             : root.backend.analyzeBodyTrend(rightItem, leftItem)
     }
@@ -221,6 +230,7 @@ Item {
 
             StyledText {
                 id: cmpSummaryTxt
+                objectName: "bodyBeforeAfterSummaryText"
                 anchors.fill: parent
                 anchors.margins: 5
                 wrapMode: Text.WordWrap
@@ -234,10 +244,10 @@ Item {
                             + " " + root.preferredWeightUnit + ", " + (dwa > 0 ? "+" : "") + dwa.toFixed(1)
                             + " cm · " + cmpRoot.pairTrend.daysBetween + "d)"
                     }
-                    const lw = Number(cmpRoot.leftItem?.weightKg || 0)
-                    const rw = Number(cmpRoot.rightItem?.weightKg || 0)
-                    if (lw > 0 && rw > 0) {
-                        const deltaW = root.kgToDisplayWeight(rw - lw, 1)
+                    const earlierW = Number((cmpRoot.leftIsEarlier ? cmpRoot.leftItem : cmpRoot.rightItem)?.weightKg || 0)
+                    const laterW = Number((cmpRoot.leftIsEarlier ? cmpRoot.rightItem : cmpRoot.leftItem)?.weightKg || 0)
+                    if (earlierW > 0 && laterW > 0) {
+                        const deltaW = root.kgToDisplayWeight(laterW - earlierW, 1)
                         return Translation.tr("Weight delta:") + " " + (deltaW > 0 ? "+" : "") + deltaW.toFixed(1) + " " + root.preferredWeightUnit
                     }
                     return Translation.tr("Use < > to compare any two check-in dates.")

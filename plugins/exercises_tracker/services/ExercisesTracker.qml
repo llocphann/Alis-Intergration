@@ -13,15 +13,18 @@ Item {
     id: root
     objectName: "exercisesTrackerService"
 
-    property string stateDir: `${Directories.stateUserPath}/exercises-tracker`
-    property string filePath: `${root.stateDir}/state.json`
-    property string photosDir: `${root.stateDir}/photos`
+    property string stateDir: Directories.nexusDbPath
+    property string filePath: Directories.nexusExercisesTrackerPath
+    readonly property string legacyFilePath: `${Directories.stateUserPath}/exercises-tracker/state.json`
+    property string photosDir: Directories.nexusExercisesPhotosPath
+    property bool _usingCustomPath: false
+    property bool _legacyMigrationChecked: false
     property string resolvedPhotosDir: ""
-    property string resolvedPhotosSource: "local-fallback"
+    property string resolvedPhotosSource: "nexus-auto"
     property string resolvedPhotosVaultRelDir: ""
     property string resolvedPhotosReason: ""
-    readonly property string bodyPhotosStorageMode: String(root.preferences?.bodyPhotosStorageMode ?? "auto")
-    readonly property string bodyPhotosCustomDir: String(root.preferences?.bodyPhotosCustomDir ?? "")
+    readonly property string bodyPhotosStorageMode: "auto"
+    readonly property string bodyPhotosCustomDir: ""
     readonly property string effectivePhotosDir: root.resolvedPhotosDir.length > 0 ? root.resolvedPhotosDir : root.photosDir
     property string helperScriptPath: (HostServices.AlisIntergration?.exercisesTrackerHelperPath?.() ?? "")
         || decodeURIComponent(String(Qt.resolvedUrl("../scripts/integrations/exercises_tracker.py")).replace(/^(?:file:\/\/|qs:)/, ""))
@@ -85,13 +88,7 @@ Item {
         const fromNexus = String(root._nexusService?.configuredVaultPath ?? "").trim()
         if (fromNexus.length > 0)
             return fromNexus
-        const todoNx = String(Config.options?.todo?.nexus?.vaultPath ?? "").trim()
-        if (todoNx.length > 0)
-            return todoNx
-        const todoObs = String(Config.options?.todo?.obsidian?.vaultPath ?? "").trim()
-        if (todoObs.length > 0)
-            return todoObs
-        return String(Config.options?.notes?.zettelkasten?.vaultPath ?? "").trim()
+        return String(Directories.nexusVaultPath ?? "").trim()
     }
     property var _vaultScannedExercises: []
     property string _lastScannedVaultPath: ""
@@ -99,9 +96,24 @@ Item {
     property int _detailRevision: 0
     property string _loadingDetailRelPath: ""
     property string _pendingDetailRelPath: ""
+    function _toArray(v): var {
+        if (Array.isArray(v))
+            return v
+        if (v && typeof v === "object" && typeof v.length === "number") {
+            const out = []
+            for (let i = 0; i < v.length; i++)
+                out.push(v[i])
+            return out
+        }
+        return []
+    }
+
+    property string activeNextExerciseId: ""
+    property int activeNextSetIndex: -1
+
     readonly property var nexusExercises: {
-        const fromService = root._nexusService?.collections?.exercises
-        if (Array.isArray(fromService) && fromService.length > 0)
+        const fromService = root._toArray(root._nexusService?.collections?.exercises)
+        if (fromService.length > 0)
             return fromService
         return root._vaultScannedExercises
     }
@@ -125,6 +137,7 @@ Item {
     signal stateUpdated()
     signal workoutLogged(string dateStr)
     signal bodyCheckinAdded(var checkin)
+    signal focusExerciseRequested(string exerciseId)
 
     onPresentationActiveChanged: {
         if (root.presentationActive)
@@ -153,25 +166,36 @@ Item {
     onBodyPhotosCustomDirChanged: root.refreshPhotosDir()
 
     onFilePathChanged: {
+        if (root.filePath !== Directories.nexusExercisesTrackerPath)
+            root._usingCustomPath = true
+        root._legacyMigrationChecked = false
         root._dirEnsured = false
-        if (root.filePath.length > 0)
+        if (root.filePath.length > 0 && (root._usingCustomPath || Config.ready))
             stateFileView.reload()
+    }
+
+    Connections {
+        target: Config
+        function onReadyChanged(): void {
+            if (Config.ready && !root.ready && !root._usingCustomPath && root.filePath.length > 0)
+                stateFileView.reload()
+        }
     }
 
     readonly property var categories: Engine.CATEGORIES
     readonly property var routineOptions: {
         void root.revision
         const base = [
-            { id: "push", label: "Push", icon: "fitness_center", custom: false },
-            { id: "pull", label: "Pull", icon: "accessibility_new", custom: false },
-            { id: "legs", label: "Legs", icon: "directions_run", custom: false },
-            { id: "core", label: "Core", icon: "self_improvement", custom: false },
-            { id: "cardio", label: "Cardio", icon: "monitor_heart", custom: false },
-            { id: "full_body", label: "Full Body", icon: "sports_martial_arts", custom: false },
-            { id: "rest", label: "Recovery", icon: "spa", custom: false },
+            { id: "upper_1", label: "Upper 1", icon: "fitness_center", custom: false },
+            { id: "lower_1", label: "Lower 1", icon: "directions_run", custom: false },
+            { id: "core_a", label: "Core A", icon: "self_improvement", custom: false },
+            { id: "upper_2", label: "Upper 2", icon: "accessibility_new", custom: false },
+            { id: "lower_2", label: "Lower 2", icon: "sports_martial_arts", custom: false },
+            { id: "core_b", label: "Core B", icon: "flash_on", custom: false },
+            { id: "rest", label: "Rest", icon: "spa", custom: false },
             { id: "custom", label: "Custom", icon: "tune", custom: false }
         ]
-        const customList = Array.isArray(root.state?.customTemplates) ? root.state.customTemplates : []
+        const customList = root._toArray(root.state?.customTemplates)
         const extra = customList.map(t => ({
             id: String(t.id ?? ""),
             label: String(t.label ?? t.title ?? "Template"),
@@ -213,7 +237,7 @@ Item {
 
     readonly property var latestMeasurementSnapshot: {
         void root.revision
-        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const list = root._toArray(root.state?.bodyCheckins)
         const snap = {
             date: "",
             weightKg: 0,
@@ -260,7 +284,7 @@ Item {
 
     readonly property var bodyTrendMatrix: {
         void root.revision
-        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const list = root._toArray(root.state?.bodyCheckins)
         const valid = list.filter(bc => bc && Number(bc.weightKg) > 0 && Number(bc.waistCm) > 0)
         if (valid.length < 2)
             return BodyMetrics.analyzeTrend(null, null)
@@ -297,6 +321,16 @@ Item {
         return Engine.computeDaySummary(root.state, root.selectedDate)
     }
 
+    readonly property var daySupersetMeta: {
+        void root.revision
+        return Engine.computeSupersetMeta(root.dayPlan?.exercises ?? [])
+    }
+
+    readonly property var dayLastPerformanceMap: {
+        void root.revision
+        return Engine.buildDayLastPerformanceMap(root.state, root.selectedDate)
+    }
+
     readonly property var weekStripDays: {
         void root.revision
         const anchor = Engine.parseLocalDate(root.selectedDate)
@@ -326,7 +360,7 @@ Item {
 
     readonly property var bodyCheckins: {
         void root.revision
-        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const list = root._toArray(root.state?.bodyCheckins)
         return list.map((bc, idx) => {
             let prevWeight = 0
             for (let j = idx + 1; j < list.length; j++) {
@@ -454,8 +488,9 @@ Item {
                     return
                 try {
                     const payload = JSON.parse(String(vaultExercisesScanOut.text ?? "").trim())
-                    if (payload && payload.ok === true && Array.isArray(payload.exercises))
-                        root._vaultScannedExercises = payload.exercises
+                    const scannedList = root._toArray(payload?.exercises)
+                    if (payload && payload.ok === true && payload.exercises !== undefined && payload.exercises !== null)
+                        root._vaultScannedExercises = scannedList
                 } catch (_err) {}
             }
         }
@@ -536,7 +571,7 @@ Item {
 
     FileView {
         id: stateFileView
-        path: root.filePath.length > 0 ? ("file://" + root.filePath) : ""
+        path: (root.filePath.length > 0 && (root._usingCustomPath || Config.ready)) ? ("file://" + root.filePath) : ""
         preload: true
         watchChanges: false
         printErrors: false
@@ -574,6 +609,16 @@ Item {
         }
         onLoadFailed: err => {
             if (err === FileViewError.FileNotFound) {
+                if (!root._usingCustomPath && !root._legacyMigrationChecked
+                        && root.legacyFilePath.length > 0 && root.legacyFilePath !== root.filePath) {
+                    root._legacyMigrationChecked = true
+                    const legacyUrl = "file://" + root.legacyFilePath
+                    if (legacyStateFileView.path === legacyUrl)
+                        legacyStateFileView.reload()
+                    else
+                        legacyStateFileView.path = legacyUrl
+                    return
+                }
                 root._loadError = false
                 root.state = Engine.createEmptyState()
                 root._lastSavedText = ""
@@ -597,14 +642,64 @@ Item {
         onSaveFailed: err => {
             root._writing = false
             root._lastSavedText = ""
-            if (!root._dirEnsured && root.stateDir.length > 0 && !mkdirProc.running) {
+            const parentDir = root.filePath.substring(0, root.filePath.lastIndexOf("/"))
+            if (!root._dirEnsured && parentDir.length > 0 && !mkdirProc.running) {
                 root._savePending = true
-                mkdirProc.command = ["/usr/bin/mkdir", "-p", root.stateDir]
+                mkdirProc.command = ["/usr/bin/mkdir", "-p", parentDir]
                 mkdirProc.running = true
                 return
             }
             console.warn("[ExercisesTracker] Save failed:", err)
             root.errorMessage = "Could not save Exercises Tracker state"
+        }
+    }
+
+    // One-time read-only migration from legacy ~/.local/state/quickshell/user/exercises-tracker/state.json
+    // into Nexus database (<nexusVault>/.nexus/db/exercises-tracker.json).
+    FileView {
+        id: legacyStateFileView
+        printErrors: false
+        onLoaded: {
+            const rawText = legacyStateFileView.text()
+            if (rawText && rawText.trim().length > 0) {
+                try {
+                    const parsed = JSON.parse(rawText)
+                    root._loadError = false
+                    root.state = Engine.normalizeState(parsed, root.todayStr)
+                    root._lastSavedText = ""
+                    root.errorMessage = ""
+                    root.ready = true
+                    root.revision++
+                    root.stateUpdated()
+                    root._savePending = true
+                    if (!root._dirEnsured && root.stateDir.length > 0 && !mkdirProc.running) {
+                        mkdirProc.command = ["/usr/bin/mkdir", "-p", root.stateDir]
+                        mkdirProc.running = true
+                    } else {
+                        saveDebounceTimer.restart()
+                    }
+                    Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
+                    return
+                } catch (err) {
+                    console.warn("[ExercisesTracker] Failed to parse legacy state.json during Nexus DB migration:", err)
+                }
+            }
+            root._loadError = false
+            root.state = Engine.createEmptyState()
+            root._lastSavedText = ""
+            root.errorMessage = ""
+            root.ready = true
+            root.revision++
+            Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
+        }
+        onLoadFailed: {
+            root._loadError = false
+            root.state = Engine.createEmptyState()
+            root._lastSavedText = ""
+            root.errorMessage = ""
+            root.ready = true
+            root.revision++
+            Qt.callLater(() => { if (!root._destroyed) root._maybeReconcileInitialPlannerEvents() })
         }
     }
 
@@ -877,11 +972,28 @@ Item {
     function undoLastAction(): bool {
         if (root._undoStack.length === 0)
             return false
+        const beforeDays = root.state?.days ?? ({})
         const copy = root._undoStack.slice()
         const prev = copy.pop()
         root._undoStack = copy
+        root.activeNextExerciseId = ""
+        root.activeNextSetIndex = -1
         root.statusMessage = "Undid last workout change"
         root._commitState(prev, "", true)
+        const afterDays = root.state?.days ?? ({})
+        const syncDates = ({})
+        syncDates[root.selectedDate] = true
+        const allKeys = Object.keys(beforeDays).concat(Object.keys(afterDays))
+        for (let i = 0; i < allKeys.length; i++) {
+            const dk = allKeys[i]
+            if (syncDates[dk])
+                continue
+            if (JSON.stringify(beforeDays[dk] ?? null) !== JSON.stringify(afterDays[dk] ?? null))
+                syncDates[dk] = true
+        }
+        const toSync = Object.keys(syncDates)
+        for (let j = 0; j < toSync.length; j++)
+            root._schedulePlannerSync(toSync[j])
         return true
     }
 
@@ -889,7 +1001,7 @@ Item {
         const target = Engine.formatDateStr(targetDateStr || root.selectedDate)
         const logs = root.state?.days || {}
         const prevDates = Object.keys(logs)
-            .filter(d => d < target && Array.isArray(logs[d]?.exercises) && logs[d].exercises.length > 0)
+            .filter(d => d < target && root._toArray(logs[d]?.exercises).length > 0)
             .sort()
         if (prevDates.length === 0) {
             root.statusMessage = "No previous session to copy"
@@ -897,14 +1009,25 @@ Item {
         }
         const srcDay = logs[prevDates[prevDates.length - 1]]
         const baseStamp = Date.now()
-        const clonedExercises = srcDay.exercises.map((ex, idx) => {
+        let nextSeq = Math.max(1, Number(root.state?.nextSeq) || 1)
+        const ssRemap = ({})
+        const clonedExercises = root._toArray(srcDay.exercises).map((ex, idx) => {
             const copy = Object.assign({}, ex, {
                 id: "ex-" + String(baseStamp + idx) + "-" + String(Math.floor(Math.random() * 1000000)),
                 completedSets: 0,
                 completed: false,
                 completedAt: ""
             })
-            if (Array.isArray(ex.setLogs)) {
+            if (ex.supersetId) {
+                const rawSs = String(ex.supersetId)
+                if (!ssRemap[rawSs])
+                    ssRemap[rawSs] = "ss-" + String(nextSeq++)
+                copy.supersetId = ssRemap[rawSs]
+            } else {
+                delete copy.supersetId
+            }
+            const rawSetLogs = root._toArray(ex.setLogs)
+            if (rawSetLogs.length > 0) {
                 copy.setLogs = ex.setLogs.map(s => Object.assign({}, s, {
                     done: false,
                     completedAt: ""
@@ -915,11 +1038,23 @@ Item {
             return copy
         })
         const nextDays = Object.assign({}, logs)
-        const curDay = Object.assign({}, logs[target] || {})
+        const prevTargetDay = logs[target]
+        const targetWasEmpty = !prevTargetDay || root._toArray(prevTargetDay.exercises).length === 0
+        const curDay = Object.assign({}, prevTargetDay || {})
+        if (targetWasEmpty) {
+            if (srcDay.routine)
+                curDay.routine = srcDay.routine
+            if (srcDay.title)
+                curDay.title = srcDay.title
+            if (srcDay.sessionNote && !curDay.sessionNote)
+                curDay.sessionNote = srcDay.sessionNote
+        }
         curDay.exercises = clonedExercises
         delete curDay.plannerDetached
         nextDays[target] = curDay
-        const nextState = Object.assign({}, root.state, { days: nextDays })
+        const nextState = Object.assign({}, root.state, { days: nextDays, nextSeq: nextSeq })
+        root.activeNextExerciseId = ""
+        root.activeNextSetIndex = -1
         root.statusMessage = "Copied session from " + prevDates[prevDates.length - 1]
         root._commitState(nextState, target)
         root._schedulePlannerSync(target)
@@ -961,6 +1096,8 @@ Item {
 
     function selectDate(dateStr: string): void {
         root.selectedDate = Engine.formatDateStr(dateStr)
+        root.activeNextExerciseId = ""
+        root.activeNextSetIndex = -1
         root.statusMessage = ""
         root.errorMessage = ""
     }
@@ -978,6 +1115,8 @@ Item {
     function applyTemplate(routineKey: string, replaceExisting = false): void {
         let next = Engine.applyRoutineTemplate(root.state, root.selectedDate, routineKey, replaceExisting)
         next = Engine.updateDayMetadata(next, root.selectedDate, { plannerDetached: false })
+        root.activeNextExerciseId = ""
+        root.activeNextSetIndex = -1
         root._commitState(next, root.selectedDate)
         root._schedulePlannerSync(root.selectedDate)
     }
@@ -994,9 +1133,10 @@ Item {
     }
 
     function addExercisesBatch(specs): int {
-        if (!Array.isArray(specs) || specs.length === 0)
+        const arr = root._toArray(specs)
+        if (arr.length === 0)
             return 0
-        const res = Engine.addExercisesBatch(root.state, root.selectedDate, specs)
+        const res = Engine.addExercisesBatch(root.state, root.selectedDate, arr)
         if (!res || res.addedCount <= 0)
             return 0
         const next = Engine.updateDayMetadata(res.state, root.selectedDate, { plannerDetached: false })
@@ -1021,28 +1161,62 @@ Item {
     function toggleExerciseForDate(dateStr: string, exerciseId: string): void {
         const target = String(dateStr || "").trim() || root.selectedDate
         const next = Engine.toggleExercise(root.state, target, exerciseId, new Date().toISOString())
+        if (root.activeNextExerciseId === exerciseId) {
+            root.activeNextExerciseId = ""
+            root.activeNextSetIndex = -1
+        }
         root._commitState(next, target)
         root._schedulePlannerSync(target)
     }
 
+    function _applyPostSetAction(nextState, exerciseId: string, completedSetIdx: int): void {
+        const dayInfo = Engine.computeDaySummary(nextState, root.selectedDate)
+        const act = Engine.resolvePostSetAction(dayInfo, exerciseId, completedSetIdx)
+        if (!act || act.action === "none")
+            return
+        root.activeNextExerciseId = String(act.nextExerciseId || "")
+        root.activeNextSetIndex = Number.isFinite(Number(act.nextSetIndex)) ? Number(act.nextSetIndex) : -1
+        if (act.statusMessage && act.statusMessage.length > 0) {
+            root.statusMessage = act.statusMessage
+        } else if (root.statusMessage.indexOf("Drop set next") === 0 || root.statusMessage.indexOf("Superset ") === 0) {
+            root.statusMessage = ""
+        }
+        if ((act.action === "dropset" || act.action === "superset_next") && root.restRunning)
+            root.stopRestTimer()
+        if (act.action === "superset_next" && act.nextExerciseId && act.nextExerciseId !== exerciseId)
+            root.focusExerciseRequested(act.nextExerciseId)
+        if (act.startRest && act.restSec > 0 && (root.preferences?.autoStartRestOnSet ?? true) && root.presentationActive)
+            root.startRestTimer(act.restSec, act.restLabel || "")
+    }
+
     function stepExerciseSets(exerciseId: string, delta: int): void {
+        const beforeEx = (root.dayPlan?.exercises ?? []).find(item => item && item.id === exerciseId)
+        const prevCompleted = Number(beforeEx?.completedSets ?? 0)
         const next = Engine.stepCompletedSets(root.state, root.selectedDate, exerciseId, delta, new Date().toISOString())
         root._commitState(next, root.selectedDate)
         root._schedulePlannerSync(root.selectedDate)
-        if (delta > 0 && (root.preferences?.autoStartRestOnSet ?? true) && root.presentationActive) {
-            const ex = (root.dayPlan?.exercises ?? []).find(item => item.id === exerciseId)
-            if (ex && !ex.completed)
-                root.startRestTimer(ex.restSec, ex.name)
+        if (delta > 0) {
+            const afterEx = (root.dayPlan?.exercises ?? []).find(item => item && item.id === exerciseId)
+            const newCompleted = Number(afterEx?.completedSets ?? 0)
+            if (afterEx && newCompleted > prevCompleted)
+                root._applyPostSetAction(next, exerciseId, Math.max(0, newCompleted - 1))
+        } else if (delta < 0) {
+            root.activeNextExerciseId = ""
+            root.activeNextSetIndex = -1
         }
     }
 
-    function toggleExerciseSetLog(exerciseId: string, setIndex: int): void {
-        const next = Engine.toggleExerciseSetLog(root.state, root.selectedDate, exerciseId, setIndex, new Date().toISOString())
+    function toggleExerciseSetLog(exerciseId: string, setIndex: int, pendingPatch = null): void {
+        const next = Engine.toggleExerciseSetLog(root.state, root.selectedDate, exerciseId, setIndex, new Date().toISOString(), pendingPatch)
         root._commitState(next, root.selectedDate)
         root._schedulePlannerSync(root.selectedDate)
         const ex = (Engine.computeDaySummary(next, root.selectedDate).exercises || []).find(item => item.id === exerciseId)
-        if (ex && ex.setLogs?.[setIndex]?.done && !ex.completed && (root.preferences?.autoStartRestOnSet ?? true) && root.presentationActive)
-            root.startRestTimer(ex.restSec, ex.name)
+        if (ex && ex.setLogs?.[setIndex]?.done) {
+            root._applyPostSetAction(next, exerciseId, setIndex)
+        } else {
+            root.activeNextExerciseId = ""
+            root.activeNextSetIndex = -1
+        }
     }
 
     function updateExerciseSetLog(exerciseId: string, setIndex: int, patch): void {
@@ -1051,24 +1225,107 @@ Item {
         root._schedulePlannerSync(root.selectedDate)
     }
 
+    function toggleExerciseSetType(exerciseId: string, setIndex: int, pendingPatch = null): void {
+        const next = Engine.toggleExerciseSetType(root.state, root.selectedDate, exerciseId, setIndex, pendingPatch)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+    }
+
+    function addExerciseSet(exerciseId: string, setType = "normal", afterIdx = -1): void {
+        const afterArg = (afterIdx !== undefined && afterIdx !== null && Number(afterIdx) >= 0) ? Number(afterIdx) : undefined
+        const next = Engine.addExerciseSet(root.state, root.selectedDate, exerciseId, setType, afterArg)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+    }
+
+    function removeExerciseSet(exerciseId: string, setIndex = -1): void {
+        const idxArg = (setIndex !== undefined && setIndex !== null && Number(setIndex) >= 0) ? Number(setIndex) : undefined
+        const next = Engine.removeExerciseSet(root.state, root.selectedDate, exerciseId, idxArg)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+    }
+
+    function applyLastPerformanceToExercise(exerciseId: string): bool {
+        const ex = (root.dayPlan?.exercises ?? []).find(item => item && item.id === exerciseId)
+        if (!ex)
+            return false
+        const lastPerf = root.lastPerformanceForExercise(ex.name)
+        if (!lastPerf)
+            return false
+        const next = Engine.applyLastPerformanceToExercise(root.state, root.selectedDate, exerciseId)
+        root.statusMessage = HostServices.Translation.tr("Applied last session (%1)").arg(String(lastPerf.date || "").slice(5))
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return true
+    }
+
+    function linkSuperset(exerciseIds): bool {
+        const rawIds = root._toArray(exerciseIds)
+        const unique = []
+        for (let i = 0; i < rawIds.length; i++) {
+            const cid = String(rawIds[i] ?? "").trim()
+            if (cid.length > 0 && unique.indexOf(cid) === -1)
+                unique.push(cid)
+        }
+        if (unique.length < 2)
+            return false
+        const next = Engine.linkSuperset(root.state, root.selectedDate, unique)
+        root.statusMessage = HostServices.Translation.tr("Linked %1 exercises as Superset").arg(unique.length)
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return true
+    }
+
+    function unlinkSuperset(idOrIds): bool {
+        const isStr = typeof idOrIds === "string"
+        const arg = isStr ? idOrIds.trim() : root._toArray(idOrIds)
+        if ((isStr && arg.length === 0) || (!isStr && arg.length === 0))
+            return false
+        const next = Engine.unlinkSuperset(root.state, root.selectedDate, arg)
+        root.statusMessage = HostServices.Translation.tr("Unlinked Superset")
+        root._commitState(next, root.selectedDate)
+        root._schedulePlannerSync(root.selectedDate)
+        return true
+    }
+
+    function getSetDisplayLabel(ex, setIndex: int): string {
+        return Engine.getSetDisplayLabel(ex, setIndex)
+    }
+
+    function hasDropSet(ex): bool {
+        return Engine.hasDropSet(ex)
+    }
+
+    function suggestDropWeight(prevWeight: real): real {
+        return Engine.suggestDropWeight(prevWeight)
+    }
+
+    function lastPerformanceForExercise(exerciseName: string): var {
+        const key = Engine.normalizeExerciseLookupKey(exerciseName)
+        if (!key)
+            return null
+        return root.dayLastPerformanceMap?.[key] ?? null
+    }
+
     function logWorkoutToTodayJournal(): bool {
         root.statusMessage = ""
         const nx = HostServices.AlisIntergration?.nexus ?? HostServices.AlisIntergration?.session?.nexus ?? null
         if (!nx || typeof nx.appendToDailyJournal !== "function") {
-            root.errorMessage = Translation.tr("Enable Alis Nexus in Settings → Integrations first")
+            root.errorMessage = HostServices.Translation.tr("Enable Alis Nexus in Settings → Integrations first")
             return false
         }
         if (!nx.vaultConfigured) {
-            root.errorMessage = Translation.tr("Configure a Nexus vault path before logging to your journal")
+            root.errorMessage = HostServices.Translation.tr("Configure a Nexus vault path before logging to your journal")
             return false
         }
         const targetDate = Engine.formatDateStr(root.selectedDate || root.todayStr)
         const info = Engine.computeDaySummary(root.state, targetDate)
         if (!info || info.exercises.length === 0) {
-            root.errorMessage = Translation.tr("Add at least one exercise before logging to today's journal")
+            root.errorMessage = HostServices.Translation.tr("Add at least one exercise before logging to today's journal")
             return false
         }
         const unit = String(root.preferences?.weightUnit ?? "kg")
+        const ssMeta = Engine.computeSupersetMeta(info.exercises)
         const lines = [
             "## Workout · " + String(info.title || "Session") + " (" + info.completedExercises + "/" + info.totalExercises + " done)",
             ""
@@ -1076,18 +1333,45 @@ Item {
         for (let i = 0; i < info.exercises.length; i++) {
             const ex = info.exercises[i]
             const mark = ex.completed ? "x" : " "
+            const ss = ssMeta[String(ex.id)]
+            const ssPrefix = ss ? ("[SS " + ss.code + "] ") : ""
+            const durText = ex.durationSec > 0
+                ? (ex.durationSec < 60
+                    ? (ex.durationSec + "s")
+                    : (ex.durationSec % 60 === 0
+                        ? (Math.round(ex.durationSec / 60) + " min")
+                        : (Math.floor(ex.durationSec / 60) + "m " + (ex.durationSec % 60) + "s")))
+                : ""
             let detail = ex.durationSec > 0
-                ? (ex.sets + " × " + Math.max(1, Math.round(ex.durationSec / 60)) + " min")
+                ? (ex.sets + " × " + durText)
                 : (ex.sets + " × " + ex.reps)
-            if (ex.weight > 0) {
+            let effectiveWeight = Number(ex.weight) || 0
+            const exSetLogs = root._toArray(ex.setLogs)
+            if (effectiveWeight <= 0 && exSetLogs.length > 0) {
+                for (let s = 0; s < exSetLogs.length; s++) {
+                    const sw = Number(exSetLogs[s]?.weight) || 0
+                    if (sw > effectiveWeight)
+                        effectiveWeight = sw
+                }
+            }
+            if (effectiveWeight > 0) {
                 const exUnit = String(ex.weightUnit || "kg").toLowerCase() === "lb" ? "lb" : "kg"
-                const exKg = exUnit === "lb" ? (Number(ex.weight) * 0.45359237) : Number(ex.weight)
+                const exKg = exUnit === "lb" ? (effectiveWeight * 0.45359237) : effectiveWeight
                 const displayWeight = exUnit === unit
-                    ? Number(ex.weight)
+                    ? effectiveWeight
                     : (unit === "lb" ? Math.round(exKg * 2.20462262) : Math.round(exKg * 10) / 10)
                 detail += " @ " + displayWeight + " " + unit
             }
-            lines.push("- [" + mark + "] " + ex.name + " (" + detail + ")")
+            if (Engine.hasDropSet(ex)) {
+                const dropParts = []
+                for (let d = 0; d < ex.setLogs.length; d++) {
+                    const sl = ex.setLogs[d]
+                    if (sl && Engine.normalizeSetType(sl.setType) === "dropset")
+                        dropParts.push(Engine.getSetDisplayLabel(ex, d) + ":" + (Number(sl.weight) > 0 ? (sl.weight + String(ex.weightUnit || unit)) : "BW") + "×" + sl.reps)
+                }
+                detail += dropParts.length > 0 ? (" · Drop [" + dropParts.join(", ") + "]") : " · Drop"
+            }
+            lines.push("- [" + mark + "] " + ssPrefix + ex.name + " (" + detail + ")")
         }
         if (info.volumeKg > 0) {
             const volText = unit === "lb"
@@ -1098,29 +1382,29 @@ Item {
         if (info.sessionNote && String(info.sessionNote).trim().length > 0)
             lines.push("", "> " + String(info.sessionNote).trim())
         if (!nx.appendToDailyJournal(lines.join("\n"), targetDate, "workout-log")) {
-            root.errorMessage = Translation.tr("Could not append workout to today's Nexus journal")
+            root.errorMessage = HostServices.Translation.tr("Could not append workout to today's Nexus journal")
             return false
         }
         root.errorMessage = ""
-        root.statusMessage = Translation.tr("Logged workout to Nexus daily journal (%1)").arg(targetDate)
+        root.statusMessage = HostServices.Translation.tr("Logged workout to Nexus daily journal (%1)").arg(targetDate)
         return true
     }
 
     function saveCurrentDayAsTemplate(label: string): bool {
         const res = Engine.saveCustomTemplate(root.state, label, root.selectedDate)
         if (!res.template) {
-            root.errorMessage = Translation.tr("Add at least one exercise before saving a template")
+            root.errorMessage = HostServices.Translation.tr("Add at least one exercise before saving a template")
             return false
         }
         root.errorMessage = ""
-        root.statusMessage = Translation.tr("Saved routine template: %1").arg(res.template.label)
+        root.statusMessage = HostServices.Translation.tr("Saved routine template: %1").arg(res.template.label)
         root._commitState(res.state, "", false)
         return true
     }
 
     function deleteCustomTemplate(templateId: string): bool {
         const next = Engine.deleteCustomTemplate(root.state, templateId)
-        root.statusMessage = Translation.tr("Removed custom template")
+        root.statusMessage = HostServices.Translation.tr("Removed custom template")
         root._commitState(next, "", false)
         return true
     }
@@ -1174,16 +1458,25 @@ Item {
 
     function removeExercise(exerciseId: string): void {
         const next = Engine.removeExercise(root.state, root.selectedDate, exerciseId)
+        if (root.activeNextExerciseId === exerciseId) {
+            root.activeNextExerciseId = ""
+            root.activeNextSetIndex = -1
+        }
         root._commitState(next, root.selectedDate)
         root._schedulePlannerSync(root.selectedDate)
     }
 
     function removeExercises(exerciseIds): int {
-        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        const arr = root._toArray(exerciseIds)
+        if (arr.length === 0)
             return 0
-        const res = Engine.removeExercises(root.state, root.selectedDate, exerciseIds)
+        const res = Engine.removeExercises(root.state, root.selectedDate, arr)
         if (!res || res.removedCount <= 0)
             return 0
+        if (arr.indexOf(root.activeNextExerciseId) !== -1) {
+            root.activeNextExerciseId = ""
+            root.activeNextSetIndex = -1
+        }
         root.statusMessage = res.removedCount === 1
             ? HostServices.Translation.tr("Removed 1 exercise")
             : HostServices.Translation.tr("Removed %1 exercises").arg(res.removedCount)
@@ -1193,9 +1486,10 @@ Item {
     }
 
     function setExercisesCompleted(exerciseIds, completed: bool): int {
-        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        const arr = root._toArray(exerciseIds)
+        if (arr.length === 0)
             return 0
-        const res = Engine.setExercisesCompleted(root.state, root.selectedDate, exerciseIds, completed, new Date().toISOString())
+        const res = Engine.setExercisesCompleted(root.state, root.selectedDate, arr, completed, new Date().toISOString())
         if (!res || res.updatedCount <= 0)
             return 0
         root.statusMessage = completed
@@ -1213,9 +1507,10 @@ Item {
     }
 
     function reorderExercises(exerciseIds, insertIndex: int): bool {
-        if (!Array.isArray(exerciseIds) || exerciseIds.length === 0)
+        const arr = root._toArray(exerciseIds)
+        if (arr.length === 0)
             return false
-        const res = Engine.reorderExercises(root.state, root.selectedDate, exerciseIds, insertIndex)
+        const res = Engine.reorderExercises(root.state, root.selectedDate, arr, insertIndex)
         if (!res || !res.moved)
             return false
         root._commitState(res.state)
@@ -1247,8 +1542,16 @@ Item {
 
     // ── Rest Timer Controls (Synced with Timer Edgebar / TimerService) ──
 
-    function startRestTimer(seconds = 0, exerciseName = ""): void {
-        const total = Math.max(5, Math.min(600, Math.round(Number(seconds) || root.state.preferences?.defaultRestSeconds || 90)))
+    function startRestTimer(seconds = -1, exerciseName = ""): void {
+        const raw = Number(seconds)
+        if (Number.isFinite(raw) && raw === 0) {
+            root.statusMessage = HostServices.Translation.tr("No rest configured for this exercise")
+            return
+        }
+        const resolved = (Number.isFinite(raw) && raw > 0)
+            ? raw
+            : (root.state.preferences?.defaultRestSeconds || 90)
+        const total = Math.max(5, Math.min(600, Math.round(resolved)))
         root._lastRestTotalSec = total
         root._lastRestExerciseName = String(exerciseName ?? "").trim()
         if (root._timerService && typeof root._timerService.startCountdown === "function") {
@@ -1280,7 +1583,13 @@ Item {
         if (delta === 0)
             return
         if (root._countdownActiveOnService && root._timerService) {
-            const nextLeft = Math.max(5, Math.min(600, Math.round(root.restRemainingSec + delta)))
+            const rawNext = Math.round(root.restRemainingSec + delta)
+            if (rawNext <= 0) {
+                root.stopRestTimer()
+                root.statusMessage = HostServices.Translation.tr("Rest timer finished")
+                return
+            }
+            const nextLeft = Math.min(600, rawNext)
             const label = root.restExerciseName || root._lastRestExerciseName
             root._lastRestTotalSec = Math.max(root._lastRestTotalSec, nextLeft)
             if (typeof root._timerService.startCountdown === "function") {
@@ -1297,8 +1606,8 @@ Item {
     // ── Nexus Exercise Catalog & Detail Helpers ──
 
     function _maybeScanVaultExercises(): void {
-        const nxList = root._nexusService?.collections?.exercises
-        if (Array.isArray(nxList) && nxList.length > 0)
+        const nxList = root._toArray(root._nexusService?.collections?.exercises)
+        if (nxList.length > 0)
             return
         const vault = root.configuredVaultPath
         if (!vault.length || !root.helperScriptPath.length)
@@ -1316,10 +1625,26 @@ Item {
         vaultExercisesScanProc.running = true
     }
 
-    function searchExercises(query: string): var {
+    readonly property var _searchCatalogIndex: {
         void root.revision
-        void root.nexusExercises
-        return Engine.searchExercisesCatalog(query, root.nexusExercises, root.state, 20)
+        return Engine.buildSearchCatalogIndex(root.nexusExercises, root.state)
+    }
+
+    function searchExercises(query: string): var {
+        return Engine.searchExercisesCatalog(query, root.nexusExercises, root.state, 20, root._searchCatalogIndex)
+    }
+
+    function _effectiveNexusRelPath(ex, matched): string {
+        const rawRel = String(ex?.nexusRelPath || "").trim()
+        if (rawRel.length > 0) {
+            const stem = rawRel.replace(/^.*\//, "").replace(/\.md$/i, "").replace(/_/g, " ")
+            const exName = String(ex?.name || ex?.title || "").trim()
+            const cachedRaw = root._exerciseDetailCache[rawRel] ?? null
+            const titleHint = String(cachedRaw?.name || stem)
+            if (!exName.length || Engine.isLinkedNexusNoteCompatible(exName, titleHint))
+                return rawRel
+        }
+        return String(matched?.relPath || "").trim()
     }
 
     function resolveExerciseMetadata(ex): var {
@@ -1328,34 +1653,38 @@ Item {
         if (!ex)
             return null
         const matched = Engine.matchNexusExercise(ex, root.nexusExercises)
-        const relPath = String(ex.nexusRelPath || matched?.relPath || "").trim()
+        const builtin = Engine.lookupBuiltinExerciseMetadata(ex)
+        const relPath = root._effectiveNexusRelPath(ex, matched)
         const cached = relPath ? (root._exerciseDetailCache[relPath] ?? null) : null
         const basePrimary = Engine.normalizeStringList(
-            (cached?.primaryMuscles?.length ?? 0) > 0 ? cached.primaryMuscles
-            : ((ex.primaryMuscles?.length ?? 0) > 0 ? ex.primaryMuscles : matched?.muscleGroup)
+            (ex.primaryMuscles?.length ?? 0) > 0 ? ex.primaryMuscles
+            : ((cached?.primaryMuscles?.length ?? 0) > 0 ? cached.primaryMuscles
+            : ((matched?.primaryMuscles?.length ?? 0) > 0 ? matched.primaryMuscles
+            : ((matched?.muscleGroup?.length ?? 0) > 0 ? matched.muscleGroup : builtin?.primaryMuscles)))
         )
         const baseSecondary = Engine.normalizeStringList(
-            (cached?.secondaryMuscles?.length ?? 0) > 0 ? cached.secondaryMuscles
-            : ((ex.secondaryMuscles?.length ?? 0) > 0 ? ex.secondaryMuscles : matched?.secondaryMuscles)
+            (ex.secondaryMuscles?.length ?? 0) > 0 ? ex.secondaryMuscles
+            : ((cached?.secondaryMuscles?.length ?? 0) > 0 ? cached.secondaryMuscles
+            : ((matched?.secondaryMuscles?.length ?? 0) > 0 ? matched.secondaryMuscles : builtin?.secondaryMuscles))
         )
         const primary = basePrimary.length > 0 ? basePrimary : Engine.fallbackMusclesForCategory(ex.category)
         const previewUrl = String(matched?.posterUrl || cached?.previewUrl || ex.previewUrl || "")
         const animationUrl = String(matched?.featuredImageUrl || cached?.animationUrl || ex.animationUrl || "")
         return {
-            name: String(cached?.name || ex.name || matched?.title || ""),
+            name: String(ex.name || cached?.name || matched?.title || ""),
             category: String(ex.category || cached?.category || matched?.category || "chest"),
             nexusRelPath: relPath,
-            isLinkedToNexus: Boolean(relPath.length > 0 && (matched !== null || cached !== null || String(ex.nexusRelPath || "").length > 0)),
+            isLinkedToNexus: Boolean(relPath.length > 0),
             primaryMuscles: primary,
             secondaryMuscles: baseSecondary,
-            equipment: String(cached?.equipment || ex.equipment || matched?.equipment || ""),
-            level: String(cached?.level || ex.level || matched?.level || ""),
-            force: String(cached?.force || ex.force || matched?.force || ""),
-            mechanic: String(cached?.mechanic || ex.mechanic || matched?.mechanic || ""),
+            equipment: String(ex.equipment || builtin?.equipment || cached?.equipment || matched?.equipment || ""),
+            level: String(ex.level || cached?.level || matched?.level || builtin?.level || ""),
+            force: String(ex.force || cached?.force || matched?.force || builtin?.force || ""),
+            mechanic: String(ex.mechanic || cached?.mechanic || matched?.mechanic || builtin?.mechanic || ""),
             previewUrl: previewUrl,
             animationUrl: animationUrl,
-            steps: Array.isArray(cached?.steps) ? cached.steps : [],
-            tips: Array.isArray(cached?.tips) ? cached.tips : [],
+            steps: root._toArray(cached?.steps),
+            tips: root._toArray(cached?.tips),
             loading: Boolean(relPath.length > 0 && root._loadingDetailRelPath === relPath && !cached),
             error: String(cached?.error || "")
         }
@@ -1388,7 +1717,7 @@ Item {
         if (!ex)
             return
         const matched = Engine.matchNexusExercise(ex, root.nexusExercises)
-        const relPath = String(ex.nexusRelPath || matched?.relPath || "").trim()
+        const relPath = root._effectiveNexusRelPath(ex, matched)
         if (relPath.length > 0)
             root._startDetailFetch(relPath)
         else
@@ -1453,8 +1782,7 @@ Item {
             return false
         }
 
-        const nextState = Engine.cloneState(root.state)
-        const checkinId = "bc-" + String(nextState.nextSeq++)
+        const checkinId = "bc-" + String(Math.max(1, Number(root.state?.nextSeq) || 1))
         root._pendingPhotoRequest = {
             checkinId: checkinId,
             dateStr: targetDate,
@@ -1517,19 +1845,11 @@ Item {
         root._lastSyncedJournalWeight = roundedStr
         try {
             const ciObj = Persistent.states?.aquaCheckIn ?? null
-            const prevWeight = ciObj ? String(ciObj.weight ?? "") : ""
-            const prevDate = ciObj ? String(ciObj.date ?? "") : ""
             if (ciObj) {
                 ciObj.date = root.todayStr
                 ciObj.weight = roundedStr
             }
-            // Setting aquaCheckIn.weight fires NexusService._onCompanionCheckInChanged when scan is warm;
-            // only call syncCompanionCheckIn directly when that handler will not emit it.
-            const nexusWarm = root._nexusService
-                && Number(root._nexusService._lastScanDoneMs || 0) > 0
-                && String(root._nexusService._loadedVaultPath || "") === String(root._nexusService.configuredVaultPath || "")
-            const handlerWillFire = Boolean(ciObj) && nexusWarm && (prevWeight !== roundedStr || prevDate !== root.todayStr)
-            if (!handlerWillFire && root._nexusService && typeof root._nexusService.syncCompanionCheckIn === "function")
+            if (root._nexusService && typeof root._nexusService.syncCompanionCheckIn === "function")
                 root._nexusService.syncCompanionCheckIn(dk, undefined, undefined, roundedStr)
         } finally {
             root._syncingJournalWeight = false
@@ -1554,9 +1874,14 @@ Item {
         if (!Number.isFinite(w) || w < 20 || w > 300)
             return
         const wRounded = Math.round(w * 10) / 10
-        const list = Array.isArray(root.state?.bodyCheckins) ? root.state.bodyCheckins : []
+        const list = root._toArray(root.state?.bodyCheckins)
         const todayList = list.filter(bc => bc && bc.date === dk && Number(bc.weightKg) > 0)
         if (todayList.length > 0 && Math.abs(Number(todayList[0].weightKg) - wRounded) < 0.05)
+            return
+        // Guard against stale async journal write echoes from an earlier check-in on the same day
+        if (todayList.some(bc => Math.abs(Number(bc.weightKg) - wRounded) < 0.05)
+                && root._lastSyncedJournalWeight.length > 0
+                && Math.abs(Number(root._lastSyncedJournalWeight) - Number(todayList[0]?.weightKg || 0)) < 0.05)
             return
         root._syncingJournalWeight = true
         try {
@@ -1654,10 +1979,10 @@ Item {
             const dayInfo = Engine.computeDaySummary(root.state, dk)
             const evId = Number(dayInfo?.plannerEventId) || 0
             if (dayInfo && dayInfo.exercises.length > 0) {
-                root.syncDayToWeeklyPlanner(dk, true)
+                root.syncDayToWeeklyPlanner(dk, true, true)
             } else if (evId > 0) {
-                if (Array.isArray(HostServices.Events.list)
-                        && HostServices.Events.list.some(ev => Number(ev?.id) === evId)) {
+                const evListNow = root._toArray(HostServices.Events.list)
+                if (evListNow.some(ev => Number(ev?.id) === evId)) {
                     root._syncingPlanner = true
                     try {
                         HostServices.Events.removeEvent(evId)
@@ -1730,7 +2055,7 @@ Item {
         root._initialPlannerReconciled = true
         if ((root.preferences?.autoSyncPlanner ?? true) === false)
             return
-        const evList = Array.isArray(HostServices.Events.list) ? HostServices.Events.list : []
+        const evList = root._toArray(HostServices.Events.list)
         for (let i = 0; i < evList.length; i++) {
             const ev = evList[i]
             if (Engine.isWorkoutPlannerEvent(ev))
@@ -1746,7 +2071,7 @@ Item {
     }
 
     function importPlannerWorkout(workoutItem): bool {
-        const parsed = (workoutItem && Array.isArray(workoutItem.exercises))
+        const parsed = (workoutItem && workoutItem.exercises !== undefined && workoutItem.exercises !== null && typeof workoutItem.exercises.length === "number")
             ? workoutItem
             : Engine.parsePlannerWorkoutEvent(workoutItem)
         if (!parsed)
@@ -1758,9 +2083,10 @@ Item {
         return true
     }
 
-    function syncDayToWeeklyPlanner(dateStr = "", skipUndo = false): int {
+    function syncDayToWeeklyPlanner(dateStr = "", skipUndo = false, silent = false): int {
         if (!HostServices.Events?.ready) {
-            root.errorMessage = "Weekly Planner store is not ready yet"
+            if (!silent)
+                root.errorMessage = "Weekly Planner store is not ready yet"
             return 0
         }
         const targetDate = Engine.formatDateStr(dateStr || root.selectedDate)
@@ -1770,11 +2096,12 @@ Item {
         const payload = Engine.buildPlannerEventPayload(root.state, targetDate)
         let eventId = Number(payload.plannerEventId) || 0
 
-        let existingEv = (eventId > 0 && Array.isArray(HostServices.Events.list))
-            ? HostServices.Events.list.find(ev => Number(ev?.id) === eventId)
+        const eventsList = root._toArray(HostServices.Events.list)
+        let existingEv = (eventId > 0 && eventsList.length > 0)
+            ? eventsList.find(ev => Number(ev?.id) === eventId)
             : null
-        if (!existingEv && Array.isArray(HostServices.Events.list)) {
-            existingEv = HostServices.Events.list.find(ev =>
+        if (!existingEv && eventsList.length > 0) {
+            existingEv = eventsList.find(ev =>
                 Engine.isWorkoutPlannerEvent(ev)
                 && Engine.formatDateStr(ev.startDate || ev.dateTime) === targetDate
             ) ?? null
@@ -1830,7 +2157,8 @@ Item {
                 const next = Engine.updateDayMetadata(root.state, targetDate, { plannerEventId: eventId, plannerDetached: false })
                 root._commitState(next, "", skipUndo)
             }
-            root.statusMessage = "Updated workout block in Weekly Planner"
+            if (!silent)
+                root.statusMessage = "Updated workout block in Weekly Planner"
             root._plannerTrigger++
             return eventId
         }
@@ -1861,7 +2189,8 @@ Item {
         if (created && Number(created.id) > 0) {
             eventId = Number(created.id)
             const next = Engine.updateDayMetadata(root.state, targetDate, { plannerEventId: eventId, plannerDetached: false })
-            root.statusMessage = "Scheduled workout in Weekly Planner"
+            if (!silent)
+                root.statusMessage = "Scheduled workout in Weekly Planner"
             root._commitState(next, "", skipUndo)
             root._plannerTrigger++
             return eventId
@@ -1899,6 +2228,7 @@ Item {
     function openDashboardTracker(dateStr = ""): void {
         if (dateStr && String(dateStr).trim().length > 0)
             root.selectDate(dateStr)
+        GlobalStates.dashboardSelectionRestored = true
         GlobalStates.dashboardPageId = "exercisesTracker"
         GlobalStates.dashboardOpen = true
     }
@@ -1972,6 +2302,7 @@ Item {
         photoImportFlushTimer.stop()
         detailFlushTimer.stop()
         photosDirResolveFlushTimer.stop()
+        journalWeightSyncTimer.stop()
         root._runPendingPlannerSyncs()
         if (saveDebounceTimer.running || root._savePending) {
             saveDebounceTimer.stop()

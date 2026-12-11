@@ -885,6 +885,27 @@ class SkeletonPoser:
         fa = (b[f"forearm.{side}"].head_local - b[f"forearm_twist.{side}"].tail_local).length
         return ua + fa
 
+    def full_arm_reach(self, side: str = "L") -> float:
+        """Exact L1+L2 shoulder-to-palm reach used by solve_arm_ik."""
+        b = self.arm_obj.data.bones
+        l1 = (b[f"upper_arm.{side}"].tail_local - b[f"upper_arm.{side}"].head_local).length + (
+            b[f"upper_arm_twist.{side}"].tail_local - b[f"upper_arm_twist.{side}"].head_local
+        ).length
+        l2 = (
+            (b[f"forearm.{side}"].tail_local - b[f"forearm.{side}"].head_local).length
+            + (b[f"forearm_twist.{side}"].tail_local - b[f"forearm_twist.{side}"].head_local).length
+            + 0.55 * (b[f"hand.{side}"].tail_local - b[f"hand.{side}"].head_local).length
+        )
+        return l1 + l2
+
+    def full_leg_reach(self, side: str = "L") -> float:
+        """Exact L1+L2 hip-to-ankle reach used by solve_leg_ik."""
+        b = self.arm_obj.data.bones
+        return (
+            (b[f"thigh.{side}"].tail_local - b[f"thigh.{side}"].head_local).length
+            + (b[f"shin.{side}"].tail_local - b[f"shin.{side}"].head_local).length
+        )
+
     def forearm_len(self, side: str = "L") -> float:
         b = self.arm_obj.data.bones
         return (b[f"forearm.{side}"].head_local - b[f"forearm_twist.{side}"].tail_local).length
@@ -935,11 +956,16 @@ class SkeletonPoser:
         head_pitch: float | None = None,
         spine_twist_deg: float = 0.0,
         pelvis_roll: float = 0.0,
+        head_yaw_deg: float = 0.0,
+        head_roll_deg: float = 0.0,
+        axial_twist: bool = False,
     ) -> None:
         """Pose pelvis -> spine_lower -> spine_upper -> chest -> neck -> head cleanly.
 
         Pitch > 0 pitches forward toward -Y (flexion/hinge/plank); pitch < 0 reclines toward +Y
         (-90 = flat supine on bench). Yaw rotates whole body around world +Z (-90 = face -X).
+        When axial_twist=True, spine_twist_deg rotates intrinsically around the pitched spine axis
+        (pure left/right oblique rotation without sideways tilt when reclined or hinged).
         """
         if spine_lo_pitch is None:
             spine_lo_pitch = pelvis_pitch
@@ -958,11 +984,14 @@ class SkeletonPoser:
             ("spine_lower", spine_lo_pitch, spine_twist_deg * 0.25, pelvis_roll * 0.5),
             ("spine_upper", spine_hi_pitch, spine_twist_deg * 0.65, 0.0),
             ("chest", chest_pitch, spine_twist_deg, 0.0),
-            ("neck", neck_pitch, spine_twist_deg * 0.90, 0.0),
-            ("head", head_pitch, spine_twist_deg * 0.80, 0.0),
+            ("neck", neck_pitch, spine_twist_deg * 0.90 + head_yaw_deg * 0.35, head_roll_deg * 0.35),
+            ("head", head_pitch, spine_twist_deg * 0.80 + head_yaw_deg, head_roll_deg),
         )
         for bname, pitch, tw, roll in segs:
-            q_seg = q_yaw @ _qz(tw) @ _qx(pitch) @ _qy(roll)
+            if axial_twist:
+                q_seg = q_yaw @ _qx(pitch) @ _qy(roll) @ _qz(tw)
+            else:
+                q_seg = q_yaw @ _qz(tw) @ _qx(pitch) @ _qy(roll)
             aim = q_seg @ Vector((0.0, 0.0, 1.0))
             fwd = q_seg @ Vector((0.0, -1.0, 0.0))
             self.set_bone_aim(bname, aim, fwd)
@@ -1276,6 +1305,7 @@ class SkeletonPoser:
         foot_dir_world: Vector | None = None,
         toe_dir_world: Vector | None = None,
         foot_up_world: Vector = Vector((0.0, 0.0, 1.0)),
+        preserve_foot_pitch: bool = False,
     ) -> None:
         """Analytical 2-bone leg IK planting ankle cleanly with physiological knee tracking & toe bend."""
         self.sync_deps()
@@ -1329,8 +1359,9 @@ class SkeletonPoser:
             f_dir = Vector((h_dir.x * 0.866, h_dir.y * 0.866, -0.500)).normalized()
             default_toe = h_dir
         else:
-            # If caller supplies a flat horizontal heading (|z| < 0.05), apply anatomical ankle->ball slope so ball touches floor!
-            if abs(foot_dir_world.z) < 0.05:
+            # If caller supplies a flat horizontal heading (|z| < 0.05) without preserve_foot_pitch,
+            # apply anatomical ankle->ball slope so ball touches floor!
+            if (not preserve_foot_pitch) and abs(foot_dir_world.z) < 0.05:
                 h_dir = Vector((foot_dir_world.x, foot_dir_world.y, 0.0)).normalized()
                 f_dir = Vector((h_dir.x * 0.866, h_dir.y * 0.866, -0.500)).normalized()
                 default_toe = h_dir
